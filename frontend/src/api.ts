@@ -9,12 +9,16 @@ export interface ReportIndex {trade_date:string; report_type:string; latest_vers
 export interface Stock {market:string;code:string;name:string}
 export interface StockEntry {trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
 export class ApiError extends Error {constructor(public status:number, public detail:string){super(detail)}}
+let sessionGeneration=0
+// Ignore a delayed unauthorized response from a previous login.
+export function advanceApiSession(){sessionGeneration++}
 export async function api<T>(path:string,body?:unknown):Promise<T>{
+  const generation=sessionGeneration
   const response=await fetch('/api/v1'+path,body===undefined?{credentials:'same-origin',cache:'no-store'}:{
     method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body:JSON.stringify(body)
   })
   const json=await response.json().catch(()=>({detail:'服务返回异常'}))
-  if(response.status===401&&!['/login','/session'].includes(path))window.dispatchEvent(new Event('financedesk:unauthorized'))
+  if(response.status===401&&generation===sessionGeneration&&!['/login','/session'].includes(path))window.dispatchEvent(new Event('financedesk:unauthorized'))
   if(!response.ok) throw new ApiError(response.status,typeof json.detail==='string'?json.detail:'请求失败')
   return json as T
 }

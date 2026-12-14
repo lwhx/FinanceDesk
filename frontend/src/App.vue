@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
-import { api, ApiError, type ReportIndex, type ReportEnvelope, type Stock, type StockEntry } from './api'
+import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Stock, type StockEntry } from './api'
 import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
 import MarketChart from './components/MarketChart.vue'
-import BackupPanel from './components/BackupPanel.vue'
-import TradeJournal from './components/TradeJournal.vue'
-import PortfolioPanel from './components/PortfolioPanel.vue'
-import ObservationPanel from './components/ObservationPanel.vue'
-import PeriodReportPanel from './components/PeriodReportPanel.vue'
-import BacktestPanel from './components/BacktestPanel.vue'
-import MonitorPanel from './components/MonitorPanel.vue'
+const BackupPanel=defineAsyncComponent(()=>import('./components/BackupPanel.vue'))
+const TradeJournal=defineAsyncComponent(()=>import('./components/TradeJournal.vue'))
+const PortfolioPanel=defineAsyncComponent(()=>import('./components/PortfolioPanel.vue'))
+const ObservationPanel=defineAsyncComponent(()=>import('./components/ObservationPanel.vue'))
+const PeriodReportPanel=defineAsyncComponent(()=>import('./components/PeriodReportPanel.vue'))
+const BacktestPanel=defineAsyncComponent(()=>import('./components/BacktestPanel.vue'))
+const MonitorPanel=defineAsyncComponent(()=>import('./components/MonitorPanel.vue'))
 
 const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
@@ -24,11 +24,13 @@ const logs=ref<unknown[]>([]), calendar=ref<unknown[]>([]), year=ref(beijingToda
 const historyRows=ref<ReportIndex[]>([]),historyPage=ref(0),historyMore=ref(false),historyBusy=ref(false)
 const historyStart=ref(''),historyEnd=ref(''),historySize=50,today=beijingToday()
 const stockPage=ref(0),stockMore=ref(false),stockBusy=ref(false),stockSize=30
+const reportBusy=ref(false),searchBusy=ref(false),searchDone=ref(false)
 let reportRequest=0,stockRequest=0,historyRequest=0,searchRequest=0,sessionEpoch=0
 function clearSession(){
-  sessionEpoch++;reportRequest++;stockRequest++;historyRequest++;searchRequest++
+  advanceApiSession();sessionEpoch++;reportRequest++;stockRequest++;historyRequest++;searchRequest++
   logged.value=false;detail.value=null;reports.value=[];historyRows.value=[];historyPage.value=0;historyMore.value=false;historyBusy.value=false;historyStart.value='';historyEnd.value=''
   stockEntries.value=[];results.value=[];logs.value=[];calendar.value=[];activeStock.value=null;stockPage.value=0;stockMore.value=false;stockBusy.value=false
+  reportBusy.value=false;searchBusy.value=false;searchDone.value=false;mobileNav.value=false
   selectedDate.value='';version.value='';menu.value='home';notice.value='';search.value='';password.value=''
 }
 function sessionExpired(){if(logged.value){clearSession();error.value='登录已失效，请重新登录。'}}
@@ -41,7 +43,7 @@ const summary=computed(()=>{
 const verified=(key:string)=>r.value?.data_quality[key]?.status==='verified'
 const reportReady=computed(()=>!!detail.value&&detail.value.report.trade_date===selectedDate.value)
 function fail(e:unknown){
-  if(e instanceof ApiError&&e.status===401)clearSession()
+  if(e instanceof ApiError&&e.status===401){if(logged.value)clearSession();error.value='登录已失效，请重新登录。';return}
   error.value=e instanceof Error?e.message:'操作失败'
 }
 async function loadReports(preferred?:string,preferredVersion?:string){
@@ -58,7 +60,8 @@ async function loadReports(preferred?:string,preferredVersion?:string){
 async function loadDetail(){
   const seq=++reportRequest
   error.value='';detail.value=null
-  if(!logged.value||!selectedDate.value)return
+  if(!logged.value||!selectedDate.value){reportBusy.value=false;return}
+  reportBusy.value=true
   const day=selectedDate.value,v=version.value
   try{
     const data=await api<ReportEnvelope>('/reports/'+encodeURIComponent(day)+(v?'?version='+encodeURIComponent(v):''))
@@ -66,13 +69,14 @@ async function loadDetail(){
     detail.value=data;version.value=String(data.version)
     history.replaceState(null,'','?date='+encodeURIComponent(day)+'&version='+data.version)
   }catch(e){if(seq===reportRequest)fail(e)}
+  finally{if(seq===reportRequest)reportBusy.value=false}
 }
 function chooseDate(){version.value='';void loadDetail()}
 function loadLinkedReport(){const q=new URLSearchParams(location.search);return loadReports(q.get('date')||undefined,q.get('date')?q.get('version')||undefined:undefined)}
 async function loadHistory(reset=false){
   if(reset)historyPage.value=0
   if(historyStart.value&&historyEnd.value&&historyStart.value>historyEnd.value){error.value='开始日期不能晚于结束日期';return}
-  const seq=++historyRequest;historyBusy.value=true;error.value=''
+  const seq=++historyRequest;historyBusy.value=true;error.value='';historyRows.value=[];historyMore.value=false
   const q=new URLSearchParams({limit:String(historySize+1),offset:String(historyPage.value*historySize)})
   if(historyStart.value)q.set('start_date',historyStart.value)
   if(historyEnd.value)q.set('end_date',historyEnd.value)
@@ -83,8 +87,8 @@ async function loadHistory(reset=false){
 function resetHistory(){historyStart.value='';historyEnd.value='';void loadHistory(true)}
 async function login(){
   error.value='';busy.value=true
-  try{await api('/login',{username:username.value,password:password.value});logged.value=true;password.value='';await loadLinkedReport()}
-  catch(e){fail(e)}finally{busy.value=false}
+  try{await api('/login',{username:username.value,password:password.value});advanceApiSession();logged.value=true;password.value='';await loadLinkedReport()}
+  catch(e){if(e instanceof ApiError&&e.status===401)error.value='账户或密码错误';else fail(e)}finally{busy.value=false}
 }
 async function logout(){
   try{await api('/logout',{});clearSession()}
@@ -92,12 +96,13 @@ async function logout(){
 }
 async function searchStocks(){
   if(!search.value.trim())return
-  const seq=++searchRequest;error.value='';results.value=[]
-  try{const data=await api<Stock[]>('/stocks?q='+encodeURIComponent(search.value.trim()));if(seq===searchRequest&&logged.value){results.value=data;menu.value='stock';mobileNav.value=false}}
+  const seq=++searchRequest;stockRequest++;error.value='';results.value=[];activeStock.value=null;stockEntries.value=[];stockBusy.value=false;stockMore.value=false;searchBusy.value=true;searchDone.value=false;menu.value='stock';mobileNav.value=false
+  try{const data=await api<Stock[]>('/stocks?q='+encodeURIComponent(search.value.trim()));if(seq===searchRequest&&logged.value){results.value=data;searchDone.value=true}}
   catch(e){if(seq===searchRequest)fail(e)}
+  finally{if(seq===searchRequest)searchBusy.value=false}
 }
 async function openStock(market:string,code:string,name=''){
-  searchRequest++;menu.value='stock';mobileNav.value=false;activeStock.value={market,code,name};stockPage.value=0
+  searchRequest++;searchBusy.value=false;menu.value='stock';mobileNav.value=false;activeStock.value={market,code,name};stockPage.value=0
   await loadStockPage()
 }
 async function loadStockPage(){
@@ -118,7 +123,8 @@ async function loadCalendar(){
   const epoch=sessionEpoch,requestedYear=year.value
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
-function navigate(id:string){menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
+function navigate(id:string){if(id!=='stock'){searchRequest++;searchBusy.value=false}menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
+function closeMobileNav(e:KeyboardEvent){if(e.key==='Escape')mobileNav.value=false}
 async function upload(event:Event,kind:'report'|'calendar'){
   const target=event.target as HTMLInputElement, file=target.files?.[0];target.value=''
   if(!file)return
@@ -141,11 +147,12 @@ function exportReport(){
 }
 onMounted(async()=>{
   window.addEventListener('financedesk:unauthorized',sessionExpired)
-  try{await api('/session');logged.value=true;await loadLinkedReport()}
+  window.addEventListener('keydown',closeMobileNav)
+  try{await api('/session');advanceApiSession();logged.value=true;await loadLinkedReport()}
   catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
   finally{checking.value=false}
 })
-onBeforeUnmount(()=>window.removeEventListener('financedesk:unauthorized',sessionExpired))
+onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessionExpired);window.removeEventListener('keydown',closeMobileNav)})
 </script>
 <template>
 <n-config-provider :theme="dark?darkTheme:null"><n-global-style/>
@@ -159,24 +166,24 @@ onBeforeUnmount(()=>window.removeEventListener('financedesk:unauthorized',sessio
     </n-card>
   </div>
   <div v-else class="layout">
-    <aside :class="{open:mobileNav}">
+    <aside id="main-navigation" aria-label="主要导航" :class="{open:mobileNav}">
       <div class="brand"><span class="brand-mark">FD</span><div><strong>FinanceDesk</strong><small>个人投研工作台</small></div></div>
-      <nav v-for="group in nav" :key="group.group"><h4>{{group.group}}</h4><button v-for="item in group.items" :key="item.id" :class="{active:menu===item.id}" @click="navigate(item.id)">{{item.label}}</button></nav>
+      <nav v-for="group in nav" :key="group.group"><h4>{{group.group}}</h4><button v-for="item in group.items" :key="item.id" :class="{active:menu===item.id}" :aria-current="menu===item.id?'page':undefined" @click="navigate(item.id)">{{item.label}}</button></nav>
       <div class="aside-note">本地归档 · 非实时行情</div>
     </aside>
-    <div v-if="mobileNav" class="overlay" @click="mobileNav=false"></div>
+    <button v-if="mobileNav" class="overlay" aria-label="关闭导航" @click="mobileNav=false"></button>
     <main>
       <header class="toolbar">
-        <n-button class="mobile-toggle" size="small" @click="mobileNav=!mobileNav">菜单</n-button>
+        <n-button class="mobile-toggle" size="small" :aria-expanded="mobileNav" aria-controls="main-navigation" @click="mobileNav=!mobileNav">菜单</n-button>
         <div class="toolbar-title">{{currentTitle}}</div>
-        <form class="search" @submit.prevent="searchStocks"><n-input v-model:value="search" size="small" placeholder="股票代码 / 名称" clearable/><n-button attr-type="submit" size="small">搜索</n-button></form>
+        <form class="search" @submit.prevent="searchStocks"><n-input v-model:value="search" size="small" placeholder="股票代码 / 名称" clearable/><n-button attr-type="submit" size="small" :loading="searchBusy">搜索</n-button></form>
         <n-button size="small" @click="theme">{{dark?'浅色':'深色'}}</n-button><n-button size="small" @click="logout">退出</n-button>
       </header>
       <section class="content">
         <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
         <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
-        <div v-if="!['stock','system','trades','verification','period','backtest','monitor'].includes(menu)" class="datebar">
+        <div v-if="!['stock','system','trades','verification','period','backtest','monitor','history'].includes(menu)" class="datebar">
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
           <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新最新版本</n-button>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
@@ -184,7 +191,7 @@ onBeforeUnmount(()=>window.removeEventListener('financedesk:unauthorized',sessio
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
         </div>
         <template v-if="menu==='home'">
-          <n-card v-if="!reportReady" class="panel"><h2>等待第一份日报</h2><p class="muted">未入库时不会展示旧行情或模拟数据。请在系统管理导入交易日历，再通过 MCP 或 JSON 导入报告。</p><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
+          <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?'所选日期暂无可用日报':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
           <template v-else-if="r">
             <section class="hero"><div class="eyebrow">当日市场结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
             <div class="metrics"><div><span>已归档指数</span><strong>{{verified('market_indices')&&Array.isArray(r.market_indices)?r.market_indices.length:'—'}}</strong></div><div><span>已归档持仓</span><strong>{{verified('portfolio_snapshot')&&Array.isArray(r.portfolio_snapshot)?r.portfolio_snapshot.length:'—'}}</strong></div><div><span>明日观察条目</span><strong>{{Array.isArray(r.tomorrow_watchlist)&&['verified','partial','unverified'].includes(r.data_quality.tomorrow_watchlist?.status)?r.tomorrow_watchlist.length:'—'}}</strong></div></div>
@@ -194,9 +201,9 @@ onBeforeUnmount(()=>window.removeEventListener('financedesk:unauthorized',sessio
         </template>
         <template v-else-if="menu==='history'"><n-card title="历史日报" class="panel">
           <form class="history-tools" @submit.prevent="loadHistory(true)"><label>开始日期 <input class="archive-date" type="date" v-model="historyStart" :max="today"></label><label>结束日期 <input class="archive-date" type="date" v-model="historyEnd" :max="today"></label><n-button size="small" attr-type="submit" :loading="historyBusy">筛选</n-button><n-button size="small" @click="resetHistory">全部日期</n-button></form>
-          <div class="table-scroll"><table><thead><tr><th>交易日</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in historyRows" :key="item.trade_date"><td>{{item.trade_date}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="selectedDate=item.trade_date;chooseDate();navigate('review')">查看日报</n-button></td></tr></tbody></table></div><div v-if="!historyRows.length" class="empty">{{historyBusy?'正在查询':'没有符合条件的历史报告'}}</div>
+          <div class="table-scroll"><table><thead><tr><th>交易日</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in historyRows" :key="item.trade_date"><td>{{item.trade_date}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="selectedDate=item.trade_date;chooseDate();navigate('review')">查看日报</n-button></td></tr></tbody></table></div><div v-if="!historyRows.length" class="empty">{{historyBusy?'正在查询':error?'查询失败，请重新筛选':'没有符合条件的历史报告'}}</div>
           <div class="pager"><n-button size="small" :disabled="historyPage===0||historyBusy" @click="historyPage--;loadHistory()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||historyBusy" @click="historyPage++;loadHistory()">下一页</n-button></div><p class="muted small">每页 50 份日报，可按日期查询全部历史归档。</p></n-card></template>
-        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">仅查询历史报告中的股票，不调用行情 API。</p><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">仅查询历史报告中的股票，不调用行情 API。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :fixed-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :default-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}"/></template>
