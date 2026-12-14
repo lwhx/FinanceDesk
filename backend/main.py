@@ -24,6 +24,7 @@ from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
 from .observations import verify_observations
+from .period_reports import build_period_report
 
 MAX_BODY = 4 * 1024 * 1024
 COOKIE = "financedesk_session"
@@ -307,6 +308,10 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             symbol=(market,code)
         return verify_observations(engine,start_date,end_date,as_of or datetime.now(SH).date(),
                                    kind,limit,offset,symbol)
+
+    @app.get("/api/v1/period-reports", dependencies=[Depends(require_session)])
+    def period_reports(kind: str="week", anchor: date | None=None):
+        return build_period_report(engine,kind,anchor or datetime.now(SH).date())
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():

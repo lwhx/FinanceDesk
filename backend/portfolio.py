@@ -368,19 +368,23 @@ def snapshot_history(engine, limit=200, through=None):
     result=[]
     for record in reversed(records):
         payload=json.loads(record["payload"])
-        rows=payload.get("portfolio_snapshot",[])
-        quantity=archive_quantities(payload)
-        item={"trade_date":record["trade_date"],"version":record["version"],
-              "status":payload.get("data_quality",{}).get("portfolio_snapshot",{}).get("status","unverified"),
-              "positions":len([q for q in quantity.values() if q>0]) if quantity is not None else None}
-        for field in ("market_value_cny","unrealized_pnl_cny","daily_pnl_cny"):
-            values=[signed_amount(row.get(field)) for row in rows] if quantity is not None else None
-            if values is not None and all(v is not None for v in values):
-                if field=="market_value_cny" and any(v<0 for v in values):
-                    item[field]=None
-                else:
-                    item[field]=fmt(sum(values,ZERO))
-            else:
-                item[field]=None
-        result.append(item)
+        result.append(snapshot_totals(payload, record["trade_date"], record["version"]))
     return result
+
+
+def snapshot_totals(payload, day, version):
+    rows=payload.get("portfolio_snapshot",[])
+    quantity=archive_quantities(payload)
+    item={"trade_date":day,"version":version,
+          "status":payload.get("data_quality",{}).get("portfolio_snapshot",{}).get("status","unverified"),
+          "positions":len([q for q in quantity.values() if q>0]) if quantity is not None else None}
+    for field in ("market_value_cny","unrealized_pnl_cny","daily_pnl_cny"):
+        values=[signed_amount(row.get(field)) for row in rows] if quantity is not None else None
+        if values is not None and all(v is not None for v in values):
+            if field=="market_value_cny" and any(v<0 for v in values):
+                item[field]=None
+            else:
+                item[field]=fmt(sum(values,ZERO))
+        else:
+            item[field]=None
+    return item
