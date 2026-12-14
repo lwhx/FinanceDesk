@@ -1,5 +1,6 @@
 """Exercise the actual app + MCP containers with isolated synthetic fixtures."""
 import http.cookiejar
+import http.client
 import json
 import os
 import sys
@@ -58,14 +59,15 @@ def login():
 
 
 def wait_for_services():
-    for _ in range(30):
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
         try:
             if obj(WEB + "/healthz") == {"status": "ok"}:
                 result = rpc("initialize", {"protocolVersion": "2025-03-26",
                     "capabilities": {}, "clientInfo": {"name": "compose-ci", "version": "1"}})
                 assert "protocolVersion" in result
                 return
-        except (urllib.error.URLError, TimeoutError, AssertionError):
+        except (OSError, http.client.HTTPException, AssertionError):
             time.sleep(2)
     raise RuntimeError("Compose services did not become ready")
 

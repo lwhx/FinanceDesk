@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from defusedxml.ElementTree import fromstring
 
-from .db import db_path, make_engine
+from .db import db_path, make_engine, metadata
 
 MAGIC = b"FINANCEDESK-BACKUP-1\n"
 NONCE_SIZE = 12
@@ -28,6 +28,13 @@ CHUNK = 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
 NAME = re.compile(r"financedesk-v1-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{24}\.sqlite3\.enc\Z")
 DAV = "{DAV:}"
+SCHEMA_REVISIONS = (
+    ("0001_initial", ("reports","report_versions","stock_refs","trading_calendar","sessions","publish_logs")),
+    ("0002_webdav_backup", ("backup_runs",)),
+    ("0003_trade_ledger", ("trades",)),
+    ("0004_backtests", ("backtest_datasets","backtest_runs")),
+    ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
+)
 
 
 class BackupError(Exception):
@@ -117,8 +124,30 @@ def check_database(conn):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"reports", "report_versions", "sessions", "alembic_version"}.issubset(tables):
         raise BackupError("not_financedesk_database")
+    revisions = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+    if len(revisions) != 1 or revisions[0][0] not in {r for r,_ in SCHEMA_REVISIONS}:
+        raise BackupError("unsupported_backup_schema")
+    revision = revisions[0][0]
+    for rev, required in SCHEMA_REVISIONS:
+        for table in required:
+            if table not in tables:
+                raise BackupError("not_financedesk_database")
+            expected = set(metadata.tables[table].columns.keys())
+            if table == "publish_logs" and revision != "0005_monitoring":
+                expected.discard("source")
+            actual = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
+            if not expected.issubset(actual):
+                raise BackupError("not_financedesk_database")
+        if rev == revision:
+            break
     if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise BackupError("database_integrity_failed")
+    if conn.execute("""SELECT 1 FROM reports r WHERE r.latest_version != COALESCE(
+        (SELECT MAX(v.version) FROM report_versions v WHERE
+         v.trade_date=r.trade_date AND v.report_type=r.report_type),0)
+        OR r.latest_version < 1 LIMIT 1""").fetchone() is not None:
+        raise BackupError("database_integrity_failed")
+    return revision
 
 
 def encrypt_file(source, target, key):
@@ -139,6 +168,7 @@ def decrypt_file(source, target, key):
     overhead = len(MAGIC) + NONCE_SIZE + TAG_SIZE
     if size <= overhead:
         raise BackupError("invalid_backup_format")
+    created = False
     try:
         with open(source, "rb") as src:
             if src.read(len(MAGIC)) != MAGIC:
@@ -151,6 +181,7 @@ def decrypt_file(source, target, key):
             decryptor.authenticate_additional_data(MAGIC)
             remaining = size - overhead
             with private_open(target) as dst:
+                created = True
                 while remaining:
                     chunk = src.read(min(CHUNK, remaining))
                     if not chunk:
@@ -159,10 +190,12 @@ def decrypt_file(source, target, key):
                     dst.write(decryptor.update(chunk))
                 dst.write(decryptor.finalize())
     except InvalidTag:
-        target.unlink(missing_ok=True)
+        if created:
+            target.unlink(missing_ok=True)
         raise BackupError("backup_authentication_failed") from None
     except Exception:
-        target.unlink(missing_ok=True)
+        if created:
+            target.unlink(missing_ok=True)
         raise
 
 
@@ -348,9 +381,17 @@ def restore_to_file(config, name, output, transport=None):
         decrypt_file(enc, raw, config.key)
         conn = sqlite3.connect(raw)
         try:
-            check_database(conn)
+            revision = check_database(conn)
             with conn:
                 conn.execute("DELETE FROM sessions")
+                # Restored notification queues are history, not authorization to resend.
+                if revision == "0005_monitoring":
+                    ts = int(time.time())
+                    conn.execute("""UPDATE notification_batches SET status='expired',
+                        last_error='restored_queue', finished_at=?
+                        WHERE status IN ('pending','sending')""", (ts,))
+                    conn.execute("""UPDATE notification_attempts SET status='unknown',
+                        error_code='restored_queue' WHERE status='sending'""")
             conn.execute("PRAGMA journal_mode=DELETE")
             check_database(conn)
         except sqlite3.Error:
