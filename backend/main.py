@@ -23,6 +23,7 @@ from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trad
 from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
+from .monitoring import Monitor
 from .observations import verify_observations
 from .period_reports import build_period_report
 from .backtest import (DatasetInput, CSVInput, RunInput, parse_csv, import_dataset,
@@ -82,15 +83,18 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     secure = origin.startswith("https://")
 
     backup_manager = BackupManager(engine)
+    monitor = Monitor(engine, backup_manager)
 
     @asynccontextmanager
     async def lifespan(app):
         with engine.connect() as conn:
             conn.execute(select(reports.c.latest_version).limit(1))
         backup_manager.start()
+        monitor.start()
         try:
             yield
         finally:
+            monitor.stop()
             backup_manager.stop()
             engine.dispose()
     app = FastAPI(title="FinanceDesk", version="0.1.0", lifespan=lifespan,
@@ -109,6 +113,15 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
+        # Log only authenticated internal validation failures; never store body or unknown user fields.
+        if request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
+                request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
+            try:
+                with engine.begin() as conn:
+                    conn.execute(insert(logs).values(saved_at=datetime.now(SH).isoformat(),
+                        trade_date="unknown",status="rejected",error_code="validation_failed",source="mcp"))
+            except OperationalError:
+                pass
         # Never echo input (reports can contain private holdings).
         return JSONResponse({"detail":"validation_failed",
              "fields":[{"location": list(e["loc"]), "type":e["type"]} for e in exc.errors()]}, 422)
@@ -135,6 +148,11 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
 
     @app.get("/healthz")
     def health():
+        try:
+            with engine.connect() as conn:
+                conn.execute(select(reports.c.latest_version).limit(1))
+        except Exception:
+            return JSONResponse({"status":"unavailable"},503)
         return {"status":"ok"}
 
     @app.post("/api/v1/login", dependencies=[Depends(browser_write)])
@@ -164,20 +182,20 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
         return {"success":True}
 
-    def persist(body):
+    def persist(body, source):
         try:
-            return publish(engine, body, origin)
+            return publish(engine, body, origin, source=source)
         except OperationalError:
             return JSONResponse({"success":False,"status":"error","error_code":"database_unavailable",
                                  "retryable":True}, 503)
 
     @app.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
     def internal_publish(body: DailyReport):
-        return persist(body)
+        return persist(body,"mcp")
 
     @app.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
     def import_report(body: DailyReport):
-        return persist(body)
+        return persist(body,"manual")
 
     @app.get("/api/v1/reports", dependencies=[Depends(require_session)])
     def list_reports(limit: int=Query(100, ge=1, le=200), offset: int=Query(0, ge=0)):
@@ -340,6 +358,14 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         if len(identity)!=64 or any(c not in "0123456789abcdef" for c in identity):
             raise HTTPException(422,"invalid_backtest_id")
         return run_detail(engine,identity)
+
+    @app.get("/api/v1/monitor", dependencies=[Depends(require_session)])
+    def monitor_status():
+        return monitor.status()
+
+    @app.post("/api/v1/monitor/test/{channel}", dependencies=[Depends(require_session),Depends(browser_write)])
+    def monitor_test(channel: str):
+        return monitor.request_test(channel)
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():

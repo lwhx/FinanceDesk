@@ -46,7 +46,9 @@ logs = Table("publish_logs", metadata,
     Column("trade_date", String(10), nullable=False),
     Column("status", String(32), nullable=False),
     Column("version", Integer, nullable=True),
-    Column("error_code", String(64), nullable=True))
+    Column("error_code", String(64), nullable=True),
+    Column("source", String(16), nullable=False, server_default="unknown"))
+Index("ix_publish_source_id", logs.c.source, logs.c.id)
 
 backup_runs = Table("backup_runs", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
@@ -104,6 +106,41 @@ backtest_runs = Table("backtest_runs", metadata,
     Column("payload", Text, nullable=False),
     ForeignKeyConstraint(["dataset_id"], ["backtest_datasets.id"]))
 Index("ix_backtest_runs_created", backtest_runs.c.created_at)
+
+monitor_incidents = Table("monitor_incidents", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("incident_key", String(100), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("subject", String(40), nullable=False),
+    Column("message", Text, nullable=False),
+    Column("state", String(16), nullable=False),
+    Column("first_seen", Integer, nullable=False),
+    Column("last_seen", Integer, nullable=False),
+    Column("finished_at", Integer, nullable=True))
+Index("ix_monitor_incident_state", monitor_incidents.c.state, monitor_incidents.c.incident_key)
+notification_batches = Table("notification_batches", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("channel", String(16), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("incident_ids", Text, nullable=False),
+    Column("message", Text, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("created_at", Integer, nullable=False),
+    Column("next_attempt", Integer, nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("last_error", String(64), nullable=True),
+    Column("finished_at", Integer, nullable=True))
+Index("ix_notification_queue", notification_batches.c.channel, notification_batches.c.status,
+      notification_batches.c.next_attempt)
+notification_attempts = Table("notification_attempts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("batch_id", Integer, nullable=False),
+    Column("channel", String(16), nullable=False),
+    Column("attempted_at", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("error_code", String(64), nullable=True),
+    ForeignKeyConstraint(["batch_id"], ["notification_batches.id"]))
+Index("ix_notification_daily", notification_attempts.c.channel, notification_attempts.c.attempted_at)
 
 
 def db_path():

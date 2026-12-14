@@ -22,7 +22,7 @@ def canonical_hash(payload):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def publish(engine, report: DailyReport, origin: str):
+def publish(engine, report: DailyReport, origin: str, source: str="unknown"):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     kind = report.report_type
@@ -33,7 +33,7 @@ def publish(engine, report: DailyReport, origin: str):
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         def result(status, version=None, code=None):
             conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
-                         status=status, version=version, error_code=code))
+                         status=status, version=version, error_code=code, source=source))
             success = status in ("created", "duplicate", "updated")
             return {"success": success, "status": status, "trade_date": day,
                     "version": version, "error_code": code, "retryable": False,
