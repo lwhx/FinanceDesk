@@ -10,6 +10,7 @@ import TradeJournal from './components/TradeJournal.vue'
 import PortfolioPanel from './components/PortfolioPanel.vue'
 import ObservationPanel from './components/ObservationPanel.vue'
 import PeriodReportPanel from './components/PeriodReportPanel.vue'
+import BacktestPanel from './components/BacktestPanel.vue'
 
 const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
@@ -137,7 +138,7 @@ onMounted(async()=>{
         <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
         <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
-        <div v-if="!['stock','system','trades','verification','period'].includes(menu)" class="datebar">
+        <div v-if="!['stock','system','trades','verification','period','backtest'].includes(menu)" class="datebar">
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
           <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}} 北京时间</span>
@@ -157,6 +158,7 @@ onMounted(async()=>{
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :fixed-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :default-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}"/></template>
+        <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><PortfolioPanel :report-date="selectedDate" :report-version="detail?.version" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='system'"><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">WebDAV 自动备份在下方管理；数据库恢复使用服务器 CLI。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><BackupPanel/><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>

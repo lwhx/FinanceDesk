@@ -25,6 +25,8 @@ from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
 from .observations import verify_observations
 from .period_reports import build_period_report
+from .backtest import (DatasetInput, CSVInput, RunInput, parse_csv, import_dataset,
+                       dataset_list, run_backtest, run_list, run_detail)
 
 MAX_BODY = 4 * 1024 * 1024
 COOKIE = "financedesk_session"
@@ -312,6 +314,32 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.get("/api/v1/period-reports", dependencies=[Depends(require_session)])
     def period_reports(kind: str="week", anchor: date | None=None):
         return build_period_report(engine,kind,anchor or datetime.now(SH).date())
+
+    @app.get("/api/v1/backtests/datasets", dependencies=[Depends(require_session)])
+    def backtest_datasets(limit: int=Query(50,ge=1,le=100), offset: int=Query(0,ge=0)):
+        return dataset_list(engine,limit,offset)
+
+    @app.post("/api/v1/backtests/datasets", dependencies=[Depends(require_session),Depends(browser_write)])
+    def backtest_import(body: DatasetInput):
+        return import_dataset(engine,body)
+
+    @app.post("/api/v1/backtests/datasets/csv", dependencies=[Depends(require_session),Depends(browser_write)])
+    def backtest_import_csv(body: CSVInput):
+        return import_dataset(engine,parse_csv(body))
+
+    @app.get("/api/v1/backtests/runs", dependencies=[Depends(require_session)])
+    def backtest_history(limit: int=Query(30,ge=1,le=100), offset: int=Query(0,ge=0)):
+        return run_list(engine,limit,offset)
+
+    @app.post("/api/v1/backtests/runs", dependencies=[Depends(require_session),Depends(browser_write)])
+    def backtest_create(body: RunInput):
+        return run_backtest(engine,body)
+
+    @app.get("/api/v1/backtests/runs/{identity}", dependencies=[Depends(require_session)])
+    def backtest_detail(identity: str):
+        if len(identity)!=64 or any(c not in "0123456789abcdef" for c in identity):
+            raise HTTPException(422,"invalid_backtest_id")
+        return run_detail(engine,identity)
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():
