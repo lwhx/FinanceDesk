@@ -1,0 +1,160 @@
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
+import { api, ApiError, type ReportIndex, type ReportEnvelope, type Stock, type StockEntry } from './api'
+import { nav, labels, pageSections, qualityLabels } from './sections'
+import SectionPanel from './components/SectionPanel.vue'
+import MarketChart from './components/MarketChart.vue'
+
+const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
+function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
+const username=ref('admin'),password=ref(''), logged=ref(false),checking=ref(true),busy=ref(false)
+const error=ref(''),notice=ref(''), menu=ref('home'),mobileNav=ref(false)
+const reports=ref<ReportIndex[]>([]), selectedDate=ref(''), version=ref(''), detail=ref<ReportEnvelope|null>(null)
+const search=ref(''),results=ref<Stock[]>([]),stockEntries=ref<StockEntry[]>([]),activeStock=ref<Stock|null>(null)
+const logs=ref<unknown[]>([]), calendar=ref<unknown[]>([]), year=ref(String(new Date().getFullYear()))
+let reportRequest=0,stockRequest=0
+const r=computed(()=>detail.value?.report)
+const currentTitle=computed(()=>nav.flatMap(x=>x.items).find(x=>x.id===menu.value)?.label||'市场总览')
+const summary=computed(()=>{
+  const value=r.value?.market_summary
+  return value&&typeof value==='object'&&'conclusion' in value&&typeof value.conclusion==='string'?value.conclusion:'暂无市场结论'
+})
+const verified=(key:string)=>r.value?.data_quality[key]?.status==='verified'
+const reportReady=computed(()=>!!detail.value&&detail.value.report.trade_date===selectedDate.value)
+function fail(e:unknown){
+  if(e instanceof ApiError&&e.status===401){logged.value=false;detail.value=null;reports.value=[]}
+  error.value=e instanceof Error?e.message:'操作失败'
+}
+async function loadReports(preferred?:string){
+  const data=await api<ReportIndex[]>('/reports?limit=200')
+  reports.value=data
+  const day=preferred||selectedDate.value||data[0]?.trade_date||''
+  selectedDate.value=day
+  version.value=''
+  if(day)await loadDetail()
+  else detail.value=null
+}
+async function loadDetail(){
+  const seq=++reportRequest
+  error.value='';detail.value=null
+  if(!selectedDate.value)return
+  const day=selectedDate.value,v=version.value
+  try{
+    const data=await api<ReportEnvelope>('/reports/'+encodeURIComponent(day)+(v?'?version='+encodeURIComponent(v):''))
+    if(seq!==reportRequest)return
+    detail.value=data;version.value=String(data.version)
+    history.replaceState(null,'','?date='+encodeURIComponent(day))
+  }catch(e){if(seq===reportRequest)fail(e)}
+}
+function chooseDate(){version.value='';void loadDetail()}
+async function login(){
+  error.value='';busy.value=true
+  try{await api('/login',{username:username.value,password:password.value});logged.value=true;password.value='';await loadReports(new URLSearchParams(location.search).get('date')||undefined)}
+  catch(e){fail(e)}finally{busy.value=false}
+}
+async function logout(){
+  try{await api('/logout',{});logged.value=false;detail.value=null;reports.value=[];stockEntries.value=[];results.value=[];logs.value=[];calendar.value=[];activeStock.value=null;selectedDate.value='';version.value='';menu.value='home';notice.value=''}
+  catch(e){fail(e)}
+}
+async function searchStocks(){
+  if(!search.value.trim())return
+  error.value='';results.value=[]
+  try{results.value=await api<Stock[]>('/stocks?q='+encodeURIComponent(search.value.trim()));menu.value='stock';mobileNav.value=false}
+  catch(e){fail(e)}
+}
+async function openStock(market:string,code:string,name=''){
+  const seq=++stockRequest
+  menu.value='stock';mobileNav.value=false;activeStock.value={market,code,name};stockEntries.value=[];error.value=''
+  try{const data=await api<StockEntry[]>('/stocks/'+encodeURIComponent(market)+'/'+encodeURIComponent(code));if(seq===stockRequest)stockEntries.value=data}
+  catch(e){if(seq===stockRequest)fail(e)}
+}
+async function loadSystem(){
+  error.value=''
+  try{logs.value=await api<unknown[]>('/publish-logs');await loadCalendar()}catch(e){fail(e)}
+}
+async function loadCalendar(){
+  try{calendar.value=await api<unknown[]>('/calendar?year='+encodeURIComponent(year.value))}catch(e){fail(e)}
+}
+function navigate(id:string){menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem()}
+async function upload(event:Event,kind:'report'|'calendar'){
+  const target=event.target as HTMLInputElement, file=target.files?.[0];target.value=''
+  if(!file)return
+  error.value='';notice.value=''
+  if(file.size>4*1024*1024){error.value='文件超过 4 MiB';return}
+  busy.value=true
+  try{
+    const payload=JSON.parse(await file.text())
+    const result=await api<Record<string,unknown>>(kind==='report'?'/reports/import':'/calendar',payload)
+    if(result.success!==true){error.value=String(result.error_code||'导入被拒绝');return}
+    notice.value=kind==='report'?'日报已归档：'+String(result.status)+' · V'+String(result.version):'交易日历已导入'
+    if(kind==='report'){await loadReports(String(result.trade_date));await loadSystem()}else await loadCalendar()
+  }catch(e){fail(e)}finally{busy.value=false}
+}
+function exportReport(){
+  if(!detail.value)return
+  const blob=new Blob([JSON.stringify(detail.value.report,null,2)],{type:'application/json'})
+  const url=URL.createObjectURL(blob),a=document.createElement('a')
+  a.href=url;a.download='financedesk-'+detail.value.report.trade_date+'-v'+detail.value.version+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
+onMounted(async()=>{
+  try{await api('/session');logged.value=true;await loadReports(new URLSearchParams(location.search).get('date')||undefined)}
+  catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
+  finally{checking.value=false}
+})
+</script>
+<template>
+<n-config-provider :theme="dark?darkTheme:null"><n-global-style/>
+<div class="root" :class="{dark}">
+  <div v-if="checking" class="login-shell"><n-spin size="large"/></div>
+  <div v-else-if="!logged" class="login-shell">
+    <n-card class="login-card"><div class="brand-mark">FD</div><h1>FinanceDesk</h1><p class="muted">个人 AI 投研工作台 · 私有日报档案</p>
+      <form @submit.prevent="login"><label>账户</label><n-input v-model:value="username" autocomplete="username"/><label>密码</label><n-input type="password" v-model:value="password" show-password-on="click" autocomplete="current-password"/>
+      <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert><n-button type="primary" attr-type="submit" block :loading="busy">登录</n-button></form>
+      <p class="muted small">仅授权访问。所有财经数据来自已归档报告。</p>
+    </n-card>
+  </div>
+  <div v-else class="layout">
+    <aside :class="{open:mobileNav}">
+      <div class="brand"><span class="brand-mark">FD</span><div><strong>FinanceDesk</strong><small>个人投研工作台</small></div></div>
+      <nav v-for="group in nav" :key="group.group"><h4>{{group.group}}</h4><button v-for="item in group.items" :key="item.id" :class="{active:menu===item.id}" @click="navigate(item.id)">{{item.label}}</button></nav>
+      <div class="aside-note">本地归档 · 非实时行情</div>
+    </aside>
+    <div v-if="mobileNav" class="overlay" @click="mobileNav=false"></div>
+    <main>
+      <header class="toolbar">
+        <n-button class="mobile-toggle" size="small" @click="mobileNav=!mobileNav">菜单</n-button>
+        <div class="toolbar-title">{{currentTitle}}</div>
+        <form class="search" @submit.prevent="searchStocks"><n-input v-model:value="search" size="small" placeholder="股票代码 / 名称" clearable/><n-button attr-type="submit" size="small">搜索</n-button></form>
+        <n-button size="small" @click="theme">{{dark?'浅色':'深色'}}</n-button><n-button size="small" @click="logout">退出</n-button>
+      </header>
+      <section class="content">
+        <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
+        <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
+        <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
+        <div v-if="!['stock','system'].includes(menu)" class="datebar">
+          <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
+          <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
+          <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}} 北京时间</span>
+          <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
+        </div>
+        <template v-if="menu==='home'">
+          <n-card v-if="!reportReady" class="panel"><h2>等待第一份日报</h2><p class="muted">未入库时不会展示旧行情或模拟数据。请在系统管理导入交易日历，再通过 MCP 或 JSON 导入报告。</p><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
+          <template v-else-if="r">
+            <section class="hero"><div class="eyebrow">当日市场结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
+            <div class="metrics"><div><span>已归档指数</span><strong>{{verified('market_indices')&&Array.isArray(r.market_indices)?r.market_indices.length:'—'}}</strong></div><div><span>已归档持仓</span><strong>{{verified('portfolio_snapshot')&&Array.isArray(r.portfolio_snapshot)?r.portfolio_snapshot.length:'—'}}</strong></div><div><span>明日观察条目</span><strong>{{Array.isArray(r.tomorrow_watchlist)&&['verified','partial','unverified'].includes(r.data_quality.tomorrow_watchlist?.status)?r.tomorrow_watchlist.length:'—'}}</strong></div></div>
+            <div class="charts"><MarketChart :data="r.market_indices" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/><MarketChart :data="r.sector_rankings" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/></div>
+            <SectionPanel v-for="key in ['portfolio_snapshot','tomorrow_watchlist','announcements','dragon_tiger_list','risk_alerts']" :key="key" :title="labels[key]" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
+          </template>
+        </template>
+        <template v-else-if="menu==='history'"><n-card title="历史日报" class="panel"><div class="table-scroll"><table><thead><tr><th>交易日</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in reports" :key="item.trade_date"><td>{{item.trade_date}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="selectedDate=item.trade_date;chooseDate();navigate('review')">查看日报</n-button></td></tr></tbody></table></div><div v-if="!reports.length" class="empty">暂无历史报告</div><p class="muted small">当前列表最多显示最新 200 个交易日。</p></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">仅查询历史报告中的股票，不调用行情 API。</p><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录（最多 200 条）</p><div v-if="!stockEntries.length" class="empty">暂无归档记录</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/></n-card></template>
+        <template v-else-if="menu==='system'"><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">备份请使用服务器 CLI，避免从网页暴露整库下载。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>
+        <template v-else><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="labels[key]||key" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/><p v-if="menu==='portfolio'" class="muted">持仓为所选报告的历史快照，当前持仓以 Dot 的已确认记录为准。</p></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
+        <footer>FinanceDesk · 仅展示归档资料与数据提供方的核验声明，不代表实时行情或独立验证结果。</footer>
+      </section>
+    </main>
+  </div>
+</div>
+</n-config-provider>
+</template>

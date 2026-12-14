@@ -1,0 +1,19 @@
+export interface Quality {status:string; source_ids:string[]; note:string}
+export interface Report {
+  trade_date:string; generated_at:string; report_type:string;
+  data_quality:Record<string,Quality>; data_sources:unknown[];
+  [key:string]:unknown
+}
+export interface ReportEnvelope {version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
+export interface ReportIndex {trade_date:string; report_type:string; latest_version:number}
+export interface Stock {market:string;code:string;name:string}
+export interface StockEntry {trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
+export class ApiError extends Error {constructor(public status:number, public detail:string){super(detail)}}
+export async function api<T>(path:string,body?:unknown):Promise<T>{
+  const response=await fetch('/api/v1'+path,body===undefined?{credentials:'same-origin'}:{
+    method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body:JSON.stringify(body)
+  })
+  const json=await response.json().catch(()=>({detail:'服务返回异常'}))
+  if(!response.ok) throw new ApiError(response.status,typeof json.detail==='string'?json.detail:'请求失败')
+  return json as T
+}
