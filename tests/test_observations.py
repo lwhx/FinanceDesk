@@ -150,3 +150,16 @@ def test_asof_cutoff_and_auth(db):
         assert client.post("/api/v1/login",headers=HEAD,json={"username":"admin","password":"test-password"}).status_code==200
         assert client.get(path).json()["total"]==1
         assert client.get(path+"&kind=bad").status_code==422
+
+
+def test_corrected_origin_calendar_never_scores_closed_day(db):
+    save(db,daily(D1,"10",watch=[observation()]))
+    save(db,daily(D2,"11"))
+    with db.begin() as c:
+        c.execute(update(calendar).where(calendar.c.trade_date==D1.isoformat()).values(is_open=0))
+    result=pick(db)
+    row=result["items"][0]
+    assert row["base_close"] is None
+    assert row["results"]["1"]["status"]=="base_calendar_invalid"
+    assert row["results"]["1"]["direction_result"] is None
+    assert result["summary"]["1"]["hit_rate_pct"] is None

@@ -85,16 +85,16 @@ def excerpt(value):
     return value[:2000] if isinstance(value, str) else ""
 
 
-def evaluate(row, record, row_index, origin, targets, gap, effective, prices, kind):
+def evaluate(row, record, row_index, origin, targets, gap, effective, prices, kind, origin_open=1):
     is_stock = (kind == "research" or row.get("type") == "stock") and valid_symbol(row)
     key = (row["market"], row["code"]) if is_stock else None
-    timing = archive_timing(record, targets.get(1))
+    timing = archive_timing(record, targets.get(1)) if origin_open==1 else "calendar_unknown"
     score_reason = direction_reason(row, timing)
     direction = row.get("direction")
     direction = direction if direction in ("bullish", "bearish", "neutral") else "unspecified"
     baseline, baseline_status, baseline_version = (
-        prices.get(origin, key) if is_stock and origin <= effective
-        else (None, "not_due" if is_stock else "unsupported", None))
+        prices.get(origin, key) if is_stock and origin <= effective and origin_open==1
+        else (None, "calendar_invalid" if is_stock and origin_open!=1 else "not_due" if is_stock else "unsupported", None))
     outcomes = {}
     for horizon in HORIZONS:
         target = targets.get(horizon)
@@ -103,6 +103,8 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
                   "direction_result":None, "score_reason":score_reason}
         if not is_stock:
             result["status"] = "unsupported"
+        elif origin_open!=1:
+            result["status"] = "base_calendar_invalid"
         elif target is None:
             result["status"] = "calendar_missing" if gap and gap <= effective else "not_due"
         elif target > effective:
@@ -198,7 +200,7 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
             for index, row in enumerate(payload.get(section,[])):
                 if symbol and (row.get("market"),row.get("code"))!=symbol:
                     continue
-                item = evaluate(row,record,index,origin,targets,gap,effective,prices,kind)
+                item = evaluate(row,record,index,origin,targets,gap,effective,prices,kind,days.get(origin.isoformat()))
                 item["origin_quality"] = quality
                 summarize(summary,item)
                 if offset <= total < offset+limit:

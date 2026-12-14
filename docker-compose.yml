@@ -51,6 +51,12 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:${MCP_PORT:-8081}:8001"
+    healthcheck:
+      test: ["CMD","python","-c","import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('POST','/mcp',body=b'{}',headers={'Content-Type':'application/json'}); r=c.getresponse(); assert r.status == 401; c.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
   caddy:
     image: caddy:2-alpine
     profiles: ["public-mcp"]

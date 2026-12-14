@@ -6,10 +6,10 @@ from xml.sax.saxutils import escape
 import httpx
 import pytest
 from sqlalchemy import insert, select
-from backend.db import make_engine, metadata, backup_runs, reports, sessions
+from backend.db import make_engine, metadata, backup_runs, reports, sessions, versions, notification_batches, notification_attempts
 from backend.schemas import SH
 from backend.webdav_backup import (BackupConfig, BackupError, WebDAV, backup_to_webdav,
-    restore_to_file, encrypt_file, decrypt_file, digest_file)
+    restore_to_file, encrypt_file, decrypt_file, digest_file, check_database)
 from backend.backup_scheduler import BackupManager
 
 
@@ -75,8 +75,11 @@ def db(tmp_path):
     metadata.create_all(engine)
     with engine.begin() as conn:
         conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)")
-        conn.exec_driver_sql("INSERT INTO alembic_version VALUES ('0002_webdav_backup')")
+        conn.exec_driver_sql("INSERT INTO alembic_version VALUES ('0005_monitoring')")
         conn.execute(insert(reports).values(trade_date="2026-01-05", report_type="daily_market", latest_version=1))
+        conn.execute(insert(versions).values(trade_date="2026-01-05",report_type="daily_market",
+            version=1,content_hash="a"*64,generated_at="2026-01-05T20:30:00+08:00",
+            saved_at="2026-01-05T20:30:00+08:00",payload="{}"))
         conn.execute(insert(sessions).values(token_hash="private-session-hash", expires_at=9999999999))
     yield engine, Path(engine.url.database)
     engine.dispose()
@@ -188,3 +191,49 @@ def test_config_rejects_insecure_url_and_bad_key(monkeypatch):
     monkeypatch.setenv("WEBDAV_BACKUP_KEY","not-a-key")
     with pytest.raises(BackupError,match="invalid_webdav_config"):
         BackupConfig.from_env()
+
+
+def test_decrypt_does_not_remove_existing_file(config,tmp_path):
+    raw,enc,out=[tmp_path/n for n in ("raw","enc","out")]
+    raw.write_bytes(b"test plaintext")
+    encrypt_file(raw,enc,config.key)
+    out.write_bytes(b"existing unrelated file")
+    with pytest.raises(FileExistsError):
+        decrypt_file(enc,out,config.key)
+    assert out.read_bytes()==b"existing unrelated file"
+
+
+def test_restore_schema_and_report_pointer_validation(db):
+    _,path=db
+    with sqlite3.connect(path) as conn:
+        assert check_database(conn)=="0005_monitoring"
+        conn.execute("UPDATE reports SET latest_version=2")
+        with pytest.raises(BackupError,match="database_integrity_failed"):
+            check_database(conn)
+        conn.execute("UPDATE reports SET latest_version=1")
+        conn.execute("UPDATE alembic_version SET version_num='future_version'")
+        with pytest.raises(BackupError,match="unsupported_backup_schema"):
+            check_database(conn)
+        conn.execute("UPDATE alembic_version SET version_num='0005_monitoring'")
+        conn.execute("DROP TABLE notification_attempts")
+        with pytest.raises(BackupError,match="not_financedesk_database"):
+            check_database(conn)
+
+
+def test_restored_notification_queue_cannot_resend(config,db,tmp_path):
+    engine,path=db
+    with engine.begin() as conn:
+        batch=conn.execute(insert(notification_batches).values(
+            channel="telegram",kind="alert",incident_ids="[]",message="fixture",
+            status="sending",created_at=1,next_attempt=2,attempts=1)).inserted_primary_key[0]
+        conn.execute(insert(notification_attempts).values(batch_id=batch,channel="telegram",
+            attempted_at=2,status="sending"))
+    dav=FakeDAV()
+    result=backup_to_webdav(path,config,transport=dav.transport)
+    restored=tmp_path/"restored.sqlite3"
+    restore_to_file(config,result["filename"],restored,transport=dav.transport)
+    with sqlite3.connect(restored) as conn:
+        assert conn.execute("SELECT status,last_error FROM notification_batches").fetchone()==("expired","restored_queue")
+        assert conn.execute("SELECT status,error_code FROM notification_attempts").fetchone()==("unknown","restored_queue")
+    with engine.connect() as conn:
+        assert conn.execute(select(notification_batches.c.status)).scalar_one()=="sending"

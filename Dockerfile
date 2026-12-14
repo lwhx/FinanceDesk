@@ -1,15 +1,15 @@
-FROM node:22-alpine AS web
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS web
 WORKDIR /build
-COPY frontend/package.json ./
-RUN npm install --no-audit --no-fund
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FINANCEDESK_DB=/data/financedesk.sqlite3 FINANCEDESK_STATIC=/app/frontend/dist
 WORKDIR /app
-COPY backend/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt && useradd --uid 10001 --create-home --shell /usr/sbin/nologin financedesk && mkdir -p /data /backups && chown -R 10001:10001 /data /backups
+COPY backend/requirements.txt backend/requirements.lock.txt /tmp/
+RUN pip install --disable-pip-version-check --no-cache-dir --no-compile --only-binary=:all: -r /tmp/requirements.txt -r /tmp/requirements.lock.txt && pip check && useradd --uid 10001 --no-log-init --create-home --shell /usr/sbin/nologin financedesk && mkdir -p /data /backups && chown -R 10001:10001 /data /backups
 COPY backend/ backend/
 COPY mcp_server/ mcp_server/
 COPY migrations/ migrations/

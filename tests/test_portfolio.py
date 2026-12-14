@@ -138,3 +138,17 @@ def test_api_isolation_and_csrf(ledger_db):
         assert client.get("/api/v1/portfolio/ledger?as_of="+D1).json()["positions"][0]["quantity"]==100
         assert client.get("/api/v1/trades").json()["items"][0]["code"]=="000001"
         assert client.post("/api/v1/trades/"+str(response.json()["trade"]["id"])+"/void",headers=HEAD,json={"reason":"test correction"}).status_code==200
+
+
+def test_stale_snapshot_is_not_counted_as_current_holdings(ledger_db):
+    add_trade(ledger_db,trade())
+    data=archived().model_dump(mode="json")
+    data["portfolio_snapshot"][0]["trade_date"]="2026-01-04"
+    assert publish(ledger_db,DailyReport.model_validate(data),ORIGIN)["status"]=="created"
+    view=portfolio(ledger_db,D1)
+    assert view["archive_comparison"]["status"]=="unavailable"
+    assert view["totals"]["market_value_cny"] is None
+    snapshot=snapshot_history(ledger_db)[0]
+    assert snapshot["positions"] is None
+    assert snapshot["market_value_cny"] is None
+    assert snapshot["daily_pnl_cny"] is None

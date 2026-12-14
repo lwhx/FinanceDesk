@@ -1,0 +1,107 @@
+"""Exercise the actual app + MCP containers with isolated synthetic fixtures."""
+import http.cookiejar
+import http.client
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+WEB = "http://127.0.0.1:8080"
+ORIGIN = "http://localhost:8080"
+MCP = "http://127.0.0.1:8081/mcp"
+ROOT = Path(__file__).resolve().parents[1]
+browser = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+anonymous = urllib.request.build_opener()
+bearer = {"Authorization": "Bearer " + os.environ["MCP_BEARER_TOKEN"],
+          "Accept": "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2025-03-26"}
+csrf = {"Origin": ORIGIN, "X-FinanceDesk": "1"}
+
+
+def request(url, payload=None, headers=None, opener=anonymous, expected=200):
+    h = dict(headers or {})
+    data = None
+    if payload is not None:
+        h["Content-Type"] = "application/json"
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=h)
+    try:
+        with opener.open(req, timeout=30) as res:
+            code, raw = res.status, res.read()
+    except urllib.error.HTTPError as exc:
+        code, raw = exc.code, exc.read()
+    assert code == expected, f"Unexpected HTTP {code}, expected {expected}: {url}"
+    return raw
+
+
+def obj(*args, **kwargs):
+    return json.loads(request(*args, **kwargs))
+
+
+def rpc(method, params=None, ident=1):
+    body = {"jsonrpc": "2.0", "id": ident, "method": method}
+    if params is not None:
+        body["params"] = params
+    message = obj(MCP, body, bearer)
+    assert "result" in message and "error" not in message, "MCP protocol error"
+    return message["result"]
+
+
+def login():
+    result = obj(WEB + "/api/v1/login",
+                 {"username": "admin", "password": "compose-smoke-password"},
+                 csrf, browser)
+    assert result["username"] == "admin"
+
+
+def wait_for_services():
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            if obj(WEB + "/healthz") == {"status": "ok"}:
+                result = rpc("initialize", {"protocolVersion": "2025-03-26",
+                    "capabilities": {}, "clientInfo": {"name": "compose-ci", "version": "1"}})
+                assert "protocolVersion" in result
+                return
+        except (OSError, http.client.HTTPException, AssertionError):
+            time.sleep(2)
+    raise RuntimeError("Compose services did not become ready")
+
+
+def main():
+    wait_for_services()
+    assert b"FinanceDesk" in request(WEB + "/")
+    request(WEB + "/api/v1/reports", expected=401)
+    request(WEB + "/api/v1/reports", headers=bearer, expected=401)
+    request(MCP, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, expected=401)
+    assert [t["name"] for t in rpc("tools/list")["tools"]] == ["publish_daily_report"]
+    login()
+    payload = json.loads((ROOT / "examples/report.demo.json").read_text(encoding="utf-8"))
+    day = payload["trade_date"]
+    if "--verify-persistence" not in sys.argv:
+        days = json.loads((ROOT / "examples/calendar.demo.json").read_text(encoding="utf-8"))
+        assert obj(WEB + "/api/v1/calendar", days, csrf, browser)["success"]
+        for i, status in enumerate(("created", "duplicate"), 2):
+            result = rpc("tools/call", {"name": "publish_daily_report",
+                         "arguments": {"report": payload}}, i)
+            assert not result.get("isError", False)
+            data = result.get("structuredContent")
+            if data is None:
+                data = json.loads(result["content"][0]["text"])
+            assert data["status"] == status and data["version"] == 1
+            assert data["report_url"].endswith("&version=1")
+    assert len(obj(WEB + "/api/v1/reports", opener=browser)) == 1
+    detail = obj(WEB + "/api/v1/reports/" + day + "?version=1", opener=browser)
+    assert detail["version"] == 1 and detail["latest_version"] == 1
+    assert detail["report"]["market_summary"] == payload["market_summary"]
+    obj(WEB + "/api/v1/logout", {}, csrf, browser)
+    request(WEB + "/api/v1/reports", opener=browser, expected=401)
+    print("Compose app/MCP archive and authorization smoke test passed")
+
+
+if __name__ == "__main__":
+    main()

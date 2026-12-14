@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import math
 from typing import Literal
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -80,6 +81,17 @@ class DailyReport(StrictModel):
         if len(sources) != len(self.data_sources):
             raise ValueError("duplicate source id")
         for name, quality in self.data_quality.items():
+            # JsonValue permits arbitrary nested financial records. Reject non-finite
+            # values before hashing, indexing or calculating any aggregate.
+            pending = [getattr(self, name)]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError("non-finite report number")
+                if isinstance(value, dict):
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
             if any(i not in sources for i in quality.source_ids):
                 raise ValueError("unknown source id")
             if quality.status == "verified":

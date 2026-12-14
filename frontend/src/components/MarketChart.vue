@@ -10,8 +10,12 @@ const el=ref<HTMLDivElement>()
 let chart:echarts.ECharts|undefined, observer:ResizeObserver|undefined
 const points=computed(()=>{
   if(!props.verified||!Array.isArray(props.data)) return []
-  return props.data.filter(x=>x&&typeof x.name==='string'&&typeof x.pct_change==='number'&&Number.isFinite(x.pct_change))
-    .slice(0,12).map(x=>({name:x.name as string,value:x.pct_change as number}))
+  return props.data.flatMap(x=>{
+    if(!x||typeof x.name!=='string')return []
+    const raw=x.pct_change
+    const value=typeof raw==='number'?raw:typeof raw==='string'&&/^-?\d+(\.\d+)?$/.test(raw)?Number(raw):NaN
+    return Number.isFinite(value)&&value>=-100?[{name:x.name as string,value}]:[]
+  }).slice(0,12)
 })
 function render(){
   if(!chart)return
