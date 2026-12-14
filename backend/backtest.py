@@ -320,7 +320,9 @@ def simulate(data,p):
                         gross=price*qty
                         fee=fees(gross,side,p)
                         pnl=None
-                        if side=="buy":
+                        if side=="sell" and cash+gross<fee:
+                            reason="insufficient_cash_for_fees"
+                        elif side=="buy":
                             cash-=gross+fee
                             quantity=qty
                             cost=gross+fee
@@ -333,10 +335,11 @@ def simulate(data,p):
                             won+=pnl>0
                             lost+=pnl<0
                             flat+=pnl==0
-                        total_fees+=fee
-                        fills.append({"trade_date":day.isoformat(),"signal_date":signal_day,"side":side,
-                            "quantity":qty,"price_cny":fmt(price),"gross_cny":fmt(gross),"fee_cny":fmt(fee),
-                            "realized_pnl_cny":fmt(pnl) if pnl is not None else None,"cash_cny":fmt(cash)})
+                        if reason is None:
+                            total_fees+=fee
+                            fills.append({"trade_date":day.isoformat(),"signal_date":signal_day,"side":side,
+                                "quantity":qty,"price_cny":fmt(price),"gross_cny":fmt(gross),"fee_cny":fmt(fee),
+                                "realized_pnl_cny":fmt(pnl) if pnl is not None else None,"cash_cny":fmt(cash)})
                 if reason:
                     blocked.append({"trade_date":day.isoformat(),"signal_date":signal_day,"side":side,"reason":reason})
             fast=slow=None
