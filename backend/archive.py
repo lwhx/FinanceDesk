@@ -37,7 +37,7 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown"):
             success = status in ("created", "duplicate", "updated")
             return {"success": success, "status": status, "trade_date": day,
                     "version": version, "error_code": code, "retryable": False,
-                    "report_url": f"{origin}/?date={day}" if success else None}
+                    "report_url": f"{origin}/?date={day}&version={version}" if success else None}
         current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
         duplicate = conn.execute(select(versions.c.version).where(
             version_key, versions.c.content_hash == digest)).scalar_one_or_none()

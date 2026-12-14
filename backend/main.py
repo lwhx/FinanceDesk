@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, select, insert, delete, desc
+from sqlalchemy import and_, select, insert, delete, desc, func, tuple_, case
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from starlette.staticfiles import StaticFiles
@@ -124,7 +124,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
                 pass
         # Never echo input (reports can contain private holdings).
         return JSONResponse({"detail":"validation_failed",
-             "fields":[{"location": list(e["loc"]), "type":e["type"]} for e in exc.errors()]}, 422)
+             # Nested dictionary keys may themselves be private user data.
+             "fields":[{"location": list(e["loc"][:1]), "type":e["type"]} for e in exc.errors()[:20]]}, 422)
 
     def browser_write(request: Request):
         if request.headers.get("origin") != origin or request.headers.get("x-financedesk") != "1":
@@ -198,9 +199,17 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         return persist(body,"manual")
 
     @app.get("/api/v1/reports", dependencies=[Depends(require_session)])
-    def list_reports(limit: int=Query(100, ge=1, le=200), offset: int=Query(0, ge=0)):
+    def list_reports(limit: int=Query(100, ge=1, le=200), offset: int=Query(0, ge=0),
+                     start_date: date | None=None, end_date: date | None=None):
+        if start_date and end_date and start_date>end_date:
+            raise HTTPException(422,"invalid_date_range")
+        stmt=select(reports).where(reports.c.report_type=="daily_market")
+        if start_date:
+            stmt=stmt.where(reports.c.trade_date>=start_date.isoformat())
+        if end_date:
+            stmt=stmt.where(reports.c.trade_date<=end_date.isoformat())
         with engine.connect() as conn:
-            return [dict(r) for r in conn.execute(select(reports).order_by(
+            return [dict(r) for r in conn.execute(stmt.order_by(
                 reports.c.trade_date.desc()).limit(limit).offset(offset)).mappings()]
 
     @app.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])
@@ -225,11 +234,18 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     def stocks(q: str=Query(min_length=1,max_length=50),limit: int=Query(50,ge=1,le=100)):
         join=stock_refs.join(reports,and_(stock_refs.c.trade_date==reports.c.trade_date,
              stock_refs.c.report_type==reports.c.report_type,stock_refs.c.version==reports.c.latest_version))
+        # One result per security, even if historical names differ.
+        ranked=select(stock_refs.c.market,stock_refs.c.code,stock_refs.c.name,
+            func.row_number().over(partition_by=(stock_refs.c.market,stock_refs.c.code),
+                order_by=(case((stock_refs.c.name=="",1),else_=0),
+                          stock_refs.c.trade_date.desc(),stock_refs.c.section,
+                          stock_refs.c.row_index)).label("rank")
+            ).select_from(join).where(stock_refs.c.code.contains(q,autoescape=True) |
+                                     stock_refs.c.name.contains(q,autoescape=True)).subquery()
         with engine.connect() as conn:
-            rows=conn.execute(select(stock_refs.c.market,stock_refs.c.code,stock_refs.c.name)
-                .select_from(join).where(stock_refs.c.code.contains(q,autoescape=True) |
-                                         stock_refs.c.name.contains(q,autoescape=True))
-                .distinct().limit(limit)).mappings()
+            rows=conn.execute(select(ranked.c.market,ranked.c.code,ranked.c.name)
+                .where(ranked.c.rank==1).order_by(case((ranked.c.code==q,0),else_=1),
+                    ranked.c.market,ranked.c.code).limit(limit)).mappings()
             return [dict(r) for r in rows]
 
     @app.get("/api/v1/stocks/{market}/{code}", dependencies=[Depends(require_session)])
@@ -238,17 +254,30 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             raise HTTPException(400,"invalid_symbol")
         join=stock_refs.join(reports,and_(stock_refs.c.trade_date==reports.c.trade_date,
              stock_refs.c.report_type==reports.c.report_type,stock_refs.c.version==reports.c.latest_version)
-            ).join(versions,and_(stock_refs.c.trade_date==versions.c.trade_date,
-             stock_refs.c.report_type==versions.c.report_type,stock_refs.c.version==versions.c.version))
+            )
         with engine.connect() as conn:
-            rows=conn.execute(select(stock_refs.c.trade_date,stock_refs.c.section,stock_refs.c.row_index,
-                stock_refs.c.version,versions.c.payload).select_from(join).where(
-                stock_refs.c.market==market,stock_refs.c.code==code).order_by(
-                stock_refs.c.trade_date.desc(),stock_refs.c.section,stock_refs.c.row_index
-                ).limit(limit).offset(offset)).mappings()
-            return [{"trade_date":r["trade_date"],"section":r["section"],"version":r["version"],
-                     "quality":json.loads(r["payload"])["data_quality"][r["section"]],
-                     "data":json.loads(r["payload"])[r["section"]][r["row_index"]]} for r in rows]
+            conn.exec_driver_sql("BEGIN")
+            rows=conn.execute(select(stock_refs.c.trade_date,stock_refs.c.report_type,
+                stock_refs.c.section,stock_refs.c.row_index,stock_refs.c.version)
+                .select_from(join).where(stock_refs.c.market==market,stock_refs.c.code==code)
+                .order_by(stock_refs.c.trade_date.desc(),stock_refs.c.section,stock_refs.c.row_index)
+                .limit(limit).offset(offset)).mappings().all()
+            keys=list(dict.fromkeys((r["trade_date"],r["report_type"],r["version"]) for r in rows))
+            payloads={}
+            # Fetch and deserialize each report exactly once, with bounded SQL parameters.
+            for i in range(0,len(keys),100):
+                for row in conn.execute(select(versions.c.trade_date,versions.c.report_type,
+                        versions.c.version,versions.c.payload).where(tuple_(
+                        versions.c.trade_date,versions.c.report_type,versions.c.version
+                        ).in_(keys[i:i+100]))).mappings():
+                    payloads[(row["trade_date"],row["report_type"],row["version"])]=json.loads(row["payload"])
+            result=[]
+            for r in rows:
+                payload=payloads[(r["trade_date"],r["report_type"],r["version"])]
+                result.append({"trade_date":r["trade_date"],"section":r["section"],"version":r["version"],
+                    "quality":payload["data_quality"][r["section"]],
+                    "data":payload[r["section"]][r["row_index"]]})
+            return result
 
     @app.get("/api/v1/publish-logs", dependencies=[Depends(require_session)])
     def publish_logs(limit: int=Query(100,ge=1,le=200)):
@@ -256,7 +285,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             return [dict(r) for r in conn.execute(select(logs).order_by(logs.c.id.desc()).limit(limit)).mappings()]
 
     @app.get("/api/v1/calendar", dependencies=[Depends(require_session)])
-    def read_calendar(year: int=Query(2026,ge=1990,le=2100)):
+    def read_calendar(year: int | None=Query(None,ge=1990,le=2100)):
+        year=year or datetime.now(SH).year
         with engine.connect() as conn:
             return [dict(r) for r in conn.execute(select(calendar).where(
                 calendar.c.trade_date.startswith(str(year))).order_by(calendar.c.trade_date)).mappings()]
