@@ -66,6 +66,8 @@ def test_api_auth(engine):
     app=create_app(engine=engine,origin=ORIGIN,admin_hash=password_hash("test-password"),internal_token=TOKEN)
     with TestClient(app) as c:
         assert c.get("/api/v1/reports").status_code==401
+        assert c.get("/api/v1/backups").status_code==401
+        assert c.post("/api/v1/backups/run",headers=HEAD,json={}).status_code==401
         assert c.post("/internal/v1/reports/publish",json=report().model_dump(mode="json")).status_code==401
         response=c.post("/internal/v1/reports/publish",json=report().model_dump(mode="json"),
                         headers={"Authorization":"Bearer "+TOKEN})
@@ -74,6 +76,8 @@ def test_api_auth(engine):
         assert c.post("/api/v1/login",json={"username":"admin","password":"test-password"}).status_code==403
         assert c.post("/api/v1/login",headers=HEAD,json={"username":"admin","password":"test-password"}).status_code==200
         assert c.get("/api/v1/reports/"+DAY).json()["version"]==1
+        assert c.get("/api/v1/backups").json()["configured"] is False
+        assert c.post("/api/v1/backups/run",headers=HEAD,json={}).status_code==409
         assert c.post("/api/v1/logout",headers=HEAD).status_code==200
         assert c.get("/api/v1/reports").status_code==401
 
