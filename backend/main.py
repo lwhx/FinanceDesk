@@ -116,8 +116,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         return token
 
     def require_internal(request: Request):
-        if not secrets.compare_digest(request.headers.get("authorization", ""),
-                                      "Bearer " + internal_token):
+        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+                                      ("Bearer " + internal_token).encode()):
             raise HTTPException(401, "unauthorized")
 
     @app.get("/healthz")

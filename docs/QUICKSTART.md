@@ -8,12 +8,6 @@
 
 ```sh
 cp .env.example .env
-docker compose build app
-docker compose run --rm --no-deps app python -m backend.cli hash-password
-```
-
-由于 Compose 会预先检查必填环境变量，首次生成密码哈希前可以直接用构建好的镜像执行：
-```sh
 docker build -t financedesk:local .
 docker run --rm -it financedesk:local python -m backend.cli hash-password
 ```
@@ -62,7 +56,7 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 ## 6. 开发与测试
 
-后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
+后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
 前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
