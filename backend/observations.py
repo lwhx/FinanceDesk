@@ -1,0 +1,211 @@
+"""Point-in-time opinion archive and endpoint-close price observations.
+
+No external data requests, no imputed prices, no execution simulation.
+"""
+import json
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from sqlalchemy import select
+from .db import calendar, versions
+from .portfolio import closes, exact_report, LedgerError
+from .schemas import SH, valid_symbol
+
+HORIZONS = (1, 3, 5, 10, 20)
+SECTIONS = {"watch": "tomorrow_watchlist", "research": "stock_research"}
+CONDITION_FIELDS = ("trigger", "trigger_condition", "invalidation", "invalidation_condition",
+                    "conditions", "condition", "entry_condition", "exit_condition")
+PRICE_BASIS = "unadjusted"
+
+
+def schedule(day, trading_days):
+    """Never infer a closed day from missing calendar information."""
+    targets = {}
+    n = 0
+    for step in range(1, 367):
+        current = day + timedelta(days=step)
+        status = trading_days.get(current.isoformat())
+        if status not in (0, 1):
+            return targets, current
+        if status == 1:
+            n += 1
+            if n in HORIZONS:
+                targets[n] = current
+            if n == HORIZONS[-1]:
+                return targets, None
+    return targets, day + timedelta(days=367)
+
+
+def archive_timing(record, next_session):
+    if next_session is None:
+        return "calendar_unknown"
+    try:
+        generated = datetime.fromisoformat(record["generated_at"])
+        saved = datetime.fromisoformat(record["saved_at"])
+        if generated.utcoffset() is None or saved.utcoffset() is None:
+            return "timestamp_unknown"
+        # Before the opening auction, not merely before the regular session.
+        cutoff = datetime.combine(next_session, time(9, 15), tzinfo=SH)
+        return "on_time" if generated < cutoff and saved < cutoff else "late"
+    except (ValueError, TypeError):
+        return "timestamp_unknown"
+
+
+def direction_reason(row, timing):
+    if timing != "on_time":
+        return "archive_not_prospective"
+    if row.get("direction") not in ("bullish", "bearish"):
+        return "direction_unspecified"
+    if row.get("verification_mode") != "unconditional" or any(row.get(k) for k in CONDITION_FIELDS):
+        return "conditional_or_unspecified"
+    return None
+
+
+class PriceIndex:
+    """Extract prices once per needed day, preserving the latest price version."""
+    def __init__(self, conn):
+        self.conn = conn
+        self.cache = {}
+
+    def get(self, day, key):
+        day = day.isoformat()
+        if day not in self.cache:
+            report, version = exact_report(self.conn, day)
+            self.cache[day] = (closes(report, day), version)
+        values, version = self.cache[day]
+        candidates = values.get(key, set())
+        if len(candidates) > 1:
+            return None, "price_conflict", version
+        if not candidates:
+            return None, "price_missing", version
+        return next(iter(candidates)), "verified", version
+
+
+def excerpt(value):
+    return value[:2000] if isinstance(value, str) else ""
+
+
+def evaluate(row, record, row_index, origin, targets, gap, effective, prices, kind):
+    is_stock = (kind == "research" or row.get("type") == "stock") and valid_symbol(row)
+    key = (row["market"], row["code"]) if is_stock else None
+    timing = archive_timing(record, targets.get(1))
+    score_reason = direction_reason(row, timing)
+    direction = row.get("direction")
+    direction = direction if direction in ("bullish", "bearish", "neutral") else "unspecified"
+    baseline, baseline_status, baseline_version = (
+        prices.get(origin, key) if is_stock and origin <= effective
+        else (None, "not_due" if is_stock else "unsupported", None))
+    outcomes = {}
+    for horizon in HORIZONS:
+        target = targets.get(horizon)
+        result = {"target_date":target.isoformat() if target else None,
+                  "target_version":None, "target_close":None, "return_pct":None,
+                  "direction_result":None, "score_reason":score_reason}
+        if not is_stock:
+            result["status"] = "unsupported"
+        elif target is None:
+            result["status"] = "calendar_missing" if gap and gap <= effective else "not_due"
+        elif target > effective:
+            result["status"] = "not_due"
+        elif baseline is None:
+            result["status"] = "base_" + baseline_status
+        else:
+            close, status, version = prices.get(target, key)
+            result["target_version"] = version
+            if close is None:
+                result["status"] = "target_" + status
+            else:
+                with localcontext() as ctx:
+                    ctx.prec = 40
+                    change = (close / baseline - 1) * 100
+                    result["return_pct"] = format(change.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f")
+                result["target_close"] = format(close, "f")
+                result["status"] = "evaluated"
+                if score_reason is None:
+                    if close == baseline:
+                        result["direction_result"] = "flat"
+                    else:
+                        matched = (close > baseline) == (direction == "bullish")
+                        result["direction_result"] = "match" if matched else "opposite"
+        outcomes[str(horizon)] = result
+    return {
+        "id":origin.isoformat()+":"+kind+":"+str(row_index),
+        "origin_date":origin.isoformat(), "origin_version":1, "row_index":row_index,
+        "generated_at":record["generated_at"], "saved_at":record["saved_at"],
+        "type":"stock" if is_stock else ("sector" if row.get("type")=="sector" else "event"),
+        "market":key[0] if key else None, "code":key[1] if key else None,
+        "name":excerpt(row.get("name") or row.get("title") or row.get("sector") or (key[1] if key else "")),
+        "direction":direction,"timing":timing,
+        "reason":excerpt(row.get("reason") or row.get("analysis") or row.get("summary") or row.get("conclusion")),
+        "trigger":excerpt(row.get("trigger") or row.get("trigger_condition")),
+        "invalidation":excerpt(row.get("invalidation") or row.get("invalidation_condition")),
+        "base_close":format(baseline,"f") if baseline is not None else None,
+        "base_price_status":baseline_status,"base_price_version":baseline_version,
+        "results":outcomes,
+    }
+
+
+def summarize(summary, item):
+    for horizon, result in item["results"].items():
+        counts = summary[horizon]
+        counts["total"] += 1
+        status = result["status"]
+        if status == "evaluated":
+            counts["evaluated"] += 1
+            direction = result["direction_result"]
+            if direction is None:
+                counts["not_scored"] += 1
+            else:
+                counts[direction] += 1
+        elif status in ("not_due", "unsupported"):
+            counts[status] += 1
+        else:
+            counts["missing"] += 1
+
+
+def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
+                        symbol=None, now=None):
+    now = now or datetime.now(SH)
+    if kind not in SECTIONS:
+        raise LedgerError("invalid_observation_kind",422)
+    if (start > end or (end-start).days > 30 or end > as_of or
+            as_of > now.date() or start < date(1990,1,1)):
+        raise LedgerError("invalid_observation_range",422)
+    effective = min(as_of, now.date()-timedelta(days=1)) if now.time() < time(15,0) else as_of
+    summary = {str(h):{k:0 for k in ("total","evaluated","not_due","missing","unsupported",
+                         "match","opposite","flat","not_scored")} for h in HORIZONS}
+    items, total, report_count = [], 0, 0
+    section = SECTIONS[kind]
+    with engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        days = dict(conn.execute(select(calendar.c.trade_date,calendar.c.is_open)).all())
+        prices = PriceIndex(conn)
+        records = conn.execute(select(versions.c.trade_date,versions.c.payload,
+                versions.c.generated_at,versions.c.saved_at).where(
+                    versions.c.report_type=="daily_market",versions.c.version==1,
+                    versions.c.trade_date>=start.isoformat(),versions.c.trade_date<=end.isoformat()
+                ).order_by(versions.c.trade_date.desc())).mappings()
+        for record in records:
+            report_count += 1
+            payload = json.loads(record["payload"])
+            origin = date.fromisoformat(record["trade_date"])
+            targets, gap = schedule(origin, days)
+            quality = payload.get("data_quality",{}).get(section,{}).get("status","unverified")
+            for index, row in enumerate(payload.get(section,[])):
+                if symbol and (row.get("market"),row.get("code"))!=symbol:
+                    continue
+                item = evaluate(row,record,index,origin,targets,gap,effective,prices,kind)
+                item["origin_quality"] = quality
+                summarize(summary,item)
+                if offset <= total < offset+limit:
+                    items.append(item)
+                total += 1
+    for counts in summary.values():
+        denominator = counts["match"] + counts["opposite"]
+        counts["hit_rate_pct"] = (format((Decimal(counts["match"])*100/denominator).quantize(
+            Decimal("0.01"),rounding=ROUND_HALF_UP),"f") if denominator else None)
+    return {"kind":kind,"start_date":start.isoformat(),"end_date":end.isoformat(),
+            "as_of":as_of.isoformat(),"effective_as_of":effective.isoformat(),
+            "origin_policy":"first_archived_version","price_policy":"latest_verified_unadjusted_close",
+            "horizons":list(HORIZONS),"report_count":report_count,"total":total,
+            "offset":offset,"limit":limit,"has_more":offset+len(items)<total,
+            "summary":summary,"items":items}
