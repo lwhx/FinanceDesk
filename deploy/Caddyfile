@@ -1,0 +1,12 @@
+{$MCP_DOMAIN} {
+    request_body {
+        max_size 4MB
+    }
+    @mcp path /mcp /mcp/*
+    handle @mcp {
+        reverse_proxy mcp:8001
+    }
+    handle {
+        respond "Not found" 404
+    }
+}

@@ -1,0 +1,69 @@
+# FinanceDesk 基础版本启动与验收
+
+当前分支为 0.1.0 开发基础版，不是完成全部功能的正式发行版。无行情接口、无 AI API、无真实持仓或行情数据。
+
+## 1. 本地或 VPS 启动
+
+在仓库目录执行（需要 Docker Compose v2）：
+
+```sh
+cp .env.example .env
+docker compose build app
+docker compose run --rm --no-deps app python -m backend.cli hash-password
+```
+
+由于 Compose 会预先检查必填环境变量，首次生成密码哈希前可以直接用构建好的镜像执行：
+```sh
+docker build -t financedesk:local .
+docker run --rm -it financedesk:local python -m backend.cli hash-password
+```
+将输出的 scrypt 哈希填到 ADMIN_PASSWORD_HASH。使用 `openssl rand -hex 32` 分别生成两个不同令牌，写入 MCP_INTERNAL_TOKEN 和 MCP_BEARER_TOKEN。WEB_ORIGIN 必须与浏览器访问源完全相同，非本机地址必须用 HTTPS。
+
+```sh
+chmod 600 .env
+docker compose up -d
+docker compose ps
+```
+
+默认 Web 仅监听 127.0.0.1:8080，MCP 仅监听 127.0.0.1:8081，数据库仅 app 容器挂载。远程 VPS 可通过 `ssh -L 8080:127.0.0.1:8080 user@vps` 后在本机打开 http://localhost:8080。已有反向代理可以独立代理 Web；禁止代理 /internal/ 路径给公网。
+
+## 2. 试用
+
+登录系统管理，先导入 examples/calendar.demo.json，再导入 examples/report.demo.json。这两个文件只用于测试，不是真实市场数据，不应在生产库导入。生产交易日历需要用户维护已核实的开闭市日期。缺失日历拒绝投递，不把工作日默认为交易日。
+重复导入相同样稿应返回 duplicate，版本仍为 1。通过历史报告和日期筛选检查归档，尝试未登录访问 /api/v1/reports，应返回 401。
+
+## 3. MCP
+
+服务入口 /mcp，仅开放 publish_daily_report(report)。Streamable HTTP + 独立静态 Bearer 令牌是当前集成验证方式，**不是 ChatGPT OAuth、令牌续期或 Dot 定时任务无人值守兼容性的证明**。
+可用 MCP Inspector 或兼容客户端测试，HTTP 请求携带 Authorization: Bearer <MCP_BEARER_TOKEN>。MCP 内部通过不同令牌访问 /internal/v1/reports/publish，无数据库读取权限。
+
+只有明确需要外网测试时，才启用可选 Caddy：
+- 配置真实 MCP_DOMAIN 和 DNS，MCP_ALLOWED_HOSTS 增加真实域名（含必要端口）。
+- docker compose --profile public-mcp up -d
+- HTTPS MCP 域名只代理 /mcp，不开放 Web 或内部 API。
+- 公开前审核授权与限流；当前仅静态令牌验证，不建议当作已通过生产 ChatGPT 接入。
+- 首先验证 Dot 在实际 20:30 定时任务的授权、审批、续期及重试，确认成功前保持原有日报交付。
+
+## 4. 日报协议
+
+所有 section 必须出现，并在 data_quality 中逐一声明状态。空值不是 0。股票使用 market=SH/SZ/BJ + 六位字符串 code，不能丢前导零。明日观察 type=stock/sector/event。已核实的市场行情、持仓与板块记录须关联当日已核实数据源。来源包含 id、provider、tool、data_date、acquired_at、status。来源核验属于提供方声明，VPS 不独立查询行情。
+
+建议字段（记录级完整类型将继续固化）：name、code、market、pct_change（百分数，例如 1.2 表示 1.2%）、close、amount_cny、quantity、cost_cny、market_value_cny、daily_pnl_cny、unrealized_pnl_cny、reason、trigger、invalidation、url、seats。金额明确单位，当前保存原始 JSON，不做未经验证的计算。
+补更提交完整报告，base_version 必须是最新版本，generated_at 必须更新，不能把已核实模块降为未核实。后端目前按模块而非字段保护版本，不自动合并部分报告。相同业务内容重复提交不产生新版本；生成时间和来源取得时间不影响内容哈希。
+
+## 5. 备份和维护
+
+```sh
+docker compose exec app python -m backend.cli backup --output /backups/manual-20260105.sqlite3
+docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
+```
+
+备份含私有持仓及会话哈希，须加密后异机保存。恢复时先停止 app/mcp，备份现有卷并清理旧 WAL/SHM，离线恢复到 archive 卷后重启，使用 SQLite integrity_check 验证并清除旧 sessions。尚未提供自动恢复、定时备份和缺失告警任务。
+
+## 6. 开发与测试
+
+后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
+前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
+
+已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
+未完成：正式 OAuth/续期、字段级精确数据模型和合并、持仓交易账本、后续价格验证、周月报、完整回测引擎、自动备份恢复及异常通知。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。

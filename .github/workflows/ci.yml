@@ -1,0 +1,50 @@
+name: FinanceDesk CI
+on:
+  push:
+    branches: ["main","feat/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r backend/requirements.txt pytest
+      - run: python -m pytest -q
+      - name: Migration and backup smoke
+        run: |
+          export FINANCEDESK_DB="$RUNNER_TEMP/finance-ci.sqlite3"
+          alembic upgrade head
+          python -m backend.cli backup --output "$RUNNER_TEMP/backup.sqlite3"
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t financedesk-ci .
+      - name: Container health and authorization
+        run: |
+          HASH=$(docker run --rm financedesk-ci python -c 'from backend.security import password_hash; print(password_hash("test-password-only"))')
+          docker run -d --name financedesk-ci -p 127.0.0.1:8080:8000 -e ADMIN_PASSWORD_HASH="$HASH" -e MCP_INTERNAL_TOKEN="$(openssl rand -hex 32)" financedesk-ci
+          trap 'docker logs financedesk-ci; docker rm -f financedesk-ci' EXIT
+          for i in $(seq 1 30); do if curl -fsS http://127.0.0.1:8080/healthz; then break; fi; sleep 2; done
+          curl -fsS http://127.0.0.1:8080/healthz
+          curl -fsS http://127.0.0.1:8080/ | grep -q FinanceDesk
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/reports)" = 401

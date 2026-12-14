@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "report_type": "daily_market",
+  "trade_date": "2026-01-05",
+  "timezone": "Asia/Shanghai",
+  "generated_at": "2026-01-05T20:30:00+08:00",
+  "base_version": null,
+  "market_summary": {
+    "conclusion": "测试样稿：仅用于验证归档、界面和版本控制，不包含真实行情。"
+  },
+  "market_indices": [],
+  "market_funds": {},
+  "sector_rankings": [],
+  "market_sentiment": {},
+  "portfolio_snapshot": [],
+  "tomorrow_watchlist": [],
+  "announcements": [],
+  "dragon_tiger_list": [],
+  "news": [],
+  "market_events": [],
+  "stock_daily": [],
+  "stock_research": [],
+  "risk_alerts": [],
+  "ai_analysis": {},
+  "data_sources": [],
+  "data_quality": {
+    "market_summary": {
+      "status": "unverified",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_indices": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_funds": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "sector_rankings": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_sentiment": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "portfolio_snapshot": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "tomorrow_watchlist": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "announcements": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "dragon_tiger_list": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "news": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_events": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "stock_daily": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "stock_research": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "risk_alerts": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "ai_analysis": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    }
+  }
+}
