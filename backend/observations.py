@@ -164,7 +164,7 @@ def summarize(summary, item):
 
 
 def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
-                        symbol=None, now=None, connection=None):
+                        symbol=None, now=None, connection=None, origin_days=None):
     now = now or datetime.now(SH)
     if kind not in SECTIONS:
         raise LedgerError("invalid_observation_kind",422)
@@ -181,11 +181,14 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
             conn.exec_driver_sql("BEGIN")
         days = dict(conn.execute(select(calendar.c.trade_date,calendar.c.is_open)).all())
         prices = PriceIndex(conn)
-        records = conn.execute(select(versions.c.trade_date,versions.c.payload,
+        stmt = select(versions.c.trade_date,versions.c.payload,
                 versions.c.generated_at,versions.c.saved_at).where(
                     versions.c.report_type=="daily_market",versions.c.version==1,
                     versions.c.trade_date>=start.isoformat(),versions.c.trade_date<=end.isoformat()
-                ).order_by(versions.c.trade_date.desc())).mappings()
+                )
+        if origin_days is not None:
+            stmt = stmt.where(versions.c.trade_date.in_(origin_days))
+        records = conn.execute(stmt.order_by(versions.c.trade_date.desc())).mappings()
         for record in records:
             report_count += 1
             payload = json.loads(record["payload"])

@@ -97,7 +97,7 @@ def decimal_pct(value):
 
 def compound(values):
     with localcontext() as ctx:
-        ctx.prec=50
+        ctx.prec=128
         factor=Decimal(1)
         for value in values:
             factor*=1+value/100
@@ -313,7 +313,7 @@ def build_period_report(engine,kind,anchor,now=None):
             # One consistent read transaction for all aggregates; price follow-up may extend beyond the period.
             for typ in ("watch","research"):
                 observation[typ]=verify_observations(engine,start,elapsed,now.date(),typ,limit=0,
-                    now=now,connection=conn)["summary"]
+                    now=now,connection=conn,origin_days=expected)["summary"]
         return {"kind":kind,"start_date":start.isoformat(),"end_date":end.isoformat(),
             "elapsed_through":elapsed.isoformat() if elapsed>=start else None,
             "as_of":now.isoformat(),"period_finished":now.date()>end,
@@ -333,5 +333,5 @@ def build_period_report(engine,kind,anchor,now=None):
             "dragon_tiger":dragon_summary(records,expected,complete_calendar),
             "events":events_summary(records),"observations":observation,
             "policy":{"daily_versions":"latest","opinions":"first_archived_version",
-                "price_followup_through":now.date().isoformat() if elapsed>=start else None,
+                "price_followup_through":cutoff.isoformat() if elapsed>=start else None,
                 "ai_generated":False,"external_calls":False}}

@@ -100,6 +100,7 @@ def test_unknown_calendar_and_definition_conflict(db):
     assert result["indices"]["items"][0]["period_return_pct"] is None
     assert result["funds"]["turnover_cny"]["status"]=="definition_conflict"
     assert result["funds"]["turnover_cny"]["observed_sum_cny"] is None
+    assert result["observations"]["watch"]["1"]["total"]==4
 
 def test_month_to_date_and_ledger_delta(db):
     save(db,START)
