@@ -20,6 +20,7 @@ from .db import make_engine, reports, versions, stock_refs, calendar, sessions, 
 from .schemas import DailyReport
 from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
+from .backup_scheduler import BackupManager
 
 MAX_BODY = 4 * 1024 * 1024
 COOKIE = "financedesk_session"
@@ -74,12 +75,18 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     limiter = LoginLimiter()
     secure = origin.startswith("https://")
 
+    backup_manager = BackupManager(engine)
+
     @asynccontextmanager
     async def lifespan(app):
         with engine.connect() as conn:
             conn.execute(select(reports.c.latest_version).limit(1))
-        yield
-        engine.dispose()
+        backup_manager.start()
+        try:
+            yield
+        finally:
+            backup_manager.stop()
+            engine.dispose()
     app = FastAPI(title="FinanceDesk", version="0.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(LimitBody)
@@ -240,6 +247,17 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
                 conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
                              set_={"is_open":stmt.excluded.is_open}))
         return {"success":True,"count":len(days)}
+
+    @app.get("/api/v1/backups", dependencies=[Depends(require_session)])
+    def backup_status():
+        return backup_manager.status()
+
+    @app.post("/api/v1/backups/run", dependencies=[Depends(require_session),Depends(browser_write)])
+    def run_backup():
+        accepted, code = backup_manager.request()
+        if not accepted:
+            raise HTTPException(409, code)
+        return {"success":True,"status":"queued"}
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():

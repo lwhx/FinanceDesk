@@ -48,6 +48,20 @@ logs = Table("publish_logs", metadata,
     Column("version", Integer, nullable=True),
     Column("error_code", String(64), nullable=True))
 
+backup_runs = Table("backup_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("backup_day", String(10), nullable=False),
+    Column("trigger", String(16), nullable=False),
+    Column("started_at", Integer, nullable=False),
+    Column("finished_at", Integer, nullable=True),
+    Column("status", String(16), nullable=False),
+    Column("filename", String(128), nullable=True),
+    Column("size_bytes", Integer, nullable=True),
+    Column("sha256", String(64), nullable=True),
+    Column("error_code", String(64), nullable=True),
+    Column("warning_code", String(64), nullable=True))
+Index("ix_backup_day", backup_runs.c.backup_day, backup_runs.c.trigger, backup_runs.c.started_at)
+
 
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
