@@ -8,6 +8,7 @@ import MarketChart from './components/MarketChart.vue'
 import BackupPanel from './components/BackupPanel.vue'
 import TradeJournal from './components/TradeJournal.vue'
 import PortfolioPanel from './components/PortfolioPanel.vue'
+import ObservationPanel from './components/ObservationPanel.vue'
 
 const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
@@ -135,8 +136,8 @@ onMounted(async()=>{
         <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
         <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
-        <div v-if="!['stock','system','trades'].includes(menu)" class="datebar">
-          <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
+        <div v-if="!['stock','system','trades','verification'].includes(menu)" class="datebar">
+          <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
           <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}} 北京时间</span>
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
@@ -152,6 +153,8 @@ onMounted(async()=>{
         </template>
         <template v-else-if="menu==='history'"><n-card title="历史日报" class="panel"><div class="table-scroll"><table><thead><tr><th>交易日</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in reports" :key="item.trade_date"><td>{{item.trade_date}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="selectedDate=item.trade_date;chooseDate();navigate('review')">查看日报</n-button></td></tr></tbody></table></div><div v-if="!reports.length" class="empty">暂无历史报告</div><p class="muted small">当前列表最多显示最新 200 个交易日。</p></n-card></template>
         <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">仅查询历史报告中的股票，不调用行情 API。</p><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录（最多 200 条）</p><div v-if="!stockEntries.length" class="empty">暂无归档记录</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/></n-card></template>
+        <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :fixed-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}" @history="navigate('verification')"/></template>
+        <template v-else-if="menu==='verification'"><ObservationPanel :default-date="selectedDate" @stock="openStock" @report="(day,v)=>{selectedDate=day;version=String(v);loadDetail();navigate('review')}"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><PortfolioPanel :report-date="selectedDate" :report-version="detail?.version" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='system'"><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">WebDAV 自动备份在下方管理；数据库恢复使用服务器 CLI。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><BackupPanel/><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>
