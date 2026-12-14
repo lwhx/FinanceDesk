@@ -52,7 +52,7 @@ docker compose exec app python -m backend.cli backup --output /backups/manual-20
 docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 ```
 
-备份含私有持仓及会话哈希，须加密后异机保存。恢复时先停止 app/mcp，备份现有卷并清理旧 WAL/SHM，离线恢复到 archive 卷后重启，使用 SQLite integrity_check 验证并清除旧 sessions。尚未提供自动恢复、定时备份和缺失告警任务。
+备份含私有持仓及会话哈希，须加密后异机保存。恢复时先停止 app/mcp，备份现有卷并清理旧 WAL/SHM，离线恢复到 archive 卷后重启，使用 SQLite integrity_check 验证并清除旧 sessions。现已支持 [WebDAV 加密自动备份、执行记录及恢复文件校验](WEBDAV_BACKUP.md)。生产库实际替换仍须离线操作，缺失告警和外部通知尚未完成。
 
 ## 6. 开发与测试
 
@@ -60,4 +60,4 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
-未完成：正式 OAuth/续期、字段级精确数据模型和合并、持仓交易账本、后续价格验证、周月报、完整回测引擎、自动备份恢复及异常通知。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
+未完成：正式 OAuth/续期、字段级精确数据模型和合并、持仓交易账本、后续价格验证、周月报、完整回测引擎、自动恢复及异常通知（WebDAV 自动备份已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。

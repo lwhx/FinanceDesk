@@ -207,7 +207,7 @@ class WebDAV:
         try:
             with open(local, "rb") as content:
                 self.request("PUT", self.url(temporary), "upload", {200, 201, 204},
-                    content=content, headers={"Content-Length":str(size),
+                    content=iter(lambda: content.read(CHUNK), b""), headers={"Content-Length":str(size),
                         "Content-Type":"application/octet-stream", "If-None-Match":"*"})
             self.request("MOVE", self.url(temporary), "move", {201, 204},
                 headers={"Destination":self.url(name), "Overwrite":"F"})
