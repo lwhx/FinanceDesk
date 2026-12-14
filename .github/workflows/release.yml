@@ -136,21 +136,20 @@ jobs:
           else
             bash scripts/release_tag.sh check "$TARGET_TAG" "$COMMIT"
             if existing="$(docker buildx imagetools inspect "$target" 2>&1)"; then
-              current="$(printf '%s\n' "$existing" | awk '$1=="Digest:" {print $2; exit}')"
+              current="$(python3 scripts/verify_image_digest.py --parse <<< "$existing")"
               if [[ "$current" != "$DIGEST" ]]; then
                 echo "Version image tag already exists with another digest; refusing overwrite."
                 exit 1
               fi
             else
-              if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found$'; then
+              if ! grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found$' <<< "$existing"; then
                 echo "Unable to establish that the version tag is absent; refusing publication."
                 exit 1
               fi
               docker buildx imagetools create --tag "$target" "$IMAGE@$DIGEST"
             fi
           fi
-          actual="$(docker buildx imagetools inspect "$target" | awk '$1=="Digest:" {print $2; exit}')"
-          test "$actual" = "$DIGEST"
+          python3 scripts/verify_image_digest.py "$target" "$DIGEST"
           echo "promoted=true" >> "$GITHUB_OUTPUT"
           printf '### Published image\n\n`%s`\n\nDigest: `%s`\n\nPlatforms: linux/amd64, linux/arm64\n' "$target" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
   release:
