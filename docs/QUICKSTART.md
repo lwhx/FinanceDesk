@@ -54,10 +54,14 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 备份含私有持仓及会话哈希，须加密后异机保存。恢复时先停止 app/mcp，备份现有卷并清理旧 WAL/SHM，离线恢复到 archive 卷后重启，使用 SQLite integrity_check 验证并清除旧 sessions。现已支持 [WebDAV 加密自动备份、执行记录及恢复文件校验](WEBDAV_BACKUP.md)。生产库实际替换仍须离线操作，缺失告警和外部通知尚未完成。
 
-## 6. 开发与测试
+## 6. 交易日志与持仓统计
+
+支持独立本地交易账本、期初持仓、买卖及作废、移动加权成本、日报快照核对与历史市值曲线。详见 [交易日志及统计口径](TRADE_LEDGER.md)。不会改写 Dot 历史报告。
+
+## 7. 开发与测试
 
 后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
 前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
-未完成：正式 OAuth/续期、字段级精确数据模型和合并、持仓交易账本、后续价格验证、周月报、完整回测引擎、自动恢复及异常通知（WebDAV 自动备份已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
+未完成：正式 OAuth/续期、字段级精确数据模型和合并、后续价格验证、周月报、完整回测引擎、自动恢复及异常通知（WebDAV 自动备份已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
