@@ -62,6 +62,26 @@ backup_runs = Table("backup_runs", metadata,
     Column("warning_code", String(64), nullable=True))
 Index("ix_backup_day", backup_runs.c.backup_day, backup_runs.c.trigger, backup_runs.c.started_at)
 
+trades = Table("trades", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("client_id", String(36), nullable=False, unique=True),
+    Column("trade_date", String(10), nullable=False),
+    Column("trade_time", String(8), nullable=False),
+    Column("market", String(2), nullable=False),
+    Column("code", String(6), nullable=False),
+    Column("name", String(150), nullable=False),
+    Column("side", String(8), nullable=False),
+    Column("quantity", Integer, nullable=False),
+    Column("unit_price_cny", String(24), nullable=False),
+    Column("fee_cny", String(24), nullable=False),
+    Column("note", Text, nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("voided_at", String(40), nullable=True),
+    Column("void_reason", String(500), nullable=True))
+Index("ix_trades_symbol_order", trades.c.market, trades.c.code, trades.c.trade_date,
+      trades.c.trade_time, trades.c.id)
+Index("ix_trades_day_order", trades.c.trade_date, trades.c.trade_time, trades.c.id)
+
 
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()

@@ -3,7 +3,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,7 +17,9 @@ from sqlalchemy.exc import OperationalError
 from starlette.staticfiles import StaticFiles
 
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
-from .schemas import DailyReport
+from .schemas import DailyReport, SH
+from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
+                        list_trades, portfolio, snapshot_history)
 from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
@@ -258,6 +260,39 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         if not accepted:
             raise HTTPException(409, code)
         return {"success":True,"status":"queued"}
+
+    @app.exception_handler(LedgerError)
+    async def ledger_error(request, exc):
+        return JSONResponse({"detail":exc.code},exc.status)
+
+    @app.get("/api/v1/trades", dependencies=[Depends(require_session)])
+    def trade_list(limit: int=Query(50,ge=1,le=200), offset: int=Query(0,ge=0),
+                   market: str | None=None, code: str | None=None, include_voided: bool=True):
+        symbol=None
+        if market is not None or code is not None:
+            if market not in ("SH","SZ","BJ") or not code or len(code)!=6 or not code.isascii() or not code.isdigit():
+                raise HTTPException(422,"invalid_symbol")
+            symbol=(market,code)
+        return list_trades(engine,limit,offset,symbol,include_voided)
+
+    @app.post("/api/v1/trades", dependencies=[Depends(require_session),Depends(browser_write)])
+    def trade_create(body: TradeInput):
+        return add_trade(engine,body)
+
+    @app.post("/api/v1/trades/{trade_id}/void", dependencies=[Depends(require_session),Depends(browser_write)])
+    def trade_void(trade_id: int, body: VoidInput):
+        return void_trade(engine,trade_id,body.reason)
+
+    @app.get("/api/v1/portfolio/ledger", dependencies=[Depends(require_session)])
+    def ledger_view(as_of: date | None=None, report_version: int | None=Query(None,ge=1)):
+        day=as_of or datetime.now(SH).date()
+        if day>datetime.now(SH).date():
+            raise HTTPException(422,"future_date")
+        return portfolio(engine,day.isoformat(),report_version)
+
+    @app.get("/api/v1/portfolio/history", dependencies=[Depends(require_session)])
+    def portfolio_history(limit: int=Query(200,ge=1,le=1000), through: date | None=None):
+        return snapshot_history(engine,limit,through.isoformat() if through else None)
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():
