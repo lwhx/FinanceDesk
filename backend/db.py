@@ -82,6 +82,29 @@ Index("ix_trades_symbol_order", trades.c.market, trades.c.code, trades.c.trade_d
       trades.c.trade_time, trades.c.id)
 Index("ix_trades_day_order", trades.c.trade_date, trades.c.trade_time, trades.c.id)
 
+backtest_datasets = Table("backtest_datasets", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("market", String(2), nullable=False),
+    Column("code", String(6), nullable=False),
+    Column("name", String(150), nullable=False),
+    Column("source", String(200), nullable=False),
+    Column("signal_basis", String(24), nullable=False),
+    Column("start_date", String(10), nullable=False),
+    Column("end_date", String(10), nullable=False),
+    Column("bar_count", Integer, nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("payload", Text, nullable=False))
+backtest_runs = Table("backtest_runs", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("dataset_id", String(64), nullable=False),
+    Column("strategy", String(40), nullable=False),
+    Column("start_date", String(10), nullable=False),
+    Column("end_date", String(10), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("payload", Text, nullable=False),
+    ForeignKeyConstraint(["dataset_id"], ["backtest_datasets.id"]))
+Index("ix_backtest_runs_created", backtest_runs.c.created_at)
+
 
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
