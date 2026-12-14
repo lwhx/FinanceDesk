@@ -19,7 +19,7 @@ export interface Verification {
 }
 export const horizonLabels:Record<string,string>={
   evaluated:'已统计',not_due:'未到期',calendar_missing:'缺交易日历',unsupported:'暂不支持',
-  base_price_missing:'缺基准价',base_price_conflict:'基准价冲突',base_not_due:'基准日未结束',
+  base_calendar_invalid:'基准日日历异常',base_price_missing:'缺基准价',base_price_conflict:'基准价冲突',base_not_due:'基准日未结束',
   target_price_missing:'缺目标日价格',target_price_conflict:'目标价冲突'
 }
 export const directionLabels:Record<string,string>={bullish:'看涨',bearish:'看跌',neutral:'中性',unspecified:'未明确'}

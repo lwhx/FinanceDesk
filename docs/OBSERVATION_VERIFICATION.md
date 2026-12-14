@@ -18,3 +18,5 @@
 GET /api/v1/observations/verify?start_date=2026-01-09&end_date=2026-01-09&kind=watch&as_of=2026-01-14&limit=30&offset=0
 kind=watch/research，market/code 可成对提供。需要登录，MCP 不具备查询权限。纯读取已有 SQLite，无新增数据库迁移，不写入报告。
 自动化测试覆盖日历、原始版本隔离、迟入库、条件性观点、价格缺失/冲突、未复权口径、当前日未收盘、分页汇总及鉴权。
+
+若历史交易日历修正为基准日休市或缺失，仍保留原始观点，但不计算价格变化和方向一致率。

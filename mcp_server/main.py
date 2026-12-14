@@ -24,11 +24,17 @@ mcp=FastMCP("FinanceDesk",stateless_http=True,json_response=True,transport_secur
 async def publish_daily_report(report: DailyReport) -> dict:
     """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
     try:
-        async with httpx.AsyncClient(timeout=30,follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=30,follow_redirects=False,trust_env=False) as client:
             res=await client.post(backend+"/internal/v1/reports/publish",
                 json=report.model_dump(mode="json"),headers={"Authorization":"Bearer "+internal})
         if res.status_code==200:
             result=res.json()
+            if (not isinstance(result,dict) or type(result.get("success")) is not bool
+                    or result.get("trade_date")!=report.trade_date.isoformat()
+                    or result.get("status") not in ("created","duplicate","updated","rejected","conflict","error")
+                    or result["success"]!=(result["status"] in ("created","duplicate","updated"))
+                    or (result["success"] and (type(result.get("version")) is not int or result["version"]<1))):
+                return {"success":False,"status":"error","error_code":"backend_invalid_response","retryable":True}
             return {k:result.get(k) for k in ("success","status","trade_date","version",
                                              "report_url","error_code","retryable")}
         return {"success":False,"status":"error" if res.status_code>=500 else "rejected",

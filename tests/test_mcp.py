@@ -13,15 +13,18 @@ def test_mcp_write_only_protocol(monkeypatch):
     from mcp_server import main
 
     calls = []
+    malformed = []
     class StubBackend:
         def __init__(self, **kwargs):
-            pass
+            assert kwargs['trust_env'] is False
         async def __aenter__(self):
             return self
         async def __aexit__(self, *args):
             return None
         async def post(self, url, json, headers):
             calls.append((url, json, headers))
+            if malformed:
+                return httpx.Response(200,json=malformed[-1])
             return httpx.Response(200, json={
                 "success": True, "status": "created", "trade_date": json["trade_date"],
                 "version": 1, "report_url": "https://example.invalid/?date="+json["trade_date"],
@@ -67,3 +70,14 @@ def test_mcp_write_only_protocol(monkeypatch):
         assert len(calls) == 1
         assert calls[0][0] == "http://archive:8000/internal/v1/reports/publish"
         assert calls[0][2] == {"Authorization": "Bearer "+internal}
+
+        for bad in ([], {"success":True,"status":"created","version":1,"trade_date":"1900-01-01"}):
+            malformed.append(bad)
+            result = client.post("/mcp", headers=headers, json=rpc("tools/call", {
+                "name": "publish_daily_report", "arguments": {"report":report().model_dump(mode="json")}}, request_id=4))
+            data=result.json()["result"]
+            structured=data.get("structuredContent")
+            if structured is None:
+                structured=json.loads(data["content"][0]["text"])
+            assert structured["success"] is False
+            assert structured["error_code"]=="backend_invalid_response"

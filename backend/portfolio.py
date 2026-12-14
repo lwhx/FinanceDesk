@@ -281,8 +281,9 @@ def archive_quantities(payload):
     if not verified_section(payload,"portfolio_snapshot"):
         return None
     result={}
+    day=payload.get("trade_date")
     for row in payload.get("portfolio_snapshot",[]):
-        if not valid_symbol(row):
+        if not valid_symbol(row) or row.get("trade_date",day)!=day:
             return None
         key=row["market"],row["code"]
         qty=share_count(row.get("quantity"))
