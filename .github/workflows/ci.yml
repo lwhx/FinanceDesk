@@ -34,16 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm install --no-audit --no-fund
-      - name: Capture resolved npm lock for review
-        run: |
-          node --input-type=module <<'JS'
-          import fs from 'node:fs';
-          const lock = fs.readFileSync('package-lock.json');
-          const b64 = lock.toString('base64');
-          for (let i=0;i<b64.length;i+=1800) console.log('FD_LOCK_CHUNK_'+String(i/1800).padStart(4,'0')+':'+b64.slice(i,i+1800));
-          console.log('FD_LOCK_COUNT:'+Math.ceil(b64.length/1800));
-          JS
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
   docker:
     runs-on: ubuntu-latest

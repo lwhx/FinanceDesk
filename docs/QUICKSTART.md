@@ -76,8 +76,8 @@ Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通
 
 ## 11. 开发与测试
 
-后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
-前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
+后端：Python 3.12、pip install -r backend/requirements.txt -r backend/requirements-dev.txt、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
+前端：cd frontend && npm ci && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
 未完成：正式 OAuth/续期、字段级精确数据模型和合并、完整条件触发验证、Dot AI 周月报独立总结、多策略/组合回测与公司行为模型、生产库自动恢复与外部独立可用性监测（本地监控、WebDAV 自动备份及可选通知已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。

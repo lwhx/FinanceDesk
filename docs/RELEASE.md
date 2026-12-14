@@ -17,7 +17,7 @@ git push origin v0.1.0
 
 仓库 Actions 权限和 GHCR 包权限必须允许发布。私有仓库镜像可能保持私有，请按需使用有 read:packages 权限的账号登录 GHCR。CI 的 AMD64 端到端容器测试及发布候选 ARM64 QEMU 迁移/备份测试不等于在真实 ARM64 VPS 上完成端到端验收。候选标签可能在发布失败后保留；如版本标签已经成功提升但 Release 创建失败，请优先仅重跑失败的 release job，不要强制覆盖已有标签。若发现标签指向不同摘要，须人工核对并使用新的版本号。
 
-Python 运行依赖固定在 backend/requirements.lock.txt，测试依赖见 backend/requirements-dev.txt，基础镜像固定为 CI 已使用的摘要。锁文件不是带哈希的供应链证明；更新依赖或基础镜像需重新运行 CI 及多架构验证。
+前端依赖通过 CI 实际生成的 frontend/package-lock.json 固定，CI 与 Docker 使用 npm ci；前端构建阶段在构建宿主平台运行，静态产物供两个目标架构共用。Python 运行依赖固定在 backend/requirements.lock.txt，测试依赖见 backend/requirements-dev.txt，基础镜像固定为 CI 已使用的摘要。锁文件不是带哈希的供应链证明；更新依赖或基础镜像需重新运行 CI 及多架构验证。
 
 ## VPS 首次安装（发布成功后）
 
