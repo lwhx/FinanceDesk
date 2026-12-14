@@ -1,0 +1,94 @@
+<script setup lang="ts">
+import { ref,computed,watch,onMounted,onBeforeUnmount } from 'vue'
+import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
+import { api } from '../api'
+import { beijingToday,pnlClass } from '../portfolio'
+import { qualityLabels } from '../sections'
+import { directionLabels,timingLabels,horizonLabels,scoreLabels,scoreReasonLabels,minusDays,type Verification,type HorizonResult,type Observation } from '../observations'
+const props=defineProps<{fixedDate?:string;defaultDate?:string}>()
+const emit=defineEmits<{stock:[market:string,code:string,name:string];report:[date:string,version:number];history:[]}>()
+const today=beijingToday(),start=ref(props.fixedDate||minusDays(props.defaultDate||today,29)),end=ref(props.fixedDate||props.defaultDate||today),asOf=ref(today)
+const kind=ref<'watch'|'research'>('watch'),market=ref('SZ'),code=ref(''),page=ref(0)
+const data=ref<Verification|null>(null),error=ref(''),busy=ref(false)
+const limit=30,horizons=[1,3,5,10,20]
+let sequence=0
+const rangeValid=computed(()=>!!start.value&&!!end.value&&!!asOf.value&&start.value<=end.value&&end.value<=asOf.value&&asOf.value<=today&&
+  (Date.parse(end.value)-Date.parse(start.value))/86400000<=30&&(!code.value.trim()||/^[0-9]{6}$/.test(code.value.trim())))
+const activeQuery=ref('')
+function queryKey(){return JSON.stringify([start.value,end.value,asOf.value,kind.value,market.value,code.value.trim()])}
+const stale=computed(()=>!!data.value&&activeQuery.value!==queryKey())
+const errorLabels:Record<string,string>={invalid_observation_range:'请选择有效日期范围（最多连续 31 个自然日，截至日期不能早于观点日期）。',invalid_symbol:'请输入正确市场和六位股票代码。',invalid_observation_kind:'未知观点类型。'}
+async function load(reset=false){
+  if(reset)page.value=0
+  if(!rangeValid.value||props.fixedDate===''){sequence++;busy.value=false;data.value=null;return}
+  const seq=++sequence,requestedKey=queryKey();busy.value=true;error.value='';data.value=null
+  const q=new URLSearchParams({start_date:start.value,end_date:end.value,as_of:asOf.value,kind:kind.value,limit:String(limit),offset:String(page.value*limit)})
+  if(code.value.trim()){q.set('market',market.value);q.set('code',code.value.trim())}
+  try{const result=await api<Verification>('/observations/verify?'+q);if(seq===sequence){data.value=result;activeQuery.value=requestedKey}}
+  catch(e){if(seq===sequence){const msg=e instanceof Error?e.message:'查询失败';error.value=errorLabels[msg]||msg}}
+  finally{if(seq===sequence)busy.value=false}
+}
+watch(()=>props.fixedDate,(value)=>{if(value){start.value=value;end.value=value;kind.value='watch';code.value='';if(asOf.value<value)asOf.value=today;void load(true)}else if(value===''){sequence++;busy.value=false;data.value=null}})
+onMounted(()=>void load(true))
+onBeforeUnmount(()=>{sequence++})
+function pct(v:string|null){if(v===null)return '—';return (Number(v)>0?'+':'')+Number(v).toFixed(2)+'%'}
+function detail(result:HorizonResult){
+  if(result.direction_result)return scoreLabels[result.direction_result]
+  if(result.status==='evaluated')return scoreReasonLabels[result.score_reason||'']||'仅价格表现'
+  return horizonLabels[result.status]||result.status
+}
+function showStock(row:Observation){if(row.market&&row.code)emit('stock',row.market,row.code,row.name)}
+function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}
+</script>
+<template>
+  <n-card :title="fixedDate===undefined?'历史观点验证':'明日观察 · 后续表现'" class="panel">
+    <template #header-extra><n-button v-if="fixedDate!==undefined" size="small" @click="emit('history')">历史观点验证</n-button></template>
+    <p class="muted">首版日报原始观点；统计报告日收盘至后续第 1、3、5、10、20 个交易日收盘的未复权价格变化，不是模拟成交收益，不含分红或交易费用。</p>
+    <form v-if="fixedDate!==''" class="verify-form" @submit.prevent="load(true)">
+      <template v-if="fixedDate===undefined">
+        <label>观点类型<select v-model="kind"><option value="watch">明日观察</option><option value="research">个股研究</option></select></label>
+        <label>开始日期<input type="date" v-model="start" :max="today" required></label>
+        <label>结束日期<input type="date" v-model="end" :max="today" required></label>
+      </template>
+      <label>验证截至日期<input type="date" v-model="asOf" :min="end" :max="today" required></label>
+      <template v-if="fixedDate===undefined"><label>市场<select v-model="market"><option>SH</option><option>SZ</option><option>BJ</option></select></label>
+      <label>股票代码（可选）<n-input v-model:value="code" maxlength="6" placeholder="全部" clearable/></label></template>
+      <n-button type="primary" attr-type="submit" :disabled="!rangeValid" :loading="busy">查询验证</n-button>
+    </form>
+    <n-alert v-if="!rangeValid&&fixedDate!==''" type="warning" :show-icon="false">日期范围最多 31 个自然日，截至日期不能早于结束日期，股票代码必须为六位数字。</n-alert>
+    <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
+    <n-alert v-if="stale" type="warning" :show-icon="false">查询条件已改变，以下暂为上次查询结果。</n-alert>
+    <template v-if="data">
+      <div class="verify-kpis"><div><span>首版日报</span><strong>{{data.report_count}}</strong></div><div><span>原始观点条目</span><strong>{{data.total}}</strong></div><div><span>次日已取得价格</span><strong>{{data.summary['1'].evaluated}}</strong></div><div><span>次日方向一致率</span><strong>{{data.summary['1'].hit_rate_pct===null?'—':data.summary['1'].hit_rate_pct+'%'}}</strong></div></div>
+      <p class="muted small">{{data.start_date}} 至 {{data.end_date}} · 验证截至 {{data.effective_as_of}}（北京时间） · 按观点条目计数，价格使用当前最新归档版本。</p>
+      <div class="table-scroll"><table><thead><tr><th>周期</th><th>已统计</th><th>未到期</th><th>缺数据</th><th>不适用</th><th>一致 / 相反 / 持平</th><th>仅价格统计</th><th>方向一致率</th></tr></thead><tbody>
+        <tr v-for="h in data.horizons" :key="h"><td>{{h}} 日</td><td>{{data.summary[String(h)].evaluated}}</td><td>{{data.summary[String(h)].not_due}}</td><td>{{data.summary[String(h)].missing}}</td><td>{{data.summary[String(h)].unsupported}}</td><td>{{data.summary[String(h)].match}} / {{data.summary[String(h)].opposite}} / {{data.summary[String(h)].flat}}</td><td>{{data.summary[String(h)].not_scored}}</td><td>{{data.summary[String(h)].hit_rate_pct===null?'—':data.summary[String(h)].hit_rate_pct+'%'}}</td></tr>
+      </tbody></table></div>
+      <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅下一交易日 09:15 前实际归档、明确涨跌方向且声明无条件的观点参与；补录、条件性及方向不明确的观点仅统计价格。</p>
+    </template>
+  </n-card>
+  <n-card v-if="data" title="原始观点与后续表现" class="panel">
+    <div v-if="data.items.length">
+      <article v-for="row in data.items" :key="row.id" class="observation-item">
+        <header><div><div class="item-title"><button v-if="row.code&&row.market" class="text-link" @click="showStock(row)">{{row.name||row.code}} · {{row.market}}{{row.code}}</button><strong v-else>{{row.name|| (row.type==='sector'?'板块观察':'事件观察')}}</strong><n-tag size="small">{{directionLabels[row.direction]||row.direction}}</n-tag></div>
+          <div class="muted small">{{row.origin_date}} · 原始 V{{row.origin_version}} · {{qualityLabels[row.origin_quality]||row.origin_quality}}</div></div>
+          <div class="item-actions"><n-tag size="small" :type="row.timing==='on_time'?'success':'default'">{{timingLabels[row.timing]||row.timing}}</n-tag><n-button size="tiny" @click="emit('report',row.origin_date,row.origin_version)">原始日报</n-button></div></header>
+        <div v-if="row.reason" class="reason">{{row.reason}}</div>
+        <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
+        <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span> · 入库 {{stamp(row.saved_at)}}</div>
+        <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
+          <span>{{h}} 个交易日</span><strong :class="pnlClass(row.results[String(h)].return_pct)">{{pct(row.results[String(h)].return_pct)}}</strong>
+          <small>{{row.results[String(h)].target_date||'目标日未确定'}}</small><small>{{detail(row.results[String(h)])}}</small>
+          <small v-if="row.results[String(h)].target_close!==null">收盘 {{row.results[String(h)].target_close}} · V{{row.results[String(h)].target_version}}</small>
+        </div></div>
+      </article>
+    </div>
+    <div v-else class="empty">该查询范围暂无首版观点记录。</div>
+    <div class="pager"><n-button size="small" :disabled="page===0||busy||stale" @click="page--;load()">上一页</n-button><span>第 {{page+1}} 页 · 共 {{data.total}} 条</span><n-button size="small" :disabled="!data.has_more||busy||stale" @click="page++;load()">下一页</n-button></div>
+  </n-card>
+  <n-card v-else-if="busy" class="panel"><div class="empty">正在读取历史报告并计算…</div></n-card>
+  <n-card v-else-if="fixedDate===''" class="panel"><div class="empty">暂无日报，请先归档报告。</div></n-card>
+</template>
+<style scoped>
+.verify-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0}.verify-form label{display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:110px}.verify-form input,.verify-form select{height:34px;max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px}.verify-form .n-input{max-width:150px}.verify-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}.verify-kpis>div{background:var(--bg);border:1px solid var(--border);padding:12px;border-radius:8px}.verify-kpis span{display:block;font-size:12px;color:var(--muted)}.verify-kpis strong{display:block;font-size:22px;margin-top:5px}.observation-item{border:1px solid var(--border);border-radius:9px;padding:15px;margin-bottom:12px}.observation-item header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}.item-title,.item-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.item-title{font-weight:600}.reason{white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0;line-height:1.6}.observation-item>.small{margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}.result-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:10px}.result-cell{border-radius:6px;background:var(--bg);padding:9px;min-width:0}.result-cell span,.result-cell small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}.result-cell strong{display:block;font-size:19px;margin:4px 0;overflow-wrap:anywhere}.up{color:#d84c4c}.down{color:#29966f}@media(max-width:720px){.verify-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.result-cell strong{font-size:17px}.observation-item{padding:10px}}
+</style>

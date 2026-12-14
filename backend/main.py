@@ -23,6 +23,7 @@ from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trad
 from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
+from .observations import verify_observations
 
 MAX_BODY = 4 * 1024 * 1024
 COOKIE = "financedesk_session"
@@ -293,6 +294,19 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.get("/api/v1/portfolio/history", dependencies=[Depends(require_session)])
     def portfolio_history(limit: int=Query(200,ge=1,le=1000), through: date | None=None):
         return snapshot_history(engine,limit,through.isoformat() if through else None)
+
+    @app.get("/api/v1/observations/verify", dependencies=[Depends(require_session)])
+    def observation_verification(start_date: date, end_date: date, kind: str="watch",
+                                 as_of: date | None=None, limit: int=Query(30,ge=1,le=100),
+                                 offset: int=Query(0,ge=0,le=50000),
+                                 market: str | None=None, code: str | None=None):
+        symbol=None
+        if market is not None or code is not None:
+            if market not in ("SH","SZ","BJ") or not code or len(code)!=6 or not code.isascii() or not code.isdigit():
+                raise HTTPException(422,"invalid_symbol")
+            symbol=(market,code)
+        return verify_observations(engine,start_date,end_date,as_of or datetime.now(SH).date(),
+                                   kind,limit,offset,symbol)
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():
