@@ -110,30 +110,7 @@ jobs:
             fi
             echo "Version tag already points to verified candidate."
           else
-            if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Package deployment files (no credentials)
-        run: |
-          tar -czf financedesk-deploy.tar.gz docker-compose.yml .env.example deploy README.md docs examples
-          sha256sum financedesk-deploy.tar.gz > financedesk-deploy.tar.gz.sha256
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE: ${{ needs.publish.outputs.image }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
-        shell: bash
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to overwrite it."
-            exit 1
-          fi
-          printf 'Docker image: `%s:%s`\n\nImmutable digest: `%s@%s`\n\nPlatforms: linux/amd64, linux/arm64.\n\nSee docs/RELEASE.md for setup and upgrade.\n' "$IMAGE" "$GITHUB_REF_NAME" "$IMAGE" "$DIGEST" > release-notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "FinanceDesk $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes financedesk-deploy.tar.gz financedesk-deploy.tar.gz.sha256
-; then
+            if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found$'; then
               echo "Unable to establish that the version tag is absent; refusing publication."
               exit 1
             fi
