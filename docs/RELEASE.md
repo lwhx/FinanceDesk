@@ -2,24 +2,41 @@
 
 ## 发布条件
 
-本仓库在 main/feat 分支和 PR 运行 CI，包括 Python 测试、前端类型检查及生产构建、数据库迁移和备份、实际 Compose 双容器的 MCP 协议与授权测试、服务重启后的数据持久化验证。
+三种发布方式共用 FinanceDesk Release 工作流，均先执行完整 CI（Python 测试、前端构建、迁移备份、Compose 双容器 MCP 投递/权限/重启持久化）。main 更新直接由发布工作流复用 CI，不重复启动独立 CI push 任务；feat 分支和 PR 仍独立测试，不向 GHCR 发布。
 
-发布流程由精确版本标签（例如 v0.1.0）触发：校验标签版本与 backend/__init__.py、frontend/package.json 一致，确认提交属于 main 历史；重新运行完整 CI，成功后构建并推送 linux/amd64、linux/arm64 镜像到 GHCR，校验远端多架构 manifest，最后创建 GitHub Release 及部署压缩包和 SHA-256 校验文件。候选多架构镜像先以 build-提交SHA 推送到 GHCR，校验 manifest 后分别实际运行 AMD64 与 QEMU ARM64 容器，验证 Python 依赖、数据库迁移和备份；全部通过后将同一摘要提升至版本标签。拒绝覆盖指向其他摘要的已有版本标签；默认不更新 latest。没有标签就不会发布。
+| 触发方式 | 镜像标签 | GitHub Release |
+| --- | --- | --- |
+| push / 合并到 main | latest | 不创建 |
+| push 精确版本标签 vX.Y.Z | 对应版本标签 | 创建 |
+| Actions 手动运行（main，输入 latest） | latest | 不创建 |
+| Actions 手动运行（main，输入与源码一致的 vX.Y.Z） | 对应版本标签 | 验证通过后创建 Git Tag 和 Release |
 
-维护者须在 PR 合并、main CI 通过、审核发布范围后再创建标签；示例命令（不要重复使用已存在版本标签）：
+手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.1.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
 
-```sh
-git switch main
-git pull --ff-only
-git tag -a v0.1.0 -m "FinanceDesk v0.1.0"
-git push origin v0.1.0
-```
+原有 Git Tag 推送方式仍可使用。CI 通过后构建 linux/amd64、linux/arm64 候选镜像，以独立 build-提交SHA-运行ID-尝试次数 标签推送 GHCR，验证 manifest，并分别运行 AMD64 和 QEMU ARM64 候选容器检查依赖、迁移和备份。只有全部成功后才提升同一摘要到目标标签。latest 串行发布，提升前检查 main 是否仍为该提交，过期运行跳过提升；固定版本拒绝覆盖不同摘要。正式 Release 附部署压缩包和 SHA-256 校验文件，不额外更新 latest。
 
-仓库 Actions 权限和 GHCR 包权限必须允许发布。私有仓库镜像可能保持私有，请按需使用有 read:packages 权限的账号登录 GHCR。CI 的 AMD64 端到端容器测试及发布候选 ARM64 QEMU 迁移/备份测试不等于在真实 ARM64 VPS 上完成端到端验收。候选标签可能在发布失败后保留；如版本标签已经成功提升但 Release 创建失败，请优先仅重跑失败的 release job，不要强制覆盖已有标签。若发现标签指向不同摘要，须人工核对并使用新的版本号。
+仓库 Actions 和 GHCR 包权限须允许发布。首次创建的包可能是私有的，即使源码公开；如需免登录拉取，由所有者在 GitHub Packages 设置确认可见性，否则用有读取权限的账号 docker login ghcr.io。AMD64 端到端与 ARM64 QEMU 迁移/备份验证不等于真实 ARM64 VPS 验收。候选标签可能在失败后保留。若镜像提升成功但 Release 创建失败，优先仅重跑失败的 release job；不同摘要冲突须人工核对，不强制覆盖。
 
 前端依赖通过 CI 实际生成的 frontend/package-lock.json 固定，CI 与 Docker 使用 npm ci；前端构建阶段在构建宿主平台运行，静态产物供两个目标架构共用。Python 运行依赖固定在 backend/requirements.lock.txt，测试依赖见 backend/requirements-dev.txt，基础镜像固定为 CI 已使用的摘要。锁文件不是带哈希的供应链证明；更新依赖或基础镜像需重新运行 CI 及多架构验证。
 
-## VPS 首次安装（发布成功后）
+## 使用 main 最新镜像（latest 发布成功后）
+
+从 main 获取 docker-compose.yml、.env.example、deploy/Caddyfile（可选公网 MCP 代理）。按 QUICKSTART.md 配置账号与令牌，设置：
+
+```dotenv
+FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
+```
+
+```sh
+docker pull ghcr.io/lwhx/financedesk:latest
+docker run --rm -it ghcr.io/lwhx/financedesk:latest python -m backend.cli hash-password
+docker compose pull app mcp
+docker compose up -d --no-build --wait
+```
+
+首次安装先配置密码哈希与两个不同令牌，再启动。已有部署升级前备份并保留旧摘要。latest 可变，不自动更新 VPS 已运行容器，生产建议固定正式版本或摘要。
+
+## VPS 首次安装（正式版本发布成功后）
 
 1. 从 GitHub Releases 下载对应版本的 financedesk-deploy.tar.gz 和 .sha256。将它们放入新建的专用目录，执行：
 

@@ -1,37 +1,52 @@
 name: FinanceDesk Release
 on:
   push:
+    branches: ["main"]
     tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "latest or the exact source version (e.g. v0.1.0)"
+        required: true
+        default: latest
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: financedesk-publish-${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_type == 'tag' && github.ref_name || 'latest' }}
   cancel-in-progress: false
 jobs:
   validate:
     runs-on: ubuntu-latest
+    outputs:
+      target_tag: ${{ steps.plan.outputs.target_tag }}
+      versioned: ${{ steps.plan.outputs.versioned }}
+      source_version: ${{ steps.plan.outputs.source_version }}
+      commit: ${{ steps.plan.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify version and main ancestry
+      - name: Validate trigger, source version and main ancestry
+        id: plan
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         shell: bash
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python3 -m scripts.release_plan
           git fetch origin main:refs/remotes/origin/main
           git merge-base --is-ancestor HEAD origin/main
-          python3 - <<'PY'
-          import json, os
-          from backend import __version__
-          version = os.environ["GITHUB_REF_NAME"][1:]
-          assert version == __version__ == json.load(open("frontend/package.json"))["version"], "Tag/version mismatch"
-          PY
-      - name: Refuse an existing release
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check Git version tag and existing release
+        if: steps.plan.outputs.versioned == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ steps.plan.outputs.target_tag }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
         shell: bash
         run: |
-          status="$(curl --silent --show-error --output "$RUNNER_TEMP/release-check.json" --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          bash scripts/release_tag.sh check "$TARGET_TAG" "$COMMIT"
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/release-check.json" --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TARGET_TAG")"
           if [[ "$status" != 404 ]]; then
             echo "Expected missing release (HTTP 404); received HTTP $status. Refusing publication."
             exit 1
@@ -40,7 +55,7 @@ jobs:
     needs: validate
     uses: ./.github/workflows/ci.yml
   publish:
-    needs: verify
+    needs: [validate, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -49,8 +64,14 @@ jobs:
     outputs:
       image: ${{ steps.meta.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
+      promoted: ${{ steps.promote.outputs.promoted }}
+    env:
+      TARGET_TAG: ${{ needs.validate.outputs.target_tag }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
       - name: Image name
         id: meta
         shell: bash
@@ -70,11 +91,11 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.image }}:build-${{ github.sha }}
+          tags: ${{ steps.meta.outputs.image }}:build-${{ needs.validate.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ github.ref_name }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.source_version }}
+            org.opencontainers.image.revision=${{ needs.validate.outputs.commit }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Verify candidate digest contains both architectures
@@ -95,36 +116,56 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             docker run --rm --platform "$platform" "$IMAGE@$DIGEST" sh -ec 'python -c "import backend.main, backend; print(backend.__version__)" && pip check && alembic upgrade head && python -m backend.cli backup --output /backups/release-smoke.sqlite3'
           done
-      - name: Promote verified digest without overwriting a version
+      - name: Promote verified digest to latest or a fixed version
+        id: promote
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
         shell: bash
         run: |
-          target="$IMAGE:$GITHUB_REF_NAME"
-          if existing="$(docker buildx imagetools inspect "$target" 2>&1)"; then
-            current="$(printf '%s\n' "$existing" | awk '$1=="Digest:" {print $2; exit}')"
-            if [[ "$current" != "$DIGEST" ]]; then
-              echo "Version tag already exists with a different digest; refusing overwrite."
-              exit 1
-            fi
-            echo "Version tag already points to verified candidate."
-          else
-            if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found$'; then
-              echo "Unable to establish that the version tag is absent; refusing publication."
-              exit 1
+          target="$IMAGE:$TARGET_TAG"
+          if [[ "$TARGET_TAG" == latest ]]; then
+            remote="$(git ls-remote --exit-code origin refs/heads/main)"
+            current="$(printf '%s\n' "$remote" | awk '$2=="refs/heads/main" {print $1}')"
+            if [[ "$current" != "$COMMIT" ]]; then
+              echo "main has advanced; skipping stale latest promotion." >> "$GITHUB_STEP_SUMMARY"
+              echo "promoted=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             docker buildx imagetools create --tag "$target" "$IMAGE@$DIGEST"
+          else
+            bash scripts/release_tag.sh check "$TARGET_TAG" "$COMMIT"
+            if existing="$(docker buildx imagetools inspect "$target" 2>&1)"; then
+              current="$(printf '%s\n' "$existing" | awk '$1=="Digest:" {print $2; exit}')"
+              if [[ "$current" != "$DIGEST" ]]; then
+                echo "Version image tag already exists with another digest; refusing overwrite."
+                exit 1
+              fi
+            else
+              if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found$'; then
+                echo "Unable to establish that the version tag is absent; refusing publication."
+                exit 1
+              fi
+              docker buildx imagetools create --tag "$target" "$IMAGE@$DIGEST"
+            fi
           fi
           actual="$(docker buildx imagetools inspect "$target" | awk '$1=="Digest:" {print $2; exit}')"
           test "$actual" = "$DIGEST"
+          echo "promoted=true" >> "$GITHUB_OUTPUT"
+          printf '### Published image\n\n`%s`\n\nDigest: `%s`\n\nPlatforms: linux/amd64, linux/arm64\n' "$target" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
   release:
-    needs: publish
+    needs: [validate, publish]
+    if: needs.validate.outputs.versioned == 'true' && needs.publish.outputs.promoted == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TARGET_TAG: ${{ needs.validate.outputs.target_tag }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
       - name: Package deployment files (no credentials)
         run: |
           tar -czf financedesk-deploy.tar.gz docker-compose.yml .env.example deploy README.md docs examples
@@ -136,9 +177,10 @@ jobs:
           DIGEST: ${{ needs.publish.outputs.digest }}
         shell: bash
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          bash scripts/release_tag.sh ensure "$TARGET_TAG" "$COMMIT"
+          if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite it."
             exit 1
           fi
-          printf 'Docker image: `%s:%s`\n\nImmutable digest: `%s@%s`\n\nPlatforms: linux/amd64, linux/arm64.\n\nSee docs/RELEASE.md for setup and upgrade.\n' "$IMAGE" "$GITHUB_REF_NAME" "$IMAGE" "$DIGEST" > release-notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "FinanceDesk $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes financedesk-deploy.tar.gz financedesk-deploy.tar.gz.sha256
+          printf 'Docker image: `%s:%s`\n\nImmutable digest: `%s@%s`\n\nPlatforms: linux/amd64, linux/arm64.\n\nSee docs/RELEASE.md for setup and upgrade.\n' "$IMAGE" "$TARGET_TAG" "$IMAGE" "$DIGEST" > release-notes.md
+          gh release create "$TARGET_TAG" --verify-tag --title "FinanceDesk $TARGET_TAG" --notes-file release-notes.md --generate-notes financedesk-deploy.tar.gz financedesk-deploy.tar.gz.sha256
