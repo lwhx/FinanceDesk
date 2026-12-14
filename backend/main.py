@@ -1,0 +1,253 @@
+import json
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, select, insert, delete, desc
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import OperationalError
+from starlette.staticfiles import StaticFiles
+
+from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
+from .schemas import DailyReport
+from .archive import publish
+from .security import password_hash, verify_password, token_hash, LoginLimiter
+
+MAX_BODY = 4 * 1024 * 1024
+COOKIE = "financedesk_session"
+
+class LimitBody:
+    def __init__(self, app, limit=MAX_BODY):
+        self.app, self.limit = app, limit
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+            return await self.app(scope, receive, send)
+        body = bytearray()
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.disconnect":
+                return
+            body.extend(msg.get("body", b""))
+            if len(body) > self.limit:
+                return await JSONResponse({"detail":"payload_too_large"}, 413)(scope, receive, send)
+            if not msg.get("more_body"):
+                break
+        sent = False
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type":"http.request", "body":bytes(body), "more_body":False}
+            return await receive()
+        await self.app(scope, replay, send)
+
+class Login(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=500)
+
+class CalendarDay(BaseModel):
+    trade_date: date
+    is_open: bool
+
+def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
+    engine = engine or make_engine()
+    origin = (origin or os.environ.get("WEB_ORIGIN", "http://localhost:8080")).rstrip("/")
+    admin_hash = admin_hash or os.environ.get("ADMIN_PASSWORD_HASH", "")
+    internal_token = internal_token or os.environ.get("MCP_INTERNAL_TOKEN", "")
+    username = os.environ.get("ADMIN_USERNAME", "admin")
+    parsed = urlsplit(origin)
+    if (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.path
+            or parsed.query or parsed.fragment or parsed.username):
+        raise RuntimeError("WEB_ORIGIN must be an origin")
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost","127.0.0.1","testserver"):
+        raise RuntimeError("non-loopback WEB_ORIGIN must use HTTPS")
+    if not admin_hash.startswith("scrypt:") or len(internal_token) < 32:
+        raise RuntimeError("Configure ADMIN_PASSWORD_HASH and MCP_INTERNAL_TOKEN")
+    limiter = LoginLimiter()
+    secure = origin.startswith("https://")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        with engine.connect() as conn:
+            conn.execute(select(reports.c.latest_version).limit(1))
+        yield
+        engine.dispose()
+    app = FastAPI(title="FinanceDesk", version="0.1.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(LimitBody)
+
+    @app.middleware("http")
+    async def headers(request, call_next):
+        res = await call_next(request)
+        if request.url.path.startswith(("/api/", "/internal/")):
+            res.headers["Cache-Control"] = "no-store"
+        res.headers["X-Content-Type-Options"] = "nosniff"
+        res.headers["X-Frame-Options"] = "DENY"
+        res.headers["Referrer-Policy"] = "no-referrer"
+        return res
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        # Never echo input (reports can contain private holdings).
+        return JSONResponse({"detail":"validation_failed",
+             "fields":[{"location": list(e["loc"]), "type":e["type"]} for e in exc.errors()]}, 422)
+
+    def browser_write(request: Request):
+        if request.headers.get("origin") != origin or request.headers.get("x-financedesk") != "1":
+            raise HTTPException(403, "csrf_rejected")
+
+    def require_session(request: Request):
+        token = request.cookies.get(COOKIE, "")
+        if len(token) > 200 or not token:
+            raise HTTPException(401, "login_required")
+        with engine.connect() as conn:
+            valid = conn.execute(select(sessions.c.expires_at).where(
+                sessions.c.token_hash == token_hash(token))).scalar_one_or_none()
+        if valid is None or valid <= int(time.time()):
+            raise HTTPException(401, "login_required")
+        return token
+
+    def require_internal(request: Request):
+        if not secrets.compare_digest(request.headers.get("authorization", ""),
+                                      "Bearer " + internal_token):
+            raise HTTPException(401, "unauthorized")
+
+    @app.get("/healthz")
+    def health():
+        return {"status":"ok"}
+
+    @app.post("/api/v1/login", dependencies=[Depends(browser_write)])
+    def login(body: Login, response: Response):
+        if not limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        good = verify_password(body.password, admin_hash)
+        if not secrets.compare_digest(body.username.encode(), username.encode()) or not good:
+            raise HTTPException(401, "invalid_credentials")
+        token = secrets.token_urlsafe(32)
+        with engine.begin() as conn:
+            conn.execute(delete(sessions).where(sessions.c.expires_at <= int(time.time())))
+            conn.execute(insert(sessions).values(token_hash=token_hash(token),
+                         expires_at=int(time.time())+86400))
+        response.set_cookie(COOKIE, token, httponly=True, secure=secure, samesite="strict",
+                            max_age=86400, path="/")
+        return {"username":username}
+
+    @app.get("/api/v1/session")
+    def session(_=Depends(require_session)):
+        return {"username":username}
+
+    @app.post("/api/v1/logout", dependencies=[Depends(browser_write)])
+    def logout(response: Response, token=Depends(require_session)):
+        with engine.begin() as conn:
+            conn.execute(delete(sessions).where(sessions.c.token_hash==token_hash(token)))
+        response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+        return {"success":True}
+
+    def persist(body):
+        try:
+            return publish(engine, body, origin)
+        except OperationalError:
+            return JSONResponse({"success":False,"status":"error","error_code":"database_unavailable",
+                                 "retryable":True}, 503)
+
+    @app.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
+    def internal_publish(body: DailyReport):
+        return persist(body)
+
+    @app.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
+    def import_report(body: DailyReport):
+        return persist(body)
+
+    @app.get("/api/v1/reports", dependencies=[Depends(require_session)])
+    def list_reports(limit: int=Query(100, ge=1, le=200), offset: int=Query(0, ge=0)):
+        with engine.connect() as conn:
+            return [dict(r) for r in conn.execute(select(reports).order_by(
+                reports.c.trade_date.desc()).limit(limit).offset(offset)).mappings()]
+
+    @app.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])
+    def report_detail(day: date, version: int | None=Query(None, ge=1)):
+        with engine.connect() as conn:
+            current=conn.execute(select(reports.c.latest_version).where(
+                reports.c.trade_date==day.isoformat(),reports.c.report_type=="daily_market")).scalar_one_or_none()
+            if current is None:
+                raise HTTPException(404,"report_not_found")
+            row=conn.execute(select(versions).where(
+                versions.c.trade_date==day.isoformat(),versions.c.report_type=="daily_market",
+                versions.c.version==(version or current))).mappings().one_or_none()
+            if row is None:
+                raise HTTPException(404,"version_not_found")
+            history=conn.execute(select(versions.c.version, versions.c.saved_at).where(
+                versions.c.trade_date==day.isoformat(),versions.c.report_type=="daily_market"
+            ).order_by(versions.c.version.desc())).mappings().all()
+            return {"version":row["version"],"latest_version":current,"saved_at":row["saved_at"],
+                    "history":[dict(h) for h in history],"report":json.loads(row["payload"])}
+
+    @app.get("/api/v1/stocks", dependencies=[Depends(require_session)])
+    def stocks(q: str=Query(min_length=1,max_length=50),limit: int=Query(50,ge=1,le=100)):
+        join=stock_refs.join(reports,and_(stock_refs.c.trade_date==reports.c.trade_date,
+             stock_refs.c.report_type==reports.c.report_type,stock_refs.c.version==reports.c.latest_version))
+        with engine.connect() as conn:
+            rows=conn.execute(select(stock_refs.c.market,stock_refs.c.code,stock_refs.c.name)
+                .select_from(join).where(stock_refs.c.code.contains(q,autoescape=True) |
+                                         stock_refs.c.name.contains(q,autoescape=True))
+                .distinct().limit(limit)).mappings()
+            return [dict(r) for r in rows]
+
+    @app.get("/api/v1/stocks/{market}/{code}", dependencies=[Depends(require_session)])
+    def stock_detail(market: str,code: str,limit: int=Query(200,ge=1,le=500),offset: int=Query(0,ge=0)):
+        if market not in ("SH","SZ","BJ") or len(code)!=6 or not code.isascii() or not code.isdigit():
+            raise HTTPException(400,"invalid_symbol")
+        join=stock_refs.join(reports,and_(stock_refs.c.trade_date==reports.c.trade_date,
+             stock_refs.c.report_type==reports.c.report_type,stock_refs.c.version==reports.c.latest_version)
+            ).join(versions,and_(stock_refs.c.trade_date==versions.c.trade_date,
+             stock_refs.c.report_type==versions.c.report_type,stock_refs.c.version==versions.c.version))
+        with engine.connect() as conn:
+            rows=conn.execute(select(stock_refs.c.trade_date,stock_refs.c.section,stock_refs.c.row_index,
+                stock_refs.c.version,versions.c.payload).select_from(join).where(
+                stock_refs.c.market==market,stock_refs.c.code==code).order_by(
+                stock_refs.c.trade_date.desc(),stock_refs.c.section,stock_refs.c.row_index
+                ).limit(limit).offset(offset)).mappings()
+            return [{"trade_date":r["trade_date"],"section":r["section"],"version":r["version"],
+                     "quality":json.loads(r["payload"])["data_quality"][r["section"]],
+                     "data":json.loads(r["payload"])[r["section"]][r["row_index"]]} for r in rows]
+
+    @app.get("/api/v1/publish-logs", dependencies=[Depends(require_session)])
+    def publish_logs(limit: int=Query(100,ge=1,le=200)):
+        with engine.connect() as conn:
+            return [dict(r) for r in conn.execute(select(logs).order_by(logs.c.id.desc()).limit(limit)).mappings()]
+
+    @app.get("/api/v1/calendar", dependencies=[Depends(require_session)])
+    def read_calendar(year: int=Query(2026,ge=1990,le=2100)):
+        with engine.connect() as conn:
+            return [dict(r) for r in conn.execute(select(calendar).where(
+                calendar.c.trade_date.startswith(str(year))).order_by(calendar.c.trade_date)).mappings()]
+
+    @app.post("/api/v1/calendar", dependencies=[Depends(require_session),Depends(browser_write)])
+    def write_calendar(days: list[CalendarDay]):
+        if not days or len(days)>2000 or len({d.trade_date for d in days})!=len(days):
+            raise HTTPException(422,"invalid_calendar")
+        with engine.begin() as conn:
+            for day in days:
+                stmt=sqlite_insert(calendar).values(trade_date=day.trade_date.isoformat(),is_open=int(day.is_open))
+                conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
+                             set_={"is_open":stmt.excluded.is_open}))
+        return {"success":True,"count":len(days)}
+
+    dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
+    if (dist/"index.html").is_file():
+        if (dist/"assets").is_dir():
+            app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
+        @app.get("/{path:path}")
+        def frontend(path:str):
+            if path.split("/")[0] in ("api","internal","healthz"):
+                raise HTTPException(404)
+            return FileResponse(dist/"index.html", headers={"Cache-Control":"no-cache"})
+    return app

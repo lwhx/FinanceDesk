@@ -1,0 +1,68 @@
+import os
+from pathlib import Path
+from sqlalchemy import (MetaData, Table, Column, String, Integer, Text, ForeignKeyConstraint,
+                        PrimaryKeyConstraint, Index, create_engine, event)
+from sqlalchemy.engine import URL
+
+metadata = MetaData()
+reports = Table("reports", metadata,
+    Column("trade_date", String(10), primary_key=True),
+    Column("report_type", String(32), primary_key=True),
+    Column("latest_version", Integer, nullable=False))
+versions = Table("report_versions", metadata,
+    Column("trade_date", String(10), nullable=False),
+    Column("report_type", String(32), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("generated_at", String(40), nullable=False),
+    Column("saved_at", String(40), nullable=False),
+    Column("payload", Text, nullable=False),
+    PrimaryKeyConstraint("trade_date", "report_type", "version"),
+    ForeignKeyConstraint(["trade_date", "report_type"], ["reports.trade_date", "reports.report_type"]))
+Index("uq_report_content", versions.c.trade_date, versions.c.report_type,
+      versions.c.content_hash, unique=True)
+stock_refs = Table("stock_refs", metadata,
+    Column("trade_date", String(10), nullable=False),
+    Column("report_type", String(32), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("section", String(40), nullable=False),
+    Column("row_index", Integer, nullable=False),
+    Column("market", String(2), nullable=False),
+    Column("code", String(6), nullable=False),
+    Column("name", String(150), nullable=False),
+    PrimaryKeyConstraint("trade_date", "report_type", "version", "section", "row_index"),
+    ForeignKeyConstraint(["trade_date","report_type","version"],
+                         ["report_versions.trade_date","report_versions.report_type","report_versions.version"]))
+Index("ix_stock_symbol", stock_refs.c.market, stock_refs.c.code, stock_refs.c.trade_date)
+calendar = Table("trading_calendar", metadata,
+    Column("trade_date", String(10), primary_key=True),
+    Column("is_open", Integer, nullable=False))
+sessions = Table("sessions", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("expires_at", Integer, nullable=False))
+logs = Table("publish_logs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("saved_at", String(40), nullable=False),
+    Column("trade_date", String(10), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("version", Integer, nullable=True),
+    Column("error_code", String(64), nullable=True))
+
+
+def db_path():
+    return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
+
+
+def make_engine(path=None):
+    p = Path(path or db_path())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(URL.create("sqlite", database=str(p)), connect_args={"timeout": 10})
+    @event.listens_for(engine, "connect")
+    def configure(conn, _):
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=10000")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=FULL")
+        cursor.close()
+    return engine

@@ -1,0 +1,80 @@
+import hashlib
+import json
+from datetime import datetime, timezone
+from sqlalchemy import and_, select, insert, update
+from .db import reports, versions, stock_refs, calendar, logs
+from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def canonical_hash(payload):
+    business = {k: v for k, v in payload.items() if k not in ("generated_at", "base_version")}
+    # Source acquisition times are transport provenance, not changes to evidence.
+    business["data_sources"] = [
+        {k: v for k, v in source.items() if k != "acquired_at"}
+        for source in sorted(business["data_sources"], key=lambda s: s["id"])
+    ]
+    encoded = json.dumps(business, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def publish(engine, report: DailyReport, origin: str):
+    payload = report.model_dump(mode="json")
+    day = report.trade_date.isoformat()
+    kind = report.report_type
+    digest = canonical_hash(payload)
+    key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
+    version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        def result(status, version=None, code=None):
+            conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
+                         status=status, version=version, error_code=code))
+            success = status in ("created", "duplicate", "updated")
+            return {"success": success, "status": status, "trade_date": day,
+                    "version": version, "error_code": code, "retryable": False,
+                    "report_url": f"{origin}/?date={day}" if success else None}
+        current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
+        duplicate = conn.execute(select(versions.c.version).where(
+            version_key, versions.c.content_hash == digest)).scalar_one_or_none()
+        if duplicate is not None:
+            return result("duplicate", duplicate)
+        open_day = conn.execute(select(calendar.c.is_open).where(
+            calendar.c.trade_date == day)).scalar_one_or_none()
+        if open_day != 1:
+            return result("rejected", code="calendar_missing" if open_day is None else "market_closed")
+        if current != report.base_version:
+            return result("conflict", current, "base_version_mismatch")
+        if current is not None:
+            previous = json.loads(conn.execute(select(versions.c.payload).where(
+                version_key, versions.c.version == current)).scalar_one())
+            if report.generated_at <= datetime.fromisoformat(previous["generated_at"]):
+                return result("conflict", current, "stale_generation")
+            for section, quality in previous["data_quality"].items():
+                new_status = payload["data_quality"][section]["status"]
+                if quality["status"] == "verified" and new_status != "verified":
+                    return result("rejected", current, "verified_section_downgrade")
+                if quality["status"] == "partial" and new_status not in ("verified", "partial"):
+                    return result("rejected", current, "partial_section_downgrade")
+        version = (current or 0) + 1
+        if current is None:
+            conn.execute(insert(reports).values(trade_date=day, report_type=kind, latest_version=version))
+        conn.execute(insert(versions).values(trade_date=day, report_type=kind, version=version,
+                     content_hash=digest, generated_at=report.generated_at.isoformat(), saved_at=now(),
+                     payload=json.dumps(payload, ensure_ascii=False, allow_nan=False)))
+        refs = []
+        for section in (*STOCK_SECTIONS, "tomorrow_watchlist", "risk_alerts"):
+            for idx, row in enumerate(payload[section]):
+                if valid_symbol(row):
+                    refs.append(dict(trade_date=day, report_type=kind, version=version,
+                        section=section, row_index=idx, market=row["market"], code=row["code"],
+                        name=str(row.get("name") or "")[:150]))
+        if refs:
+            conn.execute(insert(stock_refs), refs)
+        if current is not None:
+            conn.execute(update(reports).where(key).values(latest_version=version))
+        return result("created" if current is None else "updated", version)
