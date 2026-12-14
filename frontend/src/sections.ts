@@ -16,7 +16,7 @@ export const fields:Record<string,string>={
 export const nav=[
   {group:'市场研究',items:[{id:'home',label:'市场总览'},{id:'review',label:'每日复盘'},{id:'sentiment',label:'市场情绪'},{id:'sectors',label:'板块追踪'},{id:'funds',label:'资金追踪'},{id:'dragon',label:'龙虎榜'}]},
   {group:'资讯与事件',items:[{id:'news',label:'资讯雷达'},{id:'announcements',label:'公告中心'},{id:'events',label:'事件日历'}]},
-  {group:'投资研究',items:[{id:'portfolio',label:'我的持仓'},{id:'stock',label:'个股研究'},{id:'watch',label:'明日观察'},{id:'risk',label:'风险中心'}]},
+  {group:'投资研究',items:[{id:'portfolio',label:'我的持仓'},{id:'trades',label:'交易日志'},{id:'stock',label:'个股研究'},{id:'watch',label:'明日观察'},{id:'risk',label:'风险中心'}]},
   {group:'历史与系统',items:[{id:'history',label:'历史报告'},{id:'sources',label:'数据来源'},{id:'system',label:'系统管理'}]}
 ]
 export const pageSections:Record<string,string[]>={
