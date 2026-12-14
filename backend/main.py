@@ -16,6 +16,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from starlette.staticfiles import StaticFiles
 
+from . import __version__
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
 from .schemas import DailyReport, SH
 from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
@@ -97,7 +98,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             monitor.stop()
             backup_manager.stop()
             engine.dispose()
-    app = FastAPI(title="FinanceDesk", version="0.1.0", lifespan=lifespan,
+    app = FastAPI(title="FinanceDesk", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(LimitBody)
 

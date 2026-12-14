@@ -1,0 +1,101 @@
+name: FinanceDesk Release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify version and main ancestry
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD origin/main
+          python3 - <<'PY'
+          import json, os
+          from backend import __version__
+          version = os.environ["GITHUB_REF_NAME"][1:]
+          assert version == __version__ == json.load(open("frontend/package.json"))["version"], "Tag/version mismatch"
+          PY
+  verify:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name
+        id: meta
+        shell: bash
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify published digest contains both architectures
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          test -n "$DIGEST"
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --raw > manifest.json
+          jq -e '(.manifests | any(.platform.os == "linux" and .platform.architecture == "amd64")) and (.manifests | any(.platform.os == "linux" and .platform.architecture == "arm64"))' manifest.json
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package deployment files (no credentials)
+        run: |
+          tar -czf financedesk-deploy.tar.gz docker-compose.yml .env.example deploy README.md docs
+          sha256sum financedesk-deploy.tar.gz > financedesk-deploy.tar.gz.sha256
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 1
+          fi
+          printf 'Docker image: `%s:%s`\n\nImmutable digest: `%s@%s`\n\nPlatforms: linux/amd64, linux/arm64.\n\nSee docs/RELEASE.md for setup and upgrade.\n' "$IMAGE" "$GITHUB_REF_NAME" "$IMAGE" "$DIGEST" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "FinanceDesk $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes financedesk-deploy.tar.gz financedesk-deploy.tar.gz.sha256
