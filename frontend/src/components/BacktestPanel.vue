@@ -1,0 +1,126 @@
+<script setup lang="ts">
+import { ref,computed,onMounted,onBeforeUnmount } from 'vue'
+import { NCard,NButton,NAlert } from 'naive-ui'
+import { api } from '../api'
+import { amount,pnlClass } from '../portfolio'
+import { csvHeader,errorMessage,reasonLabels,type Dataset,type RunRecord,type Page,type RunParameters,type RunEnvelope } from '../backtest'
+import BacktestChart from './BacktestChart.vue'
+const props=defineProps<{dark:boolean}>()
+const emit=defineEmits<{stock:[market:string,code:string,name:string]}>()
+const datasets=ref<Dataset[]>([]),history=ref<RunRecord[]>([]),datasetPage=ref(0),historyPage=ref(0)
+const datasetMore=ref(false),historyMore=ref(false),selected=ref<Dataset|null>(null),result=ref<RunEnvelope|null>(null)
+const busy=ref(false),listBusy=ref(false),error=ref(''),notice=ref(''),disposed=ref(false)
+const market=ref('SZ'),code=ref(''),name=ref(''),source=ref(''),basis=ref('unadjusted'),attested=ref(false),format=ref<'csv'|'json'>('csv')
+const file=ref<File|null>(null),fileEl=ref<HTMLInputElement>()
+const params=ref<Omit<RunParameters,'dataset_id'>>({start_date:'',end_date:'',fast_window:5,slow_window:20,
+ initial_cash_cny:'100000',allocation_pct:'100',commission_bps:'3',minimum_commission_cny:'5',sell_tax_bps:'5',transfer_bps:'0.1',slippage_bps:'5'})
+const detailPage=ref(0),detailMode=ref<'fills'|'blocked'|'equity'>('fills'),size=30,listSize=30
+const resultCount=computed(()=>{const r=result.value?.result;if(!r)return 0;return detailMode.value==='fills'?r.fills.length:detailMode.value==='blocked'?r.blocked_orders.length:r.equity.length})
+const range=computed(()=>[detailPage.value*size,(detailPage.value+1)*size] as const)
+const valid=computed(()=>!!selected.value&&params.value.start_date>=selected.value.start_date&&params.value.end_date<=selected.value.end_date&&
+ params.value.start_date<params.value.end_date&&Number.isInteger(params.value.fast_window)&&Number.isInteger(params.value.slow_window)&&
+ params.value.fast_window>=2&&params.value.fast_window<=120&&params.value.slow_window<=250&&params.value.fast_window<params.value.slow_window)
+const importReady=computed(()=>!!file.value&&attested.value&&(format.value==='json'||(/^[0-9]{6}$/.test(code.value)&&!!source.value.trim())))
+function choose(d:Dataset){selected.value=d;params.value.start_date=d.start_date;params.value.end_date=d.end_date}
+function selectFile(e:Event){file.value=(e.target as HTMLInputElement).files?.[0]||null}
+function switchFormat(v:'csv'|'json'){format.value=v;file.value=null;attested.value=false;if(fileEl.value)fileEl.value.value=''}
+async function refresh(){
+ listBusy.value=true
+ try{
+  const [d,h]=await Promise.all([api<Page<Dataset>>('/backtests/datasets?limit='+listSize+'&offset='+datasetPage.value*listSize),
+   api<Page<RunRecord>>('/backtests/runs?limit='+listSize+'&offset='+historyPage.value*listSize)])
+  if(disposed.value)return
+  datasets.value=d.items;datasetMore.value=d.has_more;history.value=h.items;historyMore.value=h.has_more
+  if(!selected.value&&d.items.length)choose(d.items[0])
+ }catch(e){if(!disposed.value)error.value=errorMessage(e)}finally{listBusy.value=false}
+}
+async function upload(){
+ if(!importReady.value||busy.value||!file.value)return
+ const f=file.value
+ if(f.size>2500000){error.value='文件过大，请拆分为独立连续区间（上限 2.5 MB）。';return}
+ busy.value=true;error.value='';notice.value=''
+ try{
+  const text=await f.text()
+  const body=format.value==='json'?JSON.parse(text.replace(/^\uFEFF/,'')):{market:market.value,code:code.value,name:name.value,source:source.value,
+   signal_basis:basis.value,corporate_actions:'none_confirmed',security_type:'ordinary_a_share',csv_text:text}
+  const r=await api<{status:string;dataset:Dataset}>('/backtests/datasets'+(format.value==='csv'?'/csv':''),body)
+  if(disposed.value)return
+  choose(r.dataset);notice.value=r.status==='duplicate'?'相同数据集已存在，未重复存储。':'数据集已导入。'
+  file.value=null;attested.value=false;if(fileEl.value)fileEl.value.value='';datasetPage.value=0;await refresh()
+ }catch(e){error.value=errorMessage(e)}finally{busy.value=false}
+}
+async function run(){
+ if(!valid.value||busy.value||!selected.value)return
+ busy.value=true;error.value='';notice.value='';result.value=null;detailPage.value=0
+ try{
+  const r=await api<RunEnvelope>('/backtests/runs',{...params.value,dataset_id:selected.value.id})
+  if(disposed.value)return
+  result.value=r;notice.value=r.status==='duplicate'?'已读取相同参数的历史回测。':'回测已完成并保存。';historyPage.value=0;await refresh()
+ }catch(e){error.value=errorMessage(e)}finally{busy.value=false}
+}
+async function openRun(id:string){
+ if(busy.value)return
+ busy.value=true;error.value='';notice.value='';result.value=null;detailPage.value=0
+ try{const r=await api<RunEnvelope>('/backtests/runs/'+id);if(!disposed.value)result.value=r}
+ catch(e){error.value=errorMessage(e)}finally{busy.value=false}
+}
+function download(text:string,filename:string,type:string){
+ const blob=new Blob([text],{type}),url=URL.createObjectURL(blob),a=document.createElement('a')
+ a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
+function exportResult(){if(result.value)download(JSON.stringify(result.value,null,2),'backtest-'+result.value.id.slice(0,12)+'.json','application/json')}
+function pct(x:string|null){return x===null?'—':Number(x).toFixed(2)+'%'}
+function changeMode(mode:'fills'|'blocked'|'equity'){detailMode.value=mode;detailPage.value=0}
+onMounted(()=>void refresh())
+onBeforeUnmount(()=>{disposed.value=true})
+</script>
+<template>
+  <n-alert type="info" :show-icon="false">仅本地模拟，首版为普通沪深 A 股单股票双均线策略。需导入连续交易日的行情、开盘可成交状态和明确价格口径；只接受经确认无公司行为的区间。不连接券商、不调用行情 API。</n-alert>
+  <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert><n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
+  <n-card title="历史行情数据集" class="panel">
+    <div class="bt-tools"><n-button size="small" :type="format==='csv'?'primary':'default'" @click="switchFormat('csv')">CSV 导入</n-button><n-button size="small" :type="format==='json'?'primary':'default'" @click="switchFormat('json')">JSON 导入</n-button><n-button size="small" @click="download(csvHeader+'\n','backtest-template.csv','text/csv;charset=utf-8')">CSV 表头模板</n-button></div>
+    <form class="bt-form" @submit.prevent="upload">
+      <template v-if="format==='csv'"><label>市场<select v-model="market"><option>SH</option><option>SZ</option></select></label><label>六位股票代码<input v-model.trim="code" maxlength="6" required></label><label>名称<input v-model.trim="name" maxlength="150"></label><label>数据来源<input v-model.trim="source" maxlength="200" required></label><label>均线信号价格<select v-model="basis"><option value="unadjusted">未复权</option><option value="adjusted">同口径复权序列</option></select></label></template>
+      <label class="wide">行情文件<input ref="fileEl" type="file" :accept="format==='csv'?'.csv,text/csv':'.json,application/json'" @change="selectFile" required></label>
+      <label class="wide check"><input type="checkbox" v-model="attested">我已核对数据来源、交易日和区间内无分红送转等公司行为；开盘/收盘/涨跌停价均为实际未复权价格。</label>
+      <p class="muted small wide">最多 5000 个交易日。显式停牌行无价格；不能用遗漏日期代替停牌。CSV 必须包含指定表头，JSON 须包含证券、来源、口径、公司行为声明及 bars。完整字段见 docs/BACKTEST.md。</p>
+      <div class="wide"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="!importReady">校验并导入</n-button></div>
+    </form>
+    <div v-if="datasets.length" class="table-scroll capped"><table><thead><tr><th>证券</th><th>数据区间</th><th>记录数</th><th>来源 / 信号价格</th><th>选择</th></tr></thead><tbody><tr v-for="d in datasets" :key="d.id"><td>{{d.name||d.code}} · {{d.market}}{{d.code}}</td><td>{{d.start_date}} 至 {{d.end_date}}</td><td>{{d.bar_count}}</td><td>{{d.source}}<div class="muted small">{{d.signal_basis}} · {{d.id.slice(0,12)}}</div></td><td><n-button size="tiny" :type="selected?.id===d.id?'primary':'default'" @click="choose(d)">{{selected?.id===d.id?'已选择':'选择'}}</n-button></td></tr></tbody></table></div>
+    <div v-else class="empty">暂无行情数据集</div><div class="pager"><n-button size="small" :disabled="datasetPage===0||listBusy" @click="datasetPage--;refresh()">上一页</n-button><span>第 {{datasetPage+1}} 页</span><n-button size="small" :disabled="!datasetMore||listBusy" @click="datasetPage++;refresh()">下一页</n-button></div>
+  </n-card>
+  <n-card title="双均线策略参数" class="panel">
+    <p class="muted" v-if="selected">当前数据集：{{selected.name||selected.code}} · {{selected.market}}{{selected.code}} · {{selected.id.slice(0,12)}}</p><p v-else class="muted">请先导入并选择数据集。</p>
+    <form class="bt-form" @submit.prevent="run">
+      <label>开始日期<input type="date" v-model="params.start_date" :min="selected?.start_date" :max="selected?.end_date" required></label><label>结束日期<input type="date" v-model="params.end_date" :min="selected?.start_date" :max="selected?.end_date" required></label>
+      <label>快均线（日）<input type="number" v-model.number="params.fast_window" min="2" max="120" step="1" required></label><label>慢均线（日）<input type="number" v-model.number="params.slow_window" min="3" max="250" step="1" required></label>
+      <label>初始资金（元）<input v-model="params.initial_cash_cny" inputmode="decimal" required></label><label>现金使用比例（%）<input v-model="params.allocation_pct" inputmode="decimal" required></label>
+      <label>佣金（bp）<input v-model="params.commission_bps" inputmode="decimal" required></label><label>最低佣金（元）<input v-model="params.minimum_commission_cny" inputmode="decimal" required></label><label>卖出税费（bp）<input v-model="params.sell_tax_bps" inputmode="decimal" required></label><label>过户费（bp）<input v-model="params.transfer_bps" inputmode="decimal" required></label><label>模拟滑点（bp）<input v-model="params.slippage_bps" inputmode="decimal" required></label>
+      <p class="muted small wide">1 bp = 0.01%。费率为可调整的模拟参数，不是对当前或历史实际税费的确认。快线高于慢线时空仓产生买入信号，快线不高于慢线时持仓产生卖出信号；仅下一个交易日开盘尝试成交，失败取消，后续收盘重新判断。</p>
+      <div class="wide"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="!valid">运行并保存回测</n-button></div>
+    </form>
+  </n-card>
+  <template v-if="result">
+    <n-card title="回测结果" class="panel"><template #header-extra><n-button size="small" @click="exportResult">导出 JSON</n-button></template>
+      <p><button class="text-link" @click="emit('stock',result.result.dataset.market,result.result.dataset.code,result.result.dataset.name)">{{result.result.dataset.name||result.result.dataset.code}} · {{result.result.dataset.market}}{{result.result.dataset.code}}</button> · {{result.result.parameters.start_date}} 至 {{result.result.parameters.end_date}}</p>
+      <p class="muted small">数据集 {{result.result.parameters.dataset_id.slice(0,12)}} · 引擎 {{result.result.engine_version}} · 均线 {{result.result.parameters.fast_window}} / {{result.result.parameters.slow_window}} 日</p>
+      <div class="bt-kpis"><div><span>模拟总收益率</span><strong :class="pnlClass(result.result.metrics.total_return_pct)">{{pct(result.result.metrics.total_return_pct)}}</strong></div><div><span>最大收盘回撤</span><strong>{{pct(result.result.metrics.max_drawdown_pct)}}</strong></div><div><span>期末权益（元）</span><strong>{{amount(result.result.metrics.ending_equity_cny)}}</strong></div><div><span>已平仓胜率</span><strong>{{pct(result.result.metrics.win_rate_pct)}}</strong></div><div><span>已实现盈亏（元）</span><strong :class="pnlClass(result.result.metrics.realized_pnl_cny)">{{amount(result.result.metrics.realized_pnl_cny)}}</strong></div><div><span>未实现盈亏（元）</span><strong :class="pnlClass(result.result.metrics.unrealized_pnl_cny)">{{amount(result.result.metrics.unrealized_pnl_cny)}}</strong></div><div><span>累计费用（元）</span><strong>{{amount(result.result.metrics.total_fees_cny)}}</strong></div><div><span>期末持仓（股）</span><strong>{{amount(result.result.metrics.ending_quantity)}}</strong></div></div>
+      <p class="muted small">成交 {{result.result.metrics.fill_count}} 笔；平仓 {{result.result.metrics.closed_trades}} 次（赢 {{result.result.metrics.winning_trades}} / 亏 {{result.result.metrics.losing_trades}} / 平 {{result.result.metrics.flat_trades}}）；未成交 {{result.result.metrics.blocked_count}} 次；期末未执行信号 {{result.result.metrics.unexecuted_final_signal||'无'}}。</p>
+      <p class="muted small">期末按收盘市值计价，不强制卖出；最大回撤按每日收盘权益计算，不含盘中回撤。开盘成交为基于导入标记的假设，不模拟盘口队列、实际流动性及分红送转，结果不等同真实交易。</p>
+    </n-card>
+    <div class="charts"><BacktestChart :data="result.result.equity" mode="equity" :dark="props.dark"/><BacktestChart :data="result.result.equity" mode="drawdown" :dark="props.dark"/></div>
+    <n-card title="回测明细" class="panel">
+      <div class="bt-tools"><n-button size="small" :type="detailMode==='fills'?'primary':'default'" @click="changeMode('fills')">成交</n-button><n-button size="small" :type="detailMode==='blocked'?'primary':'default'" @click="changeMode('blocked')">未成交</n-button><n-button size="small" :type="detailMode==='equity'?'primary':'default'" @click="changeMode('equity')">每日权益</n-button></div>
+      <div v-if="detailMode==='fills'" class="table-scroll"><table><thead><tr><th>信号日期</th><th>成交日期</th><th>方向</th><th>股数</th><th>成交价</th><th>费用</th><th>已实现盈亏</th><th>现金余额</th></tr></thead><tbody><tr v-for="r in result.result.fills.slice(...range)" :key="r.trade_date"><td>{{r.signal_date}}</td><td>{{r.trade_date}}</td><td>{{r.side==='buy'?'买入':'卖出'}}</td><td>{{amount(r.quantity)}}</td><td>{{r.price_cny}}</td><td>{{r.fee_cny}}</td><td :class="pnlClass(r.realized_pnl_cny)">{{amount(r.realized_pnl_cny)}}</td><td>{{amount(r.cash_cny)}}</td></tr></tbody></table></div>
+      <div v-else-if="detailMode==='blocked'" class="table-scroll"><table><thead><tr><th>信号日期</th><th>尝试日期</th><th>方向</th><th>未成交原因</th></tr></thead><tbody><tr v-for="r in result.result.blocked_orders.slice(...range)" :key="r.trade_date"><td>{{r.signal_date}}</td><td>{{r.trade_date}}</td><td>{{r.side==='buy'?'买入':'卖出'}}</td><td>{{reasonLabels[r.reason]||r.reason}}</td></tr></tbody></table></div>
+      <div v-else class="table-scroll"><table><thead><tr><th>日期</th><th>权益</th><th>现金</th><th>市值</th><th>数量</th><th>回撤</th><th>价格状态</th><th>快 / 慢均线</th></tr></thead><tbody><tr v-for="r in result.result.equity.slice(...range)" :key="r.trade_date"><td>{{r.trade_date}}</td><td>{{amount(r.equity_cny)}}</td><td>{{amount(r.cash_cny)}}</td><td>{{amount(r.market_value_cny)}}</td><td>{{amount(r.quantity)}}</td><td>{{pct(r.drawdown_pct)}}</td><td>{{r.mark_status==='carried_suspension'?'停牌沿用上次收盘':'当日收盘'}}</td><td>{{r.fast_ma||'—'}} / {{r.slow_ma||'—'}}</td></tr></tbody></table></div>
+      <div v-if="!resultCount" class="empty">暂无对应记录</div><div class="pager"><n-button size="small" :disabled="detailPage===0" @click="detailPage--">上一页</n-button><span>第 {{detailPage+1}} 页 · 共 {{resultCount}} 条</span><n-button size="small" :disabled="(detailPage+1)*size>=resultCount" @click="detailPage++">下一页</n-button></div>
+    </n-card>
+  </template>
+  <n-card title="历史回测" class="panel"><template #header-extra><n-button size="small" :loading="listBusy" @click="refresh">刷新</n-button></template>
+    <div v-if="history.length" class="table-scroll capped"><table><thead><tr><th>证券</th><th>区间</th><th>引擎版本</th><th>结果编号</th><th>操作</th></tr></thead><tbody><tr v-for="r in history" :key="r.id"><td>{{r.name||r.code}} · {{r.market}}{{r.code}}</td><td>{{r.start_date}} 至 {{r.end_date}}</td><td>{{r.strategy}}</td><td>{{r.id.slice(0,12)}}</td><td><n-button size="tiny" :disabled="busy" @click="openRun(r.id)">查看</n-button></td></tr></tbody></table></div><div v-else class="empty">暂无回测记录</div><div class="pager"><n-button size="small" :disabled="historyPage===0||listBusy" @click="historyPage--;refresh()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||listBusy" @click="historyPage++;refresh()">下一页</n-button></div>
+  </n-card>
+</template>
+<style scoped>
+.bt-tools{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}.bt-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.bt-form label{display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:0}.bt-form input,.bt-form select{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;min-width:0;max-width:100%}.bt-form .wide{grid-column:1/-1}.bt-form .check{flex-direction:row;align-items:flex-start}.bt-form .check input{flex-shrink:0}.bt-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.bt-kpis>div{border:1px solid var(--border);background:var(--bg);padding:12px;border-radius:8px;min-width:0}.bt-kpis span{display:block;font-size:12px;color:var(--muted)}.bt-kpis strong{display:block;font-size:22px;margin-top:5px;overflow-wrap:anywhere}.capped{max-height:420px;margin-top:14px}.up{color:#d84c4c}.down{color:#29966f}@media(max-width:700px){.bt-form,.bt-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.bt-kpis strong{font-size:17px}}
+</style>

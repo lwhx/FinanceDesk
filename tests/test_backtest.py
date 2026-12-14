@@ -59,7 +59,7 @@ def test_no_lookahead_exact_pnl_and_equity():
     assert all(x["trade_date"]>x["signal_date"] for x in fills)
 
 def test_buy_budget_fee_and_slippage():
-    p=params(initial_cash_cny="1000",commission_bps="3",minimum_commission_cny="5",
+    p=params(initial_cash_cny="100",commission_bps="3",minimum_commission_cny="5",
         transfer_bps="0",sell_tax_bps="5",slippage_bps="10")
     result=simulate(make_data(),p)
     assert result["fills"]==[]

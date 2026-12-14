@@ -66,10 +66,14 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 按北京时间自然周或自然月自动汇总本地日报，标注覆盖率，支持指数、板块、资金、持仓、龙虎榜、资讯及观点验证统计和 JSON 导出。详见 [周月报口径](PERIOD_REPORTS.md)。不新增 AI 或行情调用。
 
-## 9. 开发与测试
+## 9. 策略回测
+
+支持手动导入 CSV/JSON 连续行情、单股票双均线策略、下一交易日开盘成交假设、费用滑点、停牌和涨跌停保护、收益/回撤及历史回测保存。详见 [回测数据与规则](BACKTEST.md)。首版不处理公司行为和真实盘口，不自动查询行情。
+
+## 10. 开发与测试
 
 后端：Python 3.12、pip install -r backend/requirements.txt pytest、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
 前端：cd frontend && npm install && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
-未完成：正式 OAuth/续期、字段级精确数据模型和合并、完整条件触发验证、Dot AI 周月报独立总结、完整回测引擎、自动恢复及异常通知（WebDAV 自动备份已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
+未完成：正式 OAuth/续期、字段级精确数据模型和合并、完整条件触发验证、Dot AI 周月报独立总结、多策略/组合回测与公司行为模型、自动恢复及异常通知（WebDAV 自动备份已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
