@@ -1,0 +1,337 @@
+"""Local system monitor with durable incident episodes and bounded notification queue."""
+import json
+import os
+import shutil
+import time
+from dataclasses import dataclass
+from datetime import date,datetime,time as clock,timedelta,timezone
+from pathlib import Path
+from threading import Event,Thread,Lock
+from sqlalchemy import select,insert,update,func
+from filelock import FileLock,Timeout
+from .db import (reports,calendar,logs,backup_runs,monitor_incidents as incidents,
+                 notification_batches as batches,notification_attempts as attempts)
+from .schemas import SH
+from .notifications import CHANNELS,destinations,send_notification,NotificationError
+from .portfolio import LedgerError
+
+RETRY_SECONDS=900
+MAX_ATTEMPTS=3
+QUEUE_TTL=86400
+LOOKBACK_DAYS=7
+SUCCESS=("created","duplicate","updated")
+MIB=1024**2
+
+
+@dataclass(frozen=True)
+class MonitorConfig:
+    enabled: bool=False
+    notify: bool=False
+    deadline: clock=clock(21,30)
+    disk_used_pct: int=90
+    min_free_mib: int=512
+    daily_limit: int=5
+
+    @classmethod
+    def from_env(cls):
+        values=[os.environ.get("MONITOR_ENABLED","0"),os.environ.get("NOTIFY_ENABLED","0")]
+        if any(v not in ("0","1") for v in values):
+            raise ValueError("invalid flag")
+        deadline=clock.fromisoformat(os.environ.get("MONITOR_REPORT_DEADLINE","21:30"))
+        disk=int(os.environ.get("MONITOR_DISK_USED_PCT","90"))
+        free=int(os.environ.get("MONITOR_MIN_FREE_MIB","512"))
+        limit=int(os.environ.get("NOTIFY_DAILY_LIMIT","5"))
+        if deadline.tzinfo or deadline.second or deadline.microsecond or not 50<=disk<=99 or not 0<=free<=1000000 or not 1<=limit<=100:
+            raise ValueError("invalid monitor config")
+        return cls(values[0]=="1",values[1]=="1",deadline,disk,free,limit)
+
+
+def day_start(now):
+    return int(datetime.combine(now.date(),clock(0),tzinfo=SH).timestamp())
+
+
+def stamp():
+    return datetime.now(SH)
+
+
+def disk_info(directory):
+    d=shutil.disk_usage(directory)
+    return {"total_bytes":d.total,"free_bytes":d.free,"used_pct":round(d.used/d.total*100,2) if d.total else None}
+
+
+def make_checks(conn,now,config,backup,disk,active):
+    """Returns explicit states: active, resolved, expired, or None (unknown)."""
+    checks={}
+    def check(key,kind,subject,state,message):
+        checks[key]=(kind,subject,state,message)
+    today=now.date()
+    due_day=today if now.time()>=config.deadline else today-timedelta(days=1)
+    days={due_day}
+    for row in active:
+        if row["kind"] in ("report_missing","calendar_missing"):
+            try:
+                days.add(date.fromisoformat(row["subject"]))
+            except ValueError:
+                pass
+    for day in sorted(days):
+        ds=day.isoformat()
+        keys=("calendar_missing:"+ds,"report_missing:"+ds)
+        if day>due_day or (due_day-day).days>=LOOKBACK_DAYS:
+            for kind,key in zip(("calendar_missing","report_missing"),keys):
+                check(key,kind,ds,"expired","超出监控窗口")
+            continue
+        is_open=conn.execute(select(calendar.c.is_open).where(calendar.c.trade_date==ds)).scalar_one_or_none()
+        exists=conn.execute(select(reports.c.latest_version).where(
+            reports.c.trade_date==ds,reports.c.report_type=="daily_market")).scalar_one_or_none() is not None
+        check(keys[0],"calendar_missing",ds,"active" if is_open not in (0,1) else "resolved",
+              ds+" 缺少已确认的开闭市日历")
+        missing="resolved" if exists or is_open==0 else "active" if is_open==1 else None
+        check(keys[1],"report_missing",ds,missing,ds+" 日报超过截止时间仍未归档")
+    # Check the last authenticated MCP attempt; all individual attempts remain in publish_logs.
+    last=conn.execute(select(logs.c.saved_at,logs.c.status).where(logs.c.source=="mcp")
+                      .order_by(logs.c.id.desc()).limit(1)).mappings().one_or_none()
+    state="expired"
+    if last:
+        try:
+            age=now.timestamp()-datetime.fromisoformat(last["saved_at"]).timestamp()
+            if last["status"] in SUCCESS:
+                state="resolved"
+            elif 0<=age<86400:
+                state="active"
+        except (ValueError,TypeError):
+            pass
+    check("mcp_publish","mcp_publish","mcp",state,"最近一次已记录的 MCP 投递失败；请检查投递记录")
+    if disk is not None:
+        low=(disk["used_pct"] is not None and disk["used_pct"]>=config.disk_used_pct) or disk["free_bytes"]<config.min_free_mib*MIB
+        # Hysteresis prevents repeated notifications near the threshold.
+        if any(r["incident_key"]=="disk_space" for r in active):
+            low=low or (disk["used_pct"] is not None and disk["used_pct"]>config.disk_used_pct-3) or (
+                config.min_free_mib>0 and disk["free_bytes"]<(config.min_free_mib+128)*MIB)
+        check("disk_space","disk_space","archive","active" if low else "resolved","数据库所在磁盘剩余空间不足")
+        check("disk_probe","disk_probe","archive","resolved","磁盘容量检测失败")
+    else:
+        check("disk_probe","disk_probe","archive","active","磁盘容量检测失败")
+    if not backup.enabled:
+        for kind in ("backup_config","backup_failed","backup_overdue","backup_retention"):
+            check(kind,kind,"webdav","expired","备份未启用")
+    elif backup.config is None:
+        check("backup_config","backup_config","webdav","active","WebDAV 自动备份配置无效")
+        for kind in ("backup_failed","backup_overdue","backup_retention"):
+            check(kind,kind,"webdav",None,"备份配置未知")
+    else:
+        check("backup_config","backup_config","webdav","resolved","WebDAV 自动备份配置无效")
+        latest=conn.execute(select(backup_runs).where(backup_runs.c.status.in_(("success","failed")))
+            .order_by(backup_runs.c.id.desc()).limit(1)).mappings().one_or_none()
+        check("backup_failed","backup_failed","webdav","active" if latest and latest["status"]=="failed" else "resolved",
+              "最近一次已结束的 WebDAV 备份失败")
+        check("backup_retention","backup_retention","webdav","active" if latest and latest["status"]=="success" and latest["warning_code"] else
+              "resolved" if latest and latest["status"]=="success" else None,"WebDAV 备份已验证，但远端保留策略执行异常")
+        due=datetime.combine(today,backup.config.at,tzinfo=SH)
+        if now<due+timedelta(hours=1):
+            due-=timedelta(days=1)
+        success=conn.execute(select(func.max(backup_runs.c.finished_at)).where(
+            backup_runs.c.status=="success")).scalar_one()
+        # Give the scheduled job one hour, including the configured retry windows.
+        overdue=success is None or success<int(due.timestamp())
+        check("backup_overdue","backup_overdue","webdav","active" if overdue else "resolved","最近一次应完成的 WebDAV 备份尚无成功记录")
+    return checks
+
+
+class Monitor:
+    def __init__(self,engine,backup,config=None,channels=None,sender=None):
+        self.engine,self.backup=engine,backup
+        self.config_error=None
+        try:
+            self.config=config or MonitorConfig.from_env()
+        except (ValueError,TypeError):
+            self.config=MonitorConfig()
+            self.config_error="invalid_monitor_config"
+        if channels is None:
+            self.channels,self.channel_states=destinations(self.config.enabled and self.config.notify)
+        else:
+            self.channels=channels if self.config.enabled and self.config.notify else {}
+            self.channel_states={k:"configured" if k in self.channels else "disabled" for k in CHANNELS}
+        self.sender=sender or send_notification
+        self.directory=Path(engine.url.database).resolve().parent
+        self.file_lock=FileLock(str(Path(engine.url.database).resolve())+".monitor.lock",timeout=0)
+        self.stop_event=Event()
+        self.wake=Event()
+        self.guard=Lock()
+        self.thread=None
+        self.last_check=None
+        self.last_error=None
+        self.last_disk=None
+
+    def start(self):
+        if self.config.enabled and self.thread is None:
+            self.thread=Thread(target=self.loop,daemon=True,name="system-monitor")
+            self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        self.wake.set()
+        if self.thread:
+            self.thread.join(timeout=2)
+
+    def loop(self):
+        while not self.stop_event.is_set():
+            try:
+                self.tick()
+            except Timeout:
+                pass
+            except Exception:
+                with self.guard:
+                    self.last_error="monitor_check_failed"
+            self.wake.wait(60)
+            self.wake.clear()
+
+    def enqueue(self,conn,channel,kind,ids,message,ts):
+        return conn.execute(insert(batches).values(channel=channel,kind=kind,
+            incident_ids=json.dumps(ids),message=message,status="pending",created_at=ts,
+            next_attempt=ts,attempts=0)).inserted_primary_key[0]
+
+    def refresh_incidents(self,now):
+        ts=int(now.timestamp())
+        try:
+            disk=disk_info(self.directory)
+        except OSError:
+            disk=None
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            active=[dict(x) for x in conn.execute(select(incidents).where(incidents.c.state=="active")).mappings()]
+            by_key={r["incident_key"]:r for r in active}
+            new=[]
+            for key,(kind,subject,state,message) in make_checks(conn,now,self.config,self.backup,disk,active).items():
+                existing=by_key.get(key)
+                if state=="active":
+                    if existing:
+                        conn.execute(update(incidents).where(incidents.c.id==existing["id"]).values(last_seen=ts))
+                    else:
+                        identity=conn.execute(insert(incidents).values(incident_key=key,kind=kind,subject=subject,
+                            message=message,state="active",first_seen=ts,last_seen=ts)).inserted_primary_key[0]
+                        new.append((identity,message))
+                elif state in ("resolved","expired") and existing:
+                    conn.execute(update(incidents).where(incidents.c.id==existing["id"]).values(
+                        state=state,finished_at=ts,last_seen=ts))
+            # Combine each check's new episodes into one message per enabled provider.
+            if new:
+                for channel in self.channels:
+                    for index in range(0,len(new),12):
+                        chunk=new[index:index+12]
+                        text="北京时间 "+now.strftime("%Y-%m-%d %H:%M")+" 检测到异常：\n\n"+"\n".join("· "+msg for _,msg in chunk)+"\n\n请登录 FinanceDesk 核查当前状态。"
+                        self.enqueue(conn,channel,"alert",[i for i,_ in chunk],text,ts)
+        with self.guard:
+            self.last_check=ts
+            self.last_error=None
+            self.last_disk=disk
+
+    def recover(self,conn,ts):
+        # File lock guarantees there is no concurrent sender from this installation.
+        for row in conn.execute(select(batches).where(batches.c.status=="sending")).mappings().all():
+            terminal=row["attempts"]>=MAX_ATTEMPTS or ts-row["created_at"]>=QUEUE_TTL
+            conn.execute(update(attempts).where(attempts.c.batch_id==row["id"],attempts.c.status=="sending")
+                .values(status="unknown",error_code="interrupted"))
+            conn.execute(update(batches).where(batches.c.id==row["id"]).values(
+                status="failed" if terminal else "pending",last_error="interrupted",
+                next_attempt=ts+RETRY_SECONDS,finished_at=ts if terminal else None))
+        conn.execute(update(batches).where(batches.c.status=="pending",batches.c.created_at<=ts-QUEUE_TTL)
+                     .values(status="expired",finished_at=ts,last_error="queue_expired"))
+
+    def used_today(self,conn,channel,now):
+        return conn.execute(select(func.count()).select_from(attempts).where(
+            attempts.c.channel==channel,attempts.c.attempted_at>=day_start(now))).scalar_one()
+
+    def reserve(self,channel,now):
+        ts=int(now.timestamp())
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if self.used_today(conn,channel,now)>=self.config.daily_limit:
+                return None
+            row=conn.execute(select(batches).where(batches.c.channel==channel,batches.c.status=="pending",
+                batches.c.next_attempt<=ts,batches.c.attempts<MAX_ATTEMPTS,
+                batches.c.created_at>ts-QUEUE_TTL).order_by(
+                    # An explicit user test should not wait behind old automatic messages.
+                    (batches.c.kind=="test").desc(),batches.c.id).limit(1)).mappings().one_or_none()
+            if row is None:
+                return None
+            row=dict(row)
+            row["attempts"]+=1
+            conn.execute(update(batches).where(batches.c.id==row["id"]).values(status="sending",attempts=row["attempts"]))
+            attempt_id=conn.execute(insert(attempts).values(batch_id=row["id"],channel=channel,attempted_at=ts,
+                status="sending")).inserted_primary_key[0]
+            return row,attempt_id
+
+    def deliver(self,channel,now):
+        reservation=self.reserve(channel,now)
+        if reservation is None:
+            return
+        row,attempt_id=reservation
+        try:
+            self.sender(self.channels[channel],"FinanceDesk 测试通知" if row["kind"]=="test" else "FinanceDesk 异常提醒",row["message"])
+            code,retryable=None,False
+        except NotificationError as exc:
+            code,retryable=exc.code,exc.retryable
+        except Exception:
+            code,retryable="notification_internal_error",False
+        ts=int(now.timestamp())
+        retry=bool(code and retryable and row["attempts"]<MAX_ATTEMPTS and ts-row["created_at"]+RETRY_SECONDS<QUEUE_TTL)
+        with self.engine.begin() as conn:
+            conn.execute(update(attempts).where(attempts.c.id==attempt_id)
+                .values(status="accepted" if code is None else "failed",error_code=code))
+            conn.execute(update(batches).where(batches.c.id==row["id"]).values(
+                status="pending" if retry else "accepted" if code is None else "failed",
+                last_error=code,next_attempt=ts+RETRY_SECONDS,finished_at=None if retry else ts))
+
+    def tick(self,now=None):
+        if not self.config.enabled:
+            return
+        now=now or stamp()
+        with self.file_lock:
+            with self.engine.begin() as conn:
+                self.recover(conn,int(now.timestamp()))
+            self.refresh_incidents(now)
+            for channel in self.channels:
+                if self.stop_event.is_set():
+                    break
+                self.deliver(channel,now)
+
+    def request_test(self,channel,now=None):
+        if channel not in CHANNELS:
+            raise LedgerError("unknown_notification_channel",422)
+        if channel not in self.channels or not self.thread or not self.thread.is_alive():
+            raise LedgerError("notification_not_configured")
+        now=now or stamp()
+        ts=int(now.timestamp())
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if self.used_today(conn,channel,now)>=self.config.daily_limit:
+                raise LedgerError("notification_daily_limit")
+            if conn.execute(select(batches.c.id).where(batches.c.channel==channel,batches.c.kind=="test",
+                (batches.c.created_at>ts-300)|(batches.c.status.in_(("pending","sending")))).limit(1)).first():
+                raise LedgerError("notification_test_busy")
+            identity=self.enqueue(conn,channel,"test",[],"这是一条 FinanceDesk 通知通道测试消息，不包含任何投研数据。",ts)
+        self.wake.set()
+        return {"status":"queued","id":identity}
+
+    def status(self,now=None):
+        now=now or stamp()
+        with self.guard:
+            checked,error,disk=self.last_check,self.last_error,self.last_disk
+        with self.engine.connect() as conn:
+            conn.exec_driver_sql("BEGIN")
+            active_count=conn.execute(select(func.count()).select_from(incidents).where(incidents.c.state=="active")).scalar_one()
+            incident_rows=[dict(r) for r in conn.execute(select(incidents).order_by(
+                (incidents.c.state=="active").desc(),incidents.c.id.desc()).limit(100)).mappings()]
+            # Explicit projection excludes queue contents and recipient credentials.
+            notification_rows=[dict(r) for r in conn.execute(select(batches.c.id,batches.c.channel,batches.c.kind,
+                batches.c.status,batches.c.created_at,batches.c.attempts,batches.c.next_attempt,batches.c.last_error,
+                batches.c.finished_at).order_by(batches.c.id.desc()).limit(50)).mappings()]
+            channels={k:{"state":self.channel_states[k],"attempts_today":self.used_today(conn,k,now),
+                         "daily_limit":self.config.daily_limit} for k in CHANNELS}
+            latest=conn.execute(select(reports.c.trade_date).where(reports.c.report_type=="daily_market")
+                 .order_by(reports.c.trade_date.desc()).limit(1)).scalar_one_or_none()
+        return {"enabled":self.config.enabled,"notify_enabled":self.config.notify,"config_error":self.config_error,
+                "report_deadline":self.config.deadline.strftime("%H:%M"),"timezone":"Asia/Shanghai",
+                "disk_used_threshold_pct":self.config.disk_used_pct,"min_free_mib":self.config.min_free_mib,
+                "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest,
+                "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}
