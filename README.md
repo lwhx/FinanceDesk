@@ -1,49 +1,35 @@
 # FinanceDesk
 
-个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，不依赖网页端主动采集行情。
+个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，网页不主动采集行情。
 
-> 当前状态：规划与开发规范阶段，尚未实现应用或发布镜像。
+> 当前状态：0.1.0 开发版，主要功能已有基础实现。正式发行和实际 Dot 定时投递验证尚未完成。
 
-## 核心架构
+## 架构
 
-- **Dot**：按既定数据源优先级采集、核实、分析并生成结构化报告。
-- **MCP**：仅负责投递报告，提供一个业务工具 `publish_daily_report`。
-- **FinanceDesk**：负责校验、存档、展示、搜索与确定性统计，不调用大模型或付费行情接口。
-- **SQLite**：保存原始报告、历史版本、业务索引和持仓快照。
-- 单仓库，前后端分离开发、合一部署，MCP 独立运行。
+Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_daily_report`；VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、独立交易账本和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单仓库、前后端分离开发合一部署，MCP 独立运行，Docker Compose。
 
-## 功能范围
+## 已实现的基础功能
 
 | 分组 | 功能 |
 | --- | --- |
 | 市场研究 | 市场总览、每日复盘、市场情绪、板块追踪、资金追踪、龙虎榜 |
 | 资讯与事件 | 资讯雷达、公告中心、事件日历 |
 | 投资管理 | 我的持仓、交易日志、个股研究、明日观察、风险中心 |
-| 历史研究 | 历史报告、周报与月报、观点验证、策略回测 |
-| 系统管理 | 全局搜索、数据来源、MCP 投递记录、数据导入导出、备份恢复、账户与系统设置 |
+| 历史研究 | 历史报告、周报月报、观点验证、单股票双均线回测 |
+| 系统管理 | 数据来源、股票搜索、交易日历、投递记录、日报导入导出、加密 WebDAV 备份、Server酱/Telegram 通知 |
 
-不开发自选股票、实时盯盘、模拟交易、自动下单或独立财经数据采集。
+不开发自选股票、实时盯盘、自动下单或独立行情采集。历史数据不因本地账本修改而改变；统计缺失明确标注，不以零值或旧行情替代。
 
-## 技术选型
+## 部署与文档
 
-| 领域 | 方案 |
-| --- | --- |
-| 前端 | Vue 3、TypeScript、Vite、Naive UI、ECharts |
-| 后端 | Python、FastAPI、Pydantic、SQLAlchemy 2、Alembic |
-| MCP | 官方 Python SDK、Streamable HTTP |
-| 数据库 | SQLite WAL |
-| 部署 | Docker Compose、Docker 多阶段构建、Caddy 或现有反向代理 |
-| CI/CD | GitHub Actions |
-| 本地分析 | Pandas、NumPy；策略回测引擎按需引入 |
+- [源码部署与快速开始](docs/QUICKSTART.md)
+- [镜像发布、安装与升级](docs/RELEASE.md)
+- [WebDAV 备份与恢复](docs/WEBDAV_BACKUP.md)
+- [交易日志](docs/TRADE_LEDGER.md)
+- [观点验证](docs/OBSERVATION_VERIFICATION.md)
+- [周月报](docs/PERIOD_REPORTS.md)
+- [策略回测](docs/BACKTEST.md)
+- [监控与通知](docs/MONITORING.md)
+- [开发规范（规划范围，不代表全部已实现）](docs/DEVELOPMENT.md)
 
-正式部署由应用容器提供编译后的 Vue 静态文件及业务 API，无需运行独立 Node.js 前端。MCP 通过内部 API 投递，不直接操作数据库。
-
-## 开发文档
-
-- [V1 开发规范与验收标准](docs/development-spec.md)
-
-## 开发原则
-
-先验证 Dot 定时无人值守投递与授权续期，再实施完整存档和展示流程。缺失数据明确标注，不以零值或旧数据冒充。历史报告、持仓快照与 AI 原始观点不可被静默覆盖。任何真实持仓、报告、数据库、令牌及部署密钥均不得提交到仓库。
-
-当前仓库只有设计文档；安装、运行及 Docker 镜像发布说明将在相应功能实现并通过测试后提供。
+MCP 当前采用静态 Bearer 集成验证；不等于已经通过 ChatGPT OAuth、令牌续期和 Dot 无人值守投递。部署前先使用独立测试环境确认真实 WebDAV、通知渠道与 Dot 连接。不得向仓库提交真实持仓、报告、数据库及部署密钥。
