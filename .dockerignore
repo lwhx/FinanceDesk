@@ -7,3 +7,13 @@ backups
 frontend/dist
 .pytest_cache
 .venv
+.env.*
+.github
+**/.pytest_cache
+**/.venv
+**/*.sqlite*
+**/*.db
+tests
+docs
+examples
+scripts

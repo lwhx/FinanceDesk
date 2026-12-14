@@ -26,12 +26,23 @@ jobs:
           version = os.environ["GITHUB_REF_NAME"][1:]
           assert version == __version__ == json.load(open("frontend/package.json"))["version"], "Tag/version mismatch"
           PY
+      - name: Refuse an existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          status="$(curl --silent --show-error --output "$RUNNER_TEMP/release-check.json" --write-out '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")"
+          if [[ "$status" != 404 ]]; then
+            echo "Expected missing release (HTTP 404); received HTTP $status. Refusing publication."
+            exit 1
+          fi
   verify:
     needs: validate
     uses: ./.github/workflows/ci.yml
   publish:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -59,14 +70,14 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.image }}:${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.image }}:build-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Verify published digest contains both architectures
+      - name: Verify candidate digest contains both architectures
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -75,6 +86,61 @@ jobs:
           test -n "$DIGEST"
           docker buildx imagetools inspect "$IMAGE@$DIGEST" --raw > manifest.json
           jq -e '(.manifests | any(.platform.os == "linux" and .platform.architecture == "amd64")) and (.manifests | any(.platform.os == "linux" and .platform.architecture == "arm64"))' manifest.json
+      - name: Test the exact candidate on both architectures
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          for platform in linux/amd64 linux/arm64; do
+            docker run --rm --platform "$platform" "$IMAGE@$DIGEST" sh -ec 'python -c "import backend.main, backend; print(backend.__version__)" && pip check && alembic upgrade head && python -m backend.cli backup --output /backups/release-smoke.sqlite3'
+          done
+      - name: Promote verified digest without overwriting a version
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          target="$IMAGE:$GITHUB_REF_NAME"
+          if existing="$(docker buildx imagetools inspect "$target" 2>&1)"; then
+            current="$(printf '%s\n' "$existing" | awk '$1=="Digest:" {print $2; exit}')"
+            if [[ "$current" != "$DIGEST" ]]; then
+              echo "Version tag already exists with a different digest; refusing overwrite."
+              exit 1
+            fi
+            echo "Version tag already points to verified candidate."
+          else
+            if ! printf '%s\n' "$existing" | grep -qiE 'manifest unknown|no such manifest|manifest.*not found|: not found
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package deployment files (no credentials)
+        run: |
+          tar -czf financedesk-deploy.tar.gz docker-compose.yml .env.example deploy README.md docs examples
+          sha256sum financedesk-deploy.tar.gz > financedesk-deploy.tar.gz.sha256
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 1
+          fi
+          printf 'Docker image: `%s:%s`\n\nImmutable digest: `%s@%s`\n\nPlatforms: linux/amd64, linux/arm64.\n\nSee docs/RELEASE.md for setup and upgrade.\n' "$IMAGE" "$GITHUB_REF_NAME" "$IMAGE" "$DIGEST" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "FinanceDesk $GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes financedesk-deploy.tar.gz financedesk-deploy.tar.gz.sha256
+; then
+              echo "Unable to establish that the version tag is absent; refusing publication."
+              exit 1
+            fi
+            docker buildx imagetools create --tag "$target" "$IMAGE@$DIGEST"
+          fi
+          actual="$(docker buildx imagetools inspect "$target" | awk '$1=="Digest:" {print $2; exit}')"
+          test "$actual" = "$DIGEST"
   release:
     needs: publish
     runs-on: ubuntu-latest

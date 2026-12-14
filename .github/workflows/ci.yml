@@ -50,7 +50,16 @@ jobs:
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
+      - name: Verify locked base images support both platforms
+        shell: bash
+        run: |
+          for ref in 'node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498' 'python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016'; do
+            docker buildx imagetools inspect "$ref" --raw | jq -e '(.manifests | any(.platform.os == "linux" and .platform.architecture == "amd64")) and (.manifests | any(.platform.os == "linux" and .platform.architecture == "arm64"))'
+          done
       - run: docker build -t financedesk-ci .
+      - name: Report runtime image size
+        run: |
+          docker image inspect financedesk-ci --format 'Runtime image bytes={{.Size}}'
       - name: Compose app, MCP, authorization and persistence
         shell: bash
         run: |
