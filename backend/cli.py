@@ -11,6 +11,7 @@ def main():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("hash-password")
+    sub.add_parser("setup-code")
     backup=sub.add_parser("backup")
     backup.add_argument("--output",required=True)
     args=parser.parse_args()
@@ -19,6 +20,20 @@ def main():
         if len(password)<10 or password!=getpass.getpass("Confirm: "):
             raise SystemExit("Use matching passwords of at least 10 characters")
         print(password_hash(password))
+    elif args.command=="setup-code":
+        from .db import make_engine
+        from .settings import SettingsStore, SettingsError
+        if not db_path().is_file():
+            raise SystemExit("Start FinanceDesk first")
+        engine = make_engine()
+        try:
+            store = SettingsStore(engine)
+            store.open_existing()
+            print(store.setup_code())
+        except SettingsError as exc:
+            raise SystemExit(exc.code) from None
+        finally:
+            engine.dispose()
     elif args.command=="backup":
         source=db_path()
         if not source.is_file():

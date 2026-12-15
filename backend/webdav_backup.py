@@ -34,6 +34,7 @@ SCHEMA_REVISIONS = (
     ("0003_trade_ledger", ("trades",)),
     ("0004_backtests", ("backtest_datasets","backtest_runs")),
     ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
+    ("0006_settings", ("system_settings",)),
 )
 
 
@@ -133,7 +134,7 @@ def check_database(conn):
             if table not in tables:
                 raise BackupError("not_financedesk_database")
             expected = set(metadata.tables[table].columns.keys())
-            if table == "publish_logs" and revision != "0005_monitoring":
+            if table == "publish_logs" and revision in {"0001_initial","0002_webdav_backup","0003_trade_ledger","0004_backtests"}:
                 expected.discard("source")
             actual = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
             if not expected.issubset(actual):
@@ -385,7 +386,7 @@ def restore_to_file(config, name, output, transport=None):
             with conn:
                 conn.execute("DELETE FROM sessions")
                 # Restored notification queues are history, not authorization to resend.
-                if revision == "0005_monitoring":
+                if revision in ("0005_monitoring", "0006_settings"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?

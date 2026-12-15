@@ -26,6 +26,7 @@ Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_da
 
 - [源码部署与快速开始](docs/QUICKSTART.md)
 - [镜像发布、安装与升级](docs/RELEASE.md)
+- [配置中心与首次安装](docs/SETTINGS.md)
 - [WebDAV 备份与恢复](docs/WEBDAV_BACKUP.md)
 - [交易日志](docs/TRADE_LEDGER.md)
 - [观点验证](docs/OBSERVATION_VERIFICATION.md)

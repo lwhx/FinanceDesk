@@ -22,7 +22,8 @@ from .schemas import DailyReport, SH
 from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
                         list_trades, portfolio, snapshot_history)
 from .archive import publish
-from .security import password_hash, verify_password, token_hash, LoginLimiter
+from .security import token_hash, LoginLimiter
+from .settings import SettingsStore, SettingsError
 from .backup_scheduler import BackupManager
 from .monitoring import Monitor
 from .observations import verify_observations
@@ -62,6 +63,16 @@ class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=500)
 
+class SetupInput(Login):
+    setup_code: str = Field(min_length=32, max_length=32)
+
+
+class AdminChange(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    current_password: str = Field(max_length=500)
+    new_password: str = Field(min_length=10, max_length=500)
+
+
 class CalendarDay(BaseModel):
     trade_date: date
     is_open: bool
@@ -78,9 +89,13 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         raise RuntimeError("WEB_ORIGIN must be an origin")
     if parsed.scheme == "http" and parsed.hostname not in ("localhost","127.0.0.1","testserver"):
         raise RuntimeError("non-loopback WEB_ORIGIN must use HTTPS")
-    if not admin_hash.startswith("scrypt:") or len(internal_token) < 32:
-        raise RuntimeError("Configure ADMIN_PASSWORD_HASH and MCP_INTERNAL_TOKEN")
+    if internal_token and len(internal_token) < 32:
+        raise RuntimeError("MCP_INTERNAL_TOKEN must contain at least 32 characters")
+    settings = SettingsStore(engine)
+    settings.bootstrap(username, admin_hash)
     limiter = LoginLimiter()
+    setup_limiter = LoginLimiter()
+    admin_limiter = LoginLimiter()
     secure = origin.startswith("https://")
 
     backup_manager = BackupManager(engine)
@@ -115,7 +130,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
         # Log only authenticated internal validation failures; never store body or unknown user fields.
-        if request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
+        if internal_token and settings.initialized() and request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
                 request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
             try:
                 with engine.begin() as conn:
@@ -144,7 +159,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         return token
 
     def require_internal(request: Request):
-        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
+        if not internal_token or not settings.initialized() or not secrets.compare_digest(request.headers.get("authorization", "").encode(),
                                       ("Bearer " + internal_token).encode()):
             raise HTTPException(401, "unauthorized")
 
@@ -157,25 +172,49 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             return JSONResponse({"status":"unavailable"},503)
         return {"status":"ok"}
 
+    @app.exception_handler(SettingsError)
+    async def settings_error(request, exc):
+        return JSONResponse({"detail": exc.code}, exc.status)
+
+    @app.get("/api/v1/setup/status")
+    def setup_status():
+        return {"initialized": settings.initialized()}
+
+    @app.post("/api/v1/setup", dependencies=[Depends(browser_write)])
+    def setup(body: SetupInput):
+        if not setup_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        settings.initialize(body.username, body.password, body.setup_code)
+        return {"success": True}
+
     @app.post("/api/v1/login", dependencies=[Depends(browser_write)])
     def login(body: Login, response: Response):
         if not limiter.allow():
             raise HTTPException(429, "too_many_attempts")
-        good = verify_password(body.password, admin_hash)
-        if not secrets.compare_digest(body.username.encode(), username.encode()) or not good:
-            raise HTTPException(401, "invalid_credentials")
-        token = secrets.token_urlsafe(32)
-        with engine.begin() as conn:
-            conn.execute(delete(sessions).where(sessions.c.expires_at <= int(time.time())))
-            conn.execute(insert(sessions).values(token_hash=token_hash(token),
-                         expires_at=int(time.time())+86400))
+        token, current_username = settings.login(body.username, body.password)
         response.set_cookie(COOKIE, token, httponly=True, secure=secure, samesite="strict",
                             max_age=86400, path="/")
-        return {"username":username}
+        return {"username": current_username}
 
     @app.get("/api/v1/session")
     def session(_=Depends(require_session)):
-        return {"username":username}
+        admin = settings.read("admin")
+        if not admin:
+            raise HTTPException(401, "login_required")
+        return {"username": admin["username"]}
+
+    @app.get("/api/v1/settings/account", dependencies=[Depends(require_session)])
+    def account_settings():
+        return {"username": settings.read("admin")["username"],
+                "timezone": "Asia/Shanghai", "web_origin": origin}
+
+    @app.post("/api/v1/settings/account", dependencies=[Depends(browser_write)])
+    def change_account(body: AdminChange, response: Response, token=Depends(require_session)):
+        if not admin_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        settings.change_admin(token, body.current_password, body.username, body.new_password)
+        response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+        return {"success": True, "login_required": True}
 
     @app.post("/api/v1/logout", dependencies=[Depends(browser_write)])
     def logout(response: Response, token=Depends(require_session)):
