@@ -12,13 +12,22 @@ export class ApiError extends Error {constructor(public status:number, public de
 let sessionGeneration=0
 // Ignore a delayed unauthorized response from a previous login.
 export function advanceApiSession(){sessionGeneration++}
-export async function api<T>(path:string,body?:unknown):Promise<T>{
+async function request<T>(path:string,method:'GET'|'POST'|'PUT',body?:unknown):Promise<T>{
   const generation=sessionGeneration
-  const response=await fetch('/api/v1'+path,body===undefined?{credentials:'same-origin',cache:'no-store'}:{
-    method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body:JSON.stringify(body)
-  })
+  const init:RequestInit=method==='GET'
+    ?{credentials:'same-origin',cache:'no-store'}
+    :{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body:JSON.stringify(body)}
+  const response=await fetch('/api/v1'+path,init)
   const json=await response.json().catch(()=>({detail:'服务返回异常'}))
-  if(response.status===401&&generation===sessionGeneration&&!['/login','/session'].includes(path))window.dispatchEvent(new Event('financedesk:unauthorized'))
+  if(response.status===401&&generation===sessionGeneration&&!['/login','/session','/setup/status','/setup'].includes(path)){
+    window.dispatchEvent(new Event('financedesk:unauthorized'))
+  }
   if(!response.ok) throw new ApiError(response.status,typeof json.detail==='string'?json.detail:'请求失败')
   return json as T
+}
+export function api<T>(path:string,body?:unknown):Promise<T>{
+  return request<T>(path,body===undefined?'GET':'POST',body)
+}
+export function apiPut<T>(path:string,body:unknown):Promise<T>{
+  return request<T>(path,'PUT',body)
 }

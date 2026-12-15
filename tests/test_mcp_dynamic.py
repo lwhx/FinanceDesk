@@ -1,0 +1,120 @@
+"""阶段 5 测试：独立 MCP 服务与 app 桥接卷动态鉴权、Token 创建/吊销/停用及日志溯源。"""
+import json
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import insert
+
+from backend.crypto import generate_master_key
+from backend.db import calendar, make_engine, metadata
+from backend.main import create_app
+from mcp_server import main as mcp_main
+from test_archive import DAY, HEAD, ORIGIN, report
+
+
+@pytest.fixture
+def engine(tmp_path):
+    e = make_engine(tmp_path / "mcp_dyn.sqlite3")
+    metadata.create_all(e)
+    with e.begin() as conn:
+        conn.execute(insert(calendar).values(trade_date=DAY, is_open=1))
+    yield e
+    e.dispose()
+
+
+def _rpc(method, params=None, req_id=1):
+    body = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        body["params"] = params
+    return body
+
+
+def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypatch):
+    bridge_dir = tmp_path / "bridge"
+    bridge_dir.mkdir()
+    bridge_file = bridge_dir / "mcp.key"
+
+    app = create_app(
+        engine=engine,
+        origin=ORIGIN,
+        master_key=generate_master_key(),
+        bridge_key_path=str(bridge_file),
+    )
+    assert bridge_file.is_file()
+    assert len(bridge_file.read_text().strip()) >= 32
+
+    mcp_app = mcp_main.create_mcp_app(
+        backend_url="http://app",
+        static_bearer="",
+        internal_token="",
+        bridge_file=str(bridge_file),
+        allowed_hosts=["testserver"],
+    )
+
+    # 将 mcp_server 内部的 AsyncClient 路由直连到 ASGI app（模拟 Docker 内网）
+    real_async_client = httpx.AsyncClient
+
+    def routed_client(**kwargs):
+        kwargs["transport"] = httpx.ASGITransport(app=app)
+        return real_async_client(**kwargs)
+
+    monkeypatch.setattr(mcp_main.httpx, "AsyncClient", routed_client)
+
+    with TestClient(app) as web, TestClient(mcp_app) as mcp_client:
+        assert web.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        assert web.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+
+        # 创建带中文名称的动态 Token
+        created = web.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "Dot 定时投递"})
+        assert created.status_code == 200, created.text
+        plain_token = created.json()["token"]
+        token_id = created.json()["meta"]["id"]
+        assert plain_token.startswith("fdm_")
+
+        # 列表接口绝不回显明文或哈希
+        toks = web.get("/api/v1/settings/mcp/tokens").json()
+        assert len(toks) == 1
+        assert "token_hash" not in toks[0]
+        assert plain_token not in json.dumps(toks)
+
+        headers = {
+            "Authorization": "Bearer " + plain_token,
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-03-26",
+        }
+
+        # 未携带或错误 Token 拒绝
+        assert mcp_client.post("/mcp", json=_rpc("tools/list")).status_code == 401
+        assert mcp_client.post("/mcp", headers={**headers, "Authorization": "Bearer wrong"}, json=_rpc("tools/list")).status_code == 401
+
+        # 正确动态 Token 执行投递成功
+        res = mcp_client.post(
+            "/mcp",
+            headers=headers,
+            json=_rpc("tools/call", {"name": "publish_daily_report", "arguments": {"report": report().model_dump(mode="json")}}, 2),
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()["result"]
+        structured = data.get("structuredContent") or json.loads(data["content"][0]["text"])
+        assert structured["success"] is True
+        assert structured["version"] == 1
+
+        # 投递日志记录了中文令牌名称，且令牌 last_used_at 已更新
+        logs = web.get("/api/v1/publish-logs").json()
+        assert logs[0]["source"] == "mcp"
+        assert logs[0]["token_id"] == token_id
+        assert logs[0]["token_name"] == "Dot 定时投递"
+        assert web.get("/api/v1/settings/mcp/tokens").json()[0]["last_used_at"] is not None
+
+        # 网页停用 MCP 服务后，立即返回 503
+        assert web.put("/api/v1/settings/mcp", headers=HEAD, json={"enabled": False, "public_url": "https://mcp.example.com/mcp"}).status_code == 200
+        assert mcp_client.post("/mcp", headers=headers, json=_rpc("tools/list", req_id=3)).status_code == 503
+
+        # 重新启用 MCP 后可正常访问
+        assert web.put("/api/v1/settings/mcp", headers=HEAD, json={"enabled": True}).status_code == 200
+        assert mcp_client.post("/mcp", headers=headers, json=_rpc("tools/list", req_id=4)).status_code == 200
+
+        # 吊销 Token 后立即返回 401
+        assert web.post(f"/api/v1/settings/mcp/tokens/{token_id}/revoke", headers=HEAD, json={}).status_code == 200
+        assert mcp_client.post("/mcp", headers=headers, json=_rpc("tools/list", req_id=5)).status_code == 401

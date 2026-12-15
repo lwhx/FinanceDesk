@@ -34,6 +34,7 @@ SCHEMA_REVISIONS = (
     ("0003_trade_ledger", ("trades",)),
     ("0004_backtests", ("backtest_datasets","backtest_runs")),
     ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
+    ("0006_settings_and_mcp_tokens", ("admin_users","app_settings","mcp_tokens")),
 )
 
 
@@ -79,6 +80,34 @@ class BackupConfig:
             if not username or not password or not 0 <= keep <= 3650 or not 5 <= timeout <= 300:
                 raise ValueError()
         except (ValueError, binascii.Error):
+            raise BackupError("invalid_webdav_config") from None
+        return cls(url.rstrip("/") + "/", username, password, key, at, keep, timeout)
+
+    @classmethod
+    def from_settings(cls, s):
+        """从 SettingsStore 的 BackupSettings 构建运行期配置。"""
+        try:
+            url = (s.webdav_url or "").strip()
+            parsed = urlsplit(url)
+            if (parsed.scheme != "https" or not parsed.hostname or
+                parsed.username is not None or parsed.password is not None or
+                parsed.query or parsed.fragment or not parsed.path.strip("/")):
+                raise ValueError()
+            _ = parsed.port
+            key = base64.b64decode(s.encryption_key or "", altchars=b"-_", validate=True)
+            if len(key) != 32:
+                raise ValueError()
+            at_string = (s.schedule_time or "03:00").strip()
+            if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", at_string):
+                raise ValueError()
+            at = clock_time.fromisoformat(at_string)
+            keep = int(s.keep)
+            timeout = int(s.timeout)
+            username = (s.webdav_username or "").strip()
+            password = s.webdav_password or ""
+            if not username or not password or not 0 <= keep <= 3650 or not 5 <= timeout <= 300:
+                raise ValueError()
+        except (ValueError, binascii.Error, TypeError):
             raise BackupError("invalid_webdav_config") from None
         return cls(url.rstrip("/") + "/", username, password, key, at, keep, timeout)
 
@@ -133,8 +162,13 @@ def check_database(conn):
             if table not in tables:
                 raise BackupError("not_financedesk_database")
             expected = set(metadata.tables[table].columns.keys())
-            if table == "publish_logs" and revision != "0005_monitoring":
-                expected.discard("source")
+            if table == "publish_logs":
+                rev_order = [r for r, _ in SCHEMA_REVISIONS]
+                if rev_order.index(revision) < rev_order.index("0005_monitoring"):
+                    expected.discard("source")
+                if rev_order.index(revision) < rev_order.index("0006_settings_and_mcp_tokens"):
+                    expected.discard("token_id")
+                    expected.discard("token_name")
             actual = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
             if not expected.issubset(actual):
                 raise BackupError("not_financedesk_database")
@@ -385,7 +419,7 @@ def restore_to_file(config, name, output, transport=None):
             with conn:
                 conn.execute("DELETE FROM sessions")
                 # Restored notification queues are history, not authorization to resend.
-                if revision == "0005_monitoring":
+                if revision in ("0005_monitoring", "0006_settings_and_mcp_tokens"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?
@@ -403,6 +437,19 @@ def restore_to_file(config, name, output, transport=None):
             os.link(raw, output)
         except FileExistsError:
             raise BackupError("restore_target_exists_or_live") from None
+
+
+def test_webdav_connection(config, transport=None):
+    """验证 WebDAV HTTPS 地址、凭据及目标目录可访问性，不修改远端对象。"""
+    with WebDAV(config, transport=transport) as dav:
+        names = dav.list_backups()
+    return {"ok": True, "remote_count": len(names)}
+
+
+def list_remote_backups(config, transport=None):
+    """列举远端符合命名规范的加密备份文件（最新在前）。"""
+    with WebDAV(config, transport=transport) as dav:
+        return dav.list_backups()
 
 
 def main():

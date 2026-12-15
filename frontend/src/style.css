@@ -24,3 +24,4 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
   .pager{justify-content:center}
 }
 @media(prefers-reduced-motion:reduce){aside{transition:none}}
+.system-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:4px}

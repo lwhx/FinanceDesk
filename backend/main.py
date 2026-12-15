@@ -19,11 +19,17 @@ from starlette.staticfiles import StaticFiles
 from . import __version__
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
 from .schemas import DailyReport, SH
+from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env, parse_master_key
+from .settings import (SettingsStore, SettingsError, validate_origin)
 from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
                         list_trades, portfolio, snapshot_history)
 from .archive import publish
 from .security import password_hash, verify_password, token_hash, LoginLimiter
 from .backup_scheduler import BackupManager
+from .webdav_backup import (BackupConfig, BackupError, test_webdav_connection,
+                            list_remote_backups, restore_to_file, valid_name)
+from .mcp_tokens import (resolve_app_bridge_token, list_tokens, create_token,
+                         revoke_token, authorize_token_hash)
 from .monitoring import Monitor
 from .observations import verify_observations
 from .period_reports import build_period_report
@@ -62,29 +68,153 @@ class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=500)
 
+class SetupInput(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=10, max_length=500)
+    timezone: str = Field(default="Asia/Shanghai", max_length=64)
+    web_origin: str | None = Field(default=None, max_length=300)
+    site_name: str = Field(default="FinanceDesk", max_length=64)
+    setup_token: str | None = Field(default=None, max_length=200)
+
+class GeneralUpdate(BaseModel):
+    site_name: str | None = Field(default=None, max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    web_origin: str | None = Field(default=None, max_length=300)
+
+class AdminUsernameUpdate(BaseModel):
+    current_password: str = Field(max_length=500)
+    new_username: str = Field(min_length=2, max_length=64)
+
+class AdminPasswordUpdate(BaseModel):
+    current_password: str = Field(max_length=500)
+    new_password: str = Field(min_length=10, max_length=500)
+
+class BackupSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    webdav_url: str | None = Field(default=None, max_length=500)
+    webdav_username: str | None = Field(default=None, max_length=200)
+    webdav_password: str | None = Field(default=None, max_length=500)
+    clear_password: bool = False
+    encryption_key: str | None = Field(default=None, max_length=200)
+    clear_encryption_key: bool = False
+    generate_key: bool = False
+    schedule_time: str | None = Field(default=None, max_length=10)
+    keep: int | None = None
+    timeout: int | None = None
+
+class BackupTestInput(BaseModel):
+    webdav_url: str | None = Field(default=None, max_length=500)
+    webdav_username: str | None = Field(default=None, max_length=200)
+    webdav_password: str | None = Field(default=None, max_length=500)
+    timeout: int | None = Field(default=None, ge=5, le=300)
+
+class StageRestoreInput(BaseModel):
+    filename: str = Field(min_length=1, max_length=128)
+
+class NotifySettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    serverchan_sendkey: str | None = Field(default=None, max_length=250)
+    clear_serverchan: bool = False
+    telegram_bot_token: str | None = Field(default=None, max_length=250)
+    telegram_chat_id: str | None = Field(default=None, max_length=64)
+    clear_telegram: bool = False
+    daily_limit: int | None = None
+    events: list[str] | None = None
+
+class MonitorSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    report_deadline: str | None = Field(default=None, max_length=10)
+    disk_used_pct: int | None = None
+    min_free_mib: int | None = None
+    rules: dict[str, bool] | None = None
+
+class McpSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    public_url: str | None = Field(default=None, max_length=500)
+
+class McpTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+class McpAuthorizeInput(BaseModel):
+    token_hash: str = Field(min_length=64, max_length=64)
+
 class CalendarDay(BaseModel):
     trade_date: date
     is_open: bool
 
-def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
-    engine = engine or make_engine()
-    origin = (origin or os.environ.get("WEB_ORIGIN", "http://localhost:8080")).rstrip("/")
-    admin_hash = admin_hash or os.environ.get("ADMIN_PASSWORD_HASH", "")
-    internal_token = internal_token or os.environ.get("MCP_INTERNAL_TOKEN", "")
-    username = os.environ.get("ADMIN_USERNAME", "admin")
-    parsed = urlsplit(origin)
-    if (parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.path
-            or parsed.query or parsed.fragment or parsed.username):
-        raise RuntimeError("WEB_ORIGIN must be an origin")
-    if parsed.scheme == "http" and parsed.hostname not in ("localhost","127.0.0.1","testserver"):
-        raise RuntimeError("non-loopback WEB_ORIGIN must use HTTPS")
-    if not admin_hash.startswith("scrypt:") or len(internal_token) < 32:
-        raise RuntimeError("Configure ADMIN_PASSWORD_HASH and MCP_INTERNAL_TOKEN")
-    limiter = LoginLimiter()
-    secure = origin.startswith("https://")
 
-    backup_manager = BackupManager(engine)
-    monitor = Monitor(engine, backup_manager)
+def _request_origin(request: Request) -> str:
+    """推导浏览器当前访问的规范 Origin，用于首次安装向导预填与同源校验。"""
+    explicit = request.headers.get("origin", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip().lower()
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", "")).split(",")[0].strip()
+    if proto in ("http", "https") and host:
+        return f"{proto}://{host}"
+    return "http://localhost:8080"
+
+
+def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
+               master_key=None, setup_token=None, bridge_key_path=None):
+    engine = engine or make_engine()
+    explicit_legacy_admin = admin_hash is not None
+    raw_origin = (origin or os.environ.get("WEB_ORIGIN", "http://localhost:8080")).rstrip("/")
+    try:
+        default_origin = validate_origin(raw_origin)
+    except SettingsError as exc:
+        raise RuntimeError(exc.code) from None
+
+    # 解析主密钥：生产环境强制要求 FINANCEDESK_MASTER_KEY；显式传入 admin_hash 的编程/测试调用允许使用临时密钥。
+    if master_key is not None:
+        try:
+            crypto = ConfigCrypto(parse_master_key(master_key) if isinstance(master_key, str) else master_key)
+        except CryptoError as exc:
+            raise RuntimeError(exc.code) from None
+    else:
+        env_master = os.environ.get("FINANCEDESK_MASTER_KEY", "").strip()
+        if env_master:
+            try:
+                crypto = ConfigCrypto(master_key_from_env())
+            except CryptoError as exc:
+                raise RuntimeError(exc.code) from None
+        elif explicit_legacy_admin:
+            crypto = ConfigCrypto.from_raw(generate_master_key())
+        else:
+            raise RuntimeError("Configure FINANCEDESK_MASTER_KEY (generate with: python -m backend.cli keygen)")
+
+    env_setup_token = (setup_token if setup_token is not None else os.environ.get("FINANCEDESK_SETUP_TOKEN", "")).strip()
+    if env_setup_token and len(env_setup_token) < 16:
+        raise RuntimeError("FINANCEDESK_SETUP_TOKEN must be at least 16 characters")
+
+    # 内部通信令牌：优先显式参数/旧环境变量；否则自动生成并写入桥接卷供 mcp 容器只读挂载。
+    resolved_internal_token = resolve_app_bridge_token(internal_token, bridge_file=bridge_key_path)
+
+    if explicit_legacy_admin and not admin_hash.startswith("scrypt:"):
+        raise RuntimeError("Configure valid scrypt ADMIN_PASSWORD_HASH")
+
+    settings_store = SettingsStore(engine, crypto, default_origin=default_origin)
+    if explicit_legacy_admin:
+        # 兼容既有单测显式传入 admin_hash 的调用方式
+        settings_store.bootstrap_from_legacy_env({
+            "ADMIN_USERNAME": os.environ.get("ADMIN_USERNAME", "admin"),
+            "ADMIN_PASSWORD_HASH": admin_hash,
+            "WEB_ORIGIN": default_origin,
+        })
+    else:
+        settings_store.bootstrap_from_legacy_env()
+
+    force_origin_raw = os.environ.get("FINANCEDESK_FORCE_ORIGIN", "").strip()
+    force_origin = validate_origin(force_origin_raw) if force_origin_raw else None
+
+    def current_origin() -> str:
+        return force_origin or settings_store.snapshot().general.web_origin
+
+    limiter = LoginLimiter()
+    setup_limiter = LoginLimiter()
+
+    backup_manager = BackupManager(engine, settings_store=settings_store)
+    monitor = Monitor(engine, backup_manager, settings_store=settings_store)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -100,6 +230,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             engine.dispose()
     app = FastAPI(title="FinanceDesk", version=__version__, lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.settings_store = settings_store
+    app.state.internal_token = resolved_internal_token
     app.add_middleware(LimitBody)
 
     @app.middleware("http")
@@ -112,11 +244,15 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         res.headers["Referrer-Policy"] = "no-referrer"
         return res
 
+    @app.exception_handler(SettingsError)
+    async def settings_error(request, exc):
+        return JSONResponse({"detail": exc.code}, exc.status)
+
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
         # Log only authenticated internal validation failures; never store body or unknown user fields.
         if request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
-                request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
+                request.headers.get("authorization","").encode(),("Bearer "+resolved_internal_token).encode()):
             try:
                 with engine.begin() as conn:
                     conn.execute(insert(logs).values(saved_at=datetime.now(SH).isoformat(),
@@ -129,7 +265,22 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
              "fields":[{"location": list(e["loc"][:1]), "type":e["type"]} for e in exc.errors()[:20]]}, 422)
 
     def browser_write(request: Request):
-        if request.headers.get("origin") != origin or request.headers.get("x-financedesk") != "1":
+        if request.headers.get("origin") != current_origin() or request.headers.get("x-financedesk") != "1":
+            raise HTTPException(403, "csrf_rejected")
+
+    def setup_write(request: Request):
+        if request.headers.get("x-financedesk") != "1":
+            raise HTTPException(403, "csrf_rejected")
+        req_origin = request.headers.get("origin", "").strip().rstrip("/")
+        if not req_origin:
+            raise HTTPException(403, "csrf_rejected")
+        # 允许首次初始化时从当前浏览器所在域名/端口提交（不局限于默认 localhost:8080）
+        try:
+            parsed_origin = urlsplit(req_origin)
+        except ValueError:
+            raise HTTPException(403, "csrf_rejected") from None
+        host_header = request.headers.get("x-forwarded-host", request.headers.get("host", "")).split(",")[0].strip()
+        if parsed_origin.scheme not in ("http", "https") or not parsed_origin.netloc or (host_header and parsed_origin.netloc != host_header):
             raise HTTPException(403, "csrf_rejected")
 
     def require_session(request: Request):
@@ -145,7 +296,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
 
     def require_internal(request: Request):
         if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
-                                      ("Bearer " + internal_token).encode()):
+                                      ("Bearer " + resolved_internal_token).encode()):
             raise HTTPException(401, "unauthorized")
 
     @app.get("/healthz")
@@ -157,43 +308,180 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             return JSONResponse({"status":"unavailable"},503)
         return {"status":"ok"}
 
+    @app.get("/api/v1/setup/status")
+    def setup_status(request: Request):
+        initialized = settings_store.is_initialized()
+        snap = settings_store.snapshot().general
+        if initialized:
+            return {"initialized": True, "require_setup_token": False, "site_name": snap.site_name}
+        return {
+            "initialized": False,
+            "require_setup_token": bool(env_setup_token),
+            "site_name": snap.site_name,
+            "detected_origin": _request_origin(request),
+        }
+
+    @app.post("/api/v1/setup", dependencies=[Depends(setup_write)])
+    def setup_complete(body: SetupInput, request: Request):
+        if settings_store.is_initialized():
+            raise HTTPException(404, "setup_closed")
+        if not setup_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        if env_setup_token:
+            provided = (body.setup_token or "").strip()
+            if not secrets.compare_digest(provided.encode(), env_setup_token.encode()):
+                raise HTTPException(403, "invalid_setup_token")
+        target_origin = body.web_origin or _request_origin(request)
+        try:
+            info = settings_store.create_initial_admin(
+                username=body.username,
+                password=body.password,
+                timezone_name=body.timezone,
+                web_origin=target_origin,
+                site_name=body.site_name,
+            )
+        except SettingsError as exc:
+            if exc.code == "already_initialized":
+                raise HTTPException(404, "setup_closed") from None
+            raise
+        return {"success": True, **info}
+
     @app.post("/api/v1/login", dependencies=[Depends(browser_write)])
     def login(body: Login, response: Response):
         if not limiter.allow():
             raise HTTPException(429, "too_many_attempts")
-        good = verify_password(body.password, admin_hash)
-        if not secrets.compare_digest(body.username.encode(), username.encode()) or not good:
+        admin = settings_store.get_admin()
+        if admin is None:
+            raise HTTPException(409, "setup_required")
+        good = verify_password(body.password, admin["password_hash"])
+        if not secrets.compare_digest(body.username.encode(), admin["username"].encode()) or not good:
             raise HTTPException(401, "invalid_credentials")
         token = secrets.token_urlsafe(32)
         with engine.begin() as conn:
             conn.execute(delete(sessions).where(sessions.c.expires_at <= int(time.time())))
             conn.execute(insert(sessions).values(token_hash=token_hash(token),
                          expires_at=int(time.time())+86400))
+        secure = current_origin().startswith("https://")
         response.set_cookie(COOKIE, token, httponly=True, secure=secure, samesite="strict",
                             max_age=86400, path="/")
-        return {"username":username}
+        return {"username": admin["username"], "site_name": settings_store.snapshot().general.site_name}
 
     @app.get("/api/v1/session")
     def session(_=Depends(require_session)):
-        return {"username":username}
+        admin = settings_store.get_admin()
+        snap = settings_store.snapshot().general
+        return {
+            "username": admin["username"] if admin else "admin",
+            "site_name": snap.site_name,
+            "timezone": snap.timezone,
+        }
 
     @app.post("/api/v1/logout", dependencies=[Depends(browser_write)])
     def logout(response: Response, token=Depends(require_session)):
         with engine.begin() as conn:
             conn.execute(delete(sessions).where(sessions.c.token_hash==token_hash(token)))
+        secure = current_origin().startswith("https://")
         response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
         return {"success":True}
 
-    def persist(body, source):
+    @app.get("/api/v1/settings/general", dependencies=[Depends(require_session)])
+    def get_general_settings():
+        return settings_store.get_general_public()
+
+    @app.put("/api/v1/settings/general", dependencies=[Depends(require_session), Depends(browser_write)])
+    def put_general_settings(body: GeneralUpdate):
+        return settings_store.update_general(
+            site_name=body.site_name,
+            timezone_name=body.timezone,
+            web_origin=body.web_origin,
+        )
+
+    @app.post("/api/v1/settings/admin/username", dependencies=[Depends(require_session), Depends(browser_write)])
+    def change_admin_username(body: AdminUsernameUpdate, response: Response):
+        admin = settings_store.get_admin()
+        if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+            raise HTTPException(401, "invalid_credentials")
+        new_user = settings_store.update_admin_username(body.new_username)
+        secure = current_origin().startswith("https://")
+        response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+        return {"success": True, "username": new_user, "relogin_required": True}
+
+    @app.post("/api/v1/settings/admin/password", dependencies=[Depends(require_session), Depends(browser_write)])
+    def change_admin_password(body: AdminPasswordUpdate, response: Response):
+        admin = settings_store.get_admin()
+        if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+            raise HTTPException(401, "invalid_credentials")
+        settings_store.update_admin_password(body.new_password)
+        secure = current_origin().startswith("https://")
+        response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+        return {"success": True, "relogin_required": True}
+
+    def persist(body, source, token_id=None, token_name=None):
         try:
-            return publish(engine, body, origin, source=source)
+            return publish(engine, body, current_origin(), source=source,
+                           token_id=token_id, token_name=token_name)
         except OperationalError:
             return JSONResponse({"success":False,"status":"error","error_code":"database_unavailable",
                                  "retryable":True}, 503)
 
+    @app.post("/internal/v1/mcp/authorize", dependencies=[Depends(require_internal)])
+    def internal_mcp_authorize(body: McpAuthorizeInput):
+        state, info = authorize_token_hash(engine, settings_store, body.token_hash)
+        if state == "disabled":
+            raise HTTPException(503, "mcp_disabled")
+        if state != "ok" or info is None:
+            raise HTTPException(401, "unauthorized")
+        return {"valid": True, "token_id": info["id"], "token_name": info["name"]}
+
     @app.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
-    def internal_publish(body: DailyReport):
-        return persist(body,"mcp")
+    def internal_publish(body: DailyReport, request: Request):
+        raw_tid = request.headers.get("x-mcp-token-id", "").strip()
+        tid = int(raw_tid) if raw_tid.isdigit() else None
+        tname = None
+        if tid is not None:
+            from .db import mcp_tokens as mcp_tokens_tbl
+            with engine.connect() as conn:
+                tname = conn.execute(select(mcp_tokens_tbl.c.name).where(mcp_tokens_tbl.c.id == tid)).scalar_one_or_none()
+        return persist(body, "mcp", token_id=tid, token_name=tname)
+
+    @app.get("/api/v1/settings/mcp", dependencies=[Depends(require_session)])
+    def get_mcp_settings():
+        return settings_store.get_mcp_public()
+
+    @app.put("/api/v1/settings/mcp", dependencies=[Depends(require_session), Depends(browser_write)])
+    def put_mcp_settings(body: McpSettingsUpdate):
+        return settings_store.update_mcp(enabled=body.enabled, public_url=body.public_url)
+
+    @app.get("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session)])
+    def get_mcp_tokens():
+        return list_tokens(engine)
+
+    @app.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session), Depends(browser_write)])
+    def post_mcp_token(body: McpTokenCreate):
+        return create_token(engine, body.name)
+
+    @app.post("/api/v1/settings/mcp/tokens/{token_id}/revoke", dependencies=[Depends(require_session), Depends(browser_write)])
+    def post_mcp_token_revoke(token_id: int):
+        return revoke_token(engine, token_id)
+
+    @app.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
+    def test_mcp_connection():
+        import httpx
+        mcp_url = os.environ.get("MCP_INTERNAL_URL", "http://mcp:8001/mcp").strip()
+        try:
+            with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+                res = client.post(mcp_url, json={}, headers={"Content-Type": "application/json"})
+            if res.status_code in (401, 503):
+                return {
+                    "ok": True,
+                    "reachable": True,
+                    "mcp_enabled": settings_store.snapshot().mcp.enabled,
+                    "status_code": res.status_code,
+                    "note": "独立 MCP 容器连接正常且鉴权拦截生效。" if res.status_code == 401 else "MCP 容器可达，当前服务处于停用状态。",
+                }
+            raise HTTPException(502, f"mcp_unexpected_http_{res.status_code}")
+        except httpx.HTTPError:
+            raise HTTPException(502, "mcp_unreachable") from None
 
     @app.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
     def import_report(body: DailyReport):
@@ -314,6 +602,91 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             raise HTTPException(409, code)
         return {"success":True,"status":"queued"}
 
+    def _effective_webdav_config(override: BackupTestInput | None = None, require_key: bool = True) -> BackupConfig:
+        saved = settings_store.snapshot().backup
+        url = (override.webdav_url if override and override.webdav_url is not None else saved.webdav_url).strip()
+        user = (override.webdav_username if override and override.webdav_username is not None else saved.webdav_username).strip()
+        pw = override.webdav_password if override and override.webdav_password is not None else saved.webdav_password
+        timeout = override.timeout if override and override.timeout is not None else saved.timeout
+        key_str = saved.encryption_key or ("" if require_key else "A" * 43 + "=")
+        if not require_key and not saved.encryption_key:
+            # 仅测试 WebDAV 连通性时允许尚未生成加密密钥，使用临时占位 32 字节密钥构造 WebDAV 客户端
+            import base64
+            key_str = base64.urlsafe_b64encode(b"\x00" * 32).decode("ascii")
+        from .settings import BackupSettings
+        probe = BackupSettings(
+            enabled=True,
+            webdav_url=url,
+            webdav_username=user,
+            webdav_password=pw,
+            encryption_key=key_str,
+            schedule_time=saved.schedule_time,
+            keep=saved.keep,
+            timeout=timeout,
+        )
+        return BackupConfig.from_settings(probe)
+
+    @app.get("/api/v1/settings/backup", dependencies=[Depends(require_session)])
+    def get_backup_settings():
+        return settings_store.get_backup_public()
+
+    @app.put("/api/v1/settings/backup", dependencies=[Depends(require_session), Depends(browser_write)])
+    def put_backup_settings(body: BackupSettingsUpdate):
+        return settings_store.update_backup(
+            enabled=body.enabled,
+            webdav_url=body.webdav_url,
+            webdav_username=body.webdav_username,
+            webdav_password=body.webdav_password,
+            clear_password=body.clear_password,
+            encryption_key=body.encryption_key,
+            clear_encryption_key=body.clear_encryption_key,
+            generate_key=body.generate_key,
+            schedule_time=body.schedule_time,
+            keep=body.keep,
+            timeout=body.timeout,
+        )
+
+    @app.post("/api/v1/settings/backup/test", dependencies=[Depends(require_session), Depends(browser_write)])
+    def test_backup_settings(body: BackupTestInput | None = None):
+        try:
+            cfg = _effective_webdav_config(body, require_key=False)
+            return test_webdav_connection(cfg)
+        except BackupError as exc:
+            raise HTTPException(422 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+
+    @app.get("/api/v1/backups/remote", dependencies=[Depends(require_session)])
+    def backup_remote_list():
+        try:
+            cfg = _effective_webdav_config(require_key=False)
+            return {"files": list_remote_backups(cfg)}
+        except BackupError as exc:
+            raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+
+    @app.post("/api/v1/backups/stage-restore", dependencies=[Depends(require_session), Depends(browser_write)])
+    def backup_stage_restore(body: StageRestoreInput):
+        if not valid_name(body.filename):
+            raise HTTPException(422, "invalid_backup_name")
+        try:
+            cfg = _effective_webdav_config(require_key=True)
+            staging_root = Path(os.environ.get("FINANCEDESK_BACKUPS_DIR", "/backups")).resolve() / "staging"
+            if not staging_root.parent.exists():
+                staging_root = Path(engine.url.database).resolve().parent / "staging"
+            ts = datetime.now(SH).strftime("%Y%m%d-%H%M%S")
+            stem = body.filename.removesuffix(".sqlite3.enc")
+            target = staging_root / f"{stem}-restored-{ts}.sqlite3"
+            restore_to_file(cfg, body.filename, target)
+            return {
+                "success": True,
+                "filename": body.filename,
+                "staged_path": str(target),
+                "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换 /data/financedesk.sqlite3 并重启完成恢复。",
+            }
+        except BackupError as exc:
+            status = 409 if exc.code in ("invalid_webdav_config", "restore_target_exists_or_live") else 502
+            if exc.code in ("backup_authentication_failed", "invalid_backup_format", "database_integrity_failed", "unsupported_backup_schema"):
+                status = 422
+            raise HTTPException(status, exc.code) from None
+
     @app.exception_handler(LedgerError)
     async def ledger_error(request, exc):
         return JSONResponse({"detail":exc.code},exc.status)
@@ -397,6 +770,37 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.post("/api/v1/monitor/test/{channel}", dependencies=[Depends(require_session),Depends(browser_write)])
     def monitor_test(channel: str):
         return monitor.request_test(channel)
+
+    @app.get("/api/v1/settings/notifications", dependencies=[Depends(require_session)])
+    def get_notify_settings():
+        return settings_store.get_notify_public()
+
+    @app.put("/api/v1/settings/notifications", dependencies=[Depends(require_session), Depends(browser_write)])
+    def put_notify_settings(body: NotifySettingsUpdate):
+        return settings_store.update_notify(
+            enabled=body.enabled,
+            serverchan_sendkey=body.serverchan_sendkey,
+            clear_serverchan=body.clear_serverchan,
+            telegram_bot_token=body.telegram_bot_token,
+            telegram_chat_id=body.telegram_chat_id,
+            clear_telegram=body.clear_telegram,
+            daily_limit=body.daily_limit,
+            events=body.events,
+        )
+
+    @app.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])
+    def get_monitor_settings():
+        return settings_store.get_monitor_public()
+
+    @app.put("/api/v1/settings/monitor", dependencies=[Depends(require_session), Depends(browser_write)])
+    def put_monitor_settings(body: MonitorSettingsUpdate):
+        return settings_store.update_monitor(
+            enabled=body.enabled,
+            report_deadline=body.report_deadline,
+            disk_used_pct=body.disk_used_pct,
+            min_free_mib=body.min_free_mib,
+            rules=body.rules,
+        )
 
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():

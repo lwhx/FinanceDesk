@@ -47,7 +47,9 @@ logs = Table("publish_logs", metadata,
     Column("status", String(32), nullable=False),
     Column("version", Integer, nullable=True),
     Column("error_code", String(64), nullable=True),
-    Column("source", String(16), nullable=False, server_default="unknown"))
+    Column("source", String(16), nullable=False, server_default="unknown"),
+    Column("token_id", Integer, nullable=True),
+    Column("token_name", String(100), nullable=True))
 Index("ix_publish_source_id", logs.c.source, logs.c.id)
 
 backup_runs = Table("backup_runs", metadata,
@@ -141,6 +143,30 @@ notification_attempts = Table("notification_attempts", metadata,
     Column("error_code", String(64), nullable=True),
     ForeignKeyConstraint(["batch_id"], ["notification_batches.id"]))
 Index("ix_notification_daily", notification_attempts.c.channel, notification_attempts.c.attempted_at)
+
+admin_users = Table("admin_users", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(100), nullable=False, unique=True),
+    Column("password_hash", String(256), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("updated_at", String(40), nullable=False))
+
+app_settings = Table("app_settings", metadata,
+    Column("key", String(100), primary_key=True),
+    Column("value", Text, nullable=False),
+    Column("is_secret", Integer, nullable=False, server_default="0"),
+    Column("updated_at", String(40), nullable=False))
+
+mcp_tokens = Table("mcp_tokens", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("name", String(100), nullable=False),
+    Column("token_prefix", String(16), nullable=False),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("status", String(16), nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("last_used_at", String(40), nullable=True),
+    Column("revoked_at", String(40), nullable=True))
+Index("ix_mcp_tokens_status", mcp_tokens.c.status, mcp_tokens.c.id)
 
 
 def db_path():

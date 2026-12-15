@@ -3,17 +3,19 @@ import json
 import os
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date,datetime,time as clock,timedelta,timezone
 from pathlib import Path
 from threading import Event,Thread,Lock
+from zoneinfo import ZoneInfo
 from sqlalchemy import select,insert,update,func
 from filelock import FileLock,Timeout
 from .db import (reports,calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
-from .notifications import CHANNELS,destinations,send_notification,NotificationError
+from .notifications import CHANNELS,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
+from .settings import MONITOR_RULE_KEYS
 
 RETRY_SECONDS=900
 MAX_ATTEMPTS=3
@@ -31,6 +33,26 @@ class MonitorConfig:
     disk_used_pct: int=90
     min_free_mib: int=512
     daily_limit: int=5
+    rules: dict[str,bool]=field(default_factory=lambda:{k:True for k in MONITOR_RULE_KEYS})
+    notify_events: tuple[str,...]=MONITOR_RULE_KEYS
+    timezone: str="Asia/Shanghai"
+
+    @classmethod
+    def from_settings(cls, snap):
+        mon=snap.monitor
+        noti=snap.notify
+        tz=snap.general.timezone
+        return cls(
+            enabled=mon.enabled,
+            notify=noti.enabled,
+            deadline=clock.fromisoformat(mon.report_deadline),
+            disk_used_pct=mon.disk_used_pct,
+            min_free_mib=mon.min_free_mib,
+            daily_limit=noti.daily_limit,
+            rules=dict(mon.rules),
+            notify_events=tuple(noti.events),
+            timezone=tz,
+        )
 
     @classmethod
     def from_env(cls):
@@ -47,11 +69,12 @@ class MonitorConfig:
 
 
 def day_start(now):
-    return int(datetime.combine(now.date(),clock(0),tzinfo=SH).timestamp())
+    tz=now.tzinfo or SH
+    return int(datetime.combine(now.date(),clock(0),tzinfo=tz).timestamp())
 
 
-def stamp():
-    return datetime.now(SH)
+def stamp(tz=SH):
+    return datetime.now(tz)
 
 
 def disk_info(directory):
@@ -63,6 +86,9 @@ def make_checks(conn,now,config,backup,disk,active):
     """Returns explicit states: active, resolved, expired, or None (unknown)."""
     checks={}
     def check(key,kind,subject,state,message):
+        if kind in config.rules and not config.rules[kind]:
+            checks[key]=(kind,subject,"expired","规则已停用")
+            return
         checks[key]=(kind,subject,state,message)
     today=now.date()
     due_day=today if now.time()>=config.deadline else today-timedelta(days=1)
@@ -138,32 +164,77 @@ def make_checks(conn,now,config,backup,disk,active):
 
 
 class Monitor:
-    def __init__(self,engine,backup,config=None,channels=None,sender=None):
+    def __init__(self,engine,backup,config=None,channels=None,sender=None,settings_store=None):
         self.engine,self.backup=engine,backup
+        self.settings_store=settings_store
         self.config_error=None
-        try:
-            self.config=config or MonitorConfig.from_env()
-        except (ValueError,TypeError):
+        self.site_name="FinanceDesk"
+        self.tz=SH
+        self.guard=Lock()
+        self._explicit_channels=channels
+        if settings_store is not None:
             self.config=MonitorConfig()
-            self.config_error="invalid_monitor_config"
-        if channels is None:
-            self.channels,self.channel_states=destinations(self.config.enabled and self.config.notify)
+            self.channels={}
+            self.channel_states={k:"disabled" for k in CHANNELS}
+            self.reload(settings_store.snapshot())
+            settings_store.subscribe(self._on_settings_change)
         else:
-            self.channels=channels if self.config.enabled and self.config.notify else {}
-            self.channel_states={k:"configured" if k in self.channels else "disabled" for k in CHANNELS}
+            try:
+                self.config=config or MonitorConfig.from_env()
+            except (ValueError,TypeError):
+                self.config=MonitorConfig()
+                self.config_error="invalid_monitor_config"
+            if channels is None:
+                self.channels,self.channel_states=destinations(self.config.enabled and self.config.notify)
+            else:
+                self.channels=channels if self.config.enabled and self.config.notify else {}
+                self.channel_states={k:"configured" if k in self.channels else "disabled" for k in CHANNELS}
         self.sender=sender or send_notification
         self.directory=Path(engine.url.database).resolve().parent
         self.file_lock=FileLock(str(Path(engine.url.database).resolve())+".monitor.lock",timeout=0)
         self.stop_event=Event()
         self.wake=Event()
-        self.guard=Lock()
         self.thread=None
         self.last_check=None
         self.last_error=None
         self.last_disk=None
 
+    def _on_settings_change(self,section,snap):
+        if section in ("monitor","notify","system"):
+            self.reload(snap)
+
+    def reload(self,snap):
+        new_cfg=MonitorConfig.from_settings(snap)
+        if self._explicit_channels is None:
+            new_channels,new_states=destinations_from_values(
+                new_cfg.enabled and new_cfg.notify,
+                snap.notify.serverchan_sendkey,
+                snap.notify.telegram_bot_token,
+                snap.notify.telegram_chat_id,
+            )
+        else:
+            new_channels=self._explicit_channels if new_cfg.enabled and new_cfg.notify else {}
+            new_states={k:"configured" if k in new_channels else "disabled" for k in CHANNELS}
+        try:
+            new_tz=ZoneInfo(new_cfg.timezone)
+        except Exception:
+            new_tz=SH
+        with self.guard:
+            self.config=new_cfg
+            self.config_error=None
+            self.channels=new_channels
+            self.channel_states=new_states
+            self.site_name=snap.general.site_name
+            self.tz=new_tz
+        if hasattr(self,"wake"):
+            self.wake.set()
+
+    def _runtime(self):
+        with self.guard:
+            return self.config,dict(self.channels),dict(self.channel_states),self.site_name,self.tz
+
     def start(self):
-        if self.config.enabled and self.thread is None:
+        if (self.settings_store is not None or self.config.enabled) and self.thread is None:
             self.thread=Thread(target=self.loop,daemon=True,name="system-monitor")
             self.thread.start()
 
@@ -191,6 +262,7 @@ class Monitor:
             next_attempt=ts,attempts=0)).inserted_primary_key[0]
 
     def refresh_incidents(self,now):
+        cfg,channels,_,site_name,_=self._runtime()
         ts=int(now.timestamp())
         try:
             disk=disk_info(self.directory)
@@ -201,7 +273,7 @@ class Monitor:
             active=[dict(x) for x in conn.execute(select(incidents).where(incidents.c.state=="active")).mappings()]
             by_key={r["incident_key"]:r for r in active}
             new=[]
-            for key,(kind,subject,state,message) in make_checks(conn,now,self.config,self.backup,disk,active).items():
+            for key,(kind,subject,state,message) in make_checks(conn,now,cfg,self.backup,disk,active).items():
                 existing=by_key.get(key)
                 if state=="active":
                     if existing:
@@ -209,16 +281,17 @@ class Monitor:
                     else:
                         identity=conn.execute(insert(incidents).values(incident_key=key,kind=kind,subject=subject,
                             message=message,state="active",first_seen=ts,last_seen=ts)).inserted_primary_key[0]
-                        new.append((identity,message))
+                        if kind not in MONITOR_RULE_KEYS or kind in cfg.notify_events:
+                            new.append((identity,message))
                 elif state in ("resolved","expired") and existing:
                     conn.execute(update(incidents).where(incidents.c.id==existing["id"]).values(
                         state=state,finished_at=ts,last_seen=ts))
             # Combine each check's new episodes into one message per enabled provider.
             if new:
-                for channel in self.channels:
+                for channel in channels:
                     for index in range(0,len(new),12):
                         chunk=new[index:index+12]
-                        text="北京时间 "+now.strftime("%Y-%m-%d %H:%M")+" 检测到异常：\n\n"+"\n".join("· "+msg for _,msg in chunk)+"\n\n请登录 FinanceDesk 核查当前状态。"
+                        text=now.strftime("%Y-%m-%d %H:%M")+" ("+cfg.timezone+") 检测到异常：\n\n"+"\n".join("· "+msg for _,msg in chunk)+"\n\n请登录 "+site_name+" 核查当前状态。"
                         self.enqueue(conn,channel,"alert",[i for i,_ in chunk],text,ts)
         with self.guard:
             self.last_check=ts
@@ -262,12 +335,16 @@ class Monitor:
             return row,attempt_id
 
     def deliver(self,channel,now):
+        _,channels,_,site_name,_=self._runtime()
+        dest=channels.get(channel)
+        if dest is None:
+            return
         reservation=self.reserve(channel,now)
         if reservation is None:
             return
         row,attempt_id=reservation
         try:
-            self.sender(self.channels[channel],"FinanceDesk 测试通知" if row["kind"]=="test" else "FinanceDesk 异常提醒",row["message"])
+            self.sender(dest,site_name+" 测试通知" if row["kind"]=="test" else site_name+" 异常提醒",row["message"])
             code,retryable=None,False
         except NotificationError as exc:
             code,retryable=exc.code,exc.retryable
@@ -283,38 +360,41 @@ class Monitor:
                 last_error=code,next_attempt=ts+RETRY_SECONDS,finished_at=None if retry else ts))
 
     def tick(self,now=None):
-        if not self.config.enabled:
+        cfg,channels,_,_,tz=self._runtime()
+        if not cfg.enabled:
             return
-        now=now or stamp()
+        now=now or stamp(tz)
         with self.file_lock:
             with self.engine.begin() as conn:
                 self.recover(conn,int(now.timestamp()))
             self.refresh_incidents(now)
-            for channel in self.channels:
+            for channel in channels:
                 if self.stop_event.is_set():
                     break
                 self.deliver(channel,now)
 
     def request_test(self,channel,now=None):
+        cfg,channels,_,site_name,tz=self._runtime()
         if channel not in CHANNELS:
             raise LedgerError("unknown_notification_channel",422)
-        if channel not in self.channels or not self.thread or not self.thread.is_alive():
+        if channel not in channels or not self.thread or not self.thread.is_alive():
             raise LedgerError("notification_not_configured")
-        now=now or stamp()
+        now=now or stamp(tz)
         ts=int(now.timestamp())
         with self.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
-            if self.used_today(conn,channel,now)>=self.config.daily_limit:
+            if self.used_today(conn,channel,now)>=cfg.daily_limit:
                 raise LedgerError("notification_daily_limit")
             if conn.execute(select(batches.c.id).where(batches.c.channel==channel,batches.c.kind=="test",
                 (batches.c.created_at>ts-300)|(batches.c.status.in_(("pending","sending")))).limit(1)).first():
                 raise LedgerError("notification_test_busy")
-            identity=self.enqueue(conn,channel,"test",[],"这是一条 FinanceDesk 通知通道测试消息，不包含任何投研数据。",ts)
+            identity=self.enqueue(conn,channel,"test",[],"这是一条 "+site_name+" 通知通道测试消息，不包含任何投研数据。",ts)
         self.wake.set()
         return {"status":"queued","id":identity}
 
     def status(self,now=None):
-        now=now or stamp()
+        cfg,_,channel_states,_,tz=self._runtime()
+        now=now or stamp(tz)
         with self.guard:
             checked,error,disk=self.last_check,self.last_error,self.last_disk
         with self.engine.connect() as conn:
@@ -326,12 +406,13 @@ class Monitor:
             notification_rows=[dict(r) for r in conn.execute(select(batches.c.id,batches.c.channel,batches.c.kind,
                 batches.c.status,batches.c.created_at,batches.c.attempts,batches.c.next_attempt,batches.c.last_error,
                 batches.c.finished_at).order_by(batches.c.id.desc()).limit(50)).mappings()]
-            channels={k:{"state":self.channel_states[k],"attempts_today":self.used_today(conn,k,now),
-                         "daily_limit":self.config.daily_limit} for k in CHANNELS}
+            channels={k:{"state":channel_states[k],"attempts_today":self.used_today(conn,k,now),
+                         "daily_limit":cfg.daily_limit} for k in CHANNELS}
             latest=conn.execute(select(reports.c.trade_date).where(reports.c.report_type=="daily_market")
                  .order_by(reports.c.trade_date.desc()).limit(1)).scalar_one_or_none()
-        return {"enabled":self.config.enabled,"notify_enabled":self.config.notify,"config_error":self.config_error,
-                "report_deadline":self.config.deadline.strftime("%H:%M"),"timezone":"Asia/Shanghai",
-                "disk_used_threshold_pct":self.config.disk_used_pct,"min_free_mib":self.config.min_free_mib,
+        return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
+                "report_deadline":cfg.deadline.strftime("%H:%M"),"timezone":cfg.timezone,
+                "disk_used_threshold_pct":cfg.disk_used_pct,"min_free_mib":cfg.min_free_mib,
+                "rules":dict(cfg.rules),"notify_events":list(cfg.notify_events),
                 "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest,
                 "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}

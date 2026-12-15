@@ -1,0 +1,252 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
+import { api, apiPut } from '../api'
+
+interface McpConfig {
+  enabled: boolean
+  public_url: string
+}
+interface TokenMeta {
+  id: number
+  name: string
+  token_prefix: string
+  status: string
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
+}
+interface PublishLog {
+  id: number
+  saved_at: string
+  trade_date: string
+  status: string
+  version: number | null
+  error_code: string | null
+  source: string
+  token_name?: string | null
+}
+
+const config = ref<McpConfig>({ enabled: true, public_url: '' })
+const tokens = ref<TokenMeta[]>([])
+const logs = ref<PublishLog[]>([])
+const newTokenName = ref('')
+const createdPlainToken = ref('')
+
+const saving = ref(false)
+const creating = ref(false)
+const testing = ref(false)
+const revokingId = ref<number | null>(null)
+const error = ref('')
+const notice = ref('')
+
+async function load() {
+  error.value = ''
+  try {
+    const [cfg, toks, allLogs] = await Promise.all([
+      api<McpConfig>('/settings/mcp'),
+      api<TokenMeta[]>('/settings/mcp/tokens'),
+      api<PublishLog[]>('/publish-logs?limit=50'),
+    ])
+    config.value = cfg
+    tokens.value = toks
+    logs.value = allLogs.filter(x => x.source === 'mcp')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载 MCP 配置失败'
+  }
+}
+
+async function saveConfig() {
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    config.value = await apiPut<McpConfig>('/settings/mcp', {
+      enabled: config.value.enabled,
+      public_url: config.value.public_url.trim(),
+    })
+    notice.value = 'MCP 服务配置已保存并立即生效。'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function createNewToken() {
+  if (!newTokenName.value.trim()) {
+    error.value = '请输入令牌名称（例如：Dot 每日复盘）'
+    return
+  }
+  creating.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await api<{ token: string; meta: TokenMeta }>('/settings/mcp/tokens', {
+      name: newTokenName.value.trim(),
+    })
+    createdPlainToken.value = res.token
+    newTokenName.value = ''
+    tokens.value = [res.meta, ...tokens.value]
+    notice.value = '已创建新 MCP Token。明文仅展示这一次，请立即复制保存。'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '创建令牌失败'
+  } finally {
+    creating.value = false
+  }
+}
+
+async function revoke(id: number, name: string) {
+  if (!window.confirm(`确定立即吊销令牌「${name}」？吊销后使用该令牌的投递将立即返回 401。`)) return
+  revokingId.value = id
+  error.value = ''
+  notice.value = ''
+  try {
+    await api('/settings/mcp/tokens/' + id + '/revoke', {})
+    notice.value = `令牌「${name}」已吊销并立即生效。`
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '吊销失败'
+  } finally {
+    revokingId.value = null
+  }
+}
+
+async function testConnection() {
+  testing.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await api<{ ok: boolean; note: string }>('/settings/mcp/test', {})
+    notice.value = res.note || 'MCP 容器连接测试通过。'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'MCP 容器连接测试失败'
+  } finally {
+    testing.value = false
+  }
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.value = '已复制到剪贴板。'
+  } catch {
+    error.value = '复制失败，请手动选择复制。'
+  }
+}
+
+function fmtTime(iso: string | null) {
+  if (!iso) return '—'
+  try {
+    return new Date(iso).toLocaleString('zh-CN', { hour12: false })
+  } catch {
+    return iso
+  }
+}
+
+onMounted(() => void load())
+</script>
+
+<template>
+  <n-alert v-if="error" type="error" closable @close="error = ''">{{ error }}</n-alert>
+  <n-alert v-if="notice" type="success" closable @close="notice = ''">{{ notice }}</n-alert>
+
+  <n-alert v-if="createdPlainToken" type="warning" class="panel">
+    <div class="token-banner">
+      <strong>新创建的 MCP Bearer Token（仅展示这一次，请立即复制配置到客户端）：</strong>
+      <code class="mono-box">{{ createdPlainToken }}</code>
+      <div>
+        <n-button size="tiny" @click="copyText(createdPlainToken)">复制 Token</n-button>
+        <n-button size="tiny" style="margin-left:8px" @click="createdPlainToken = ''">已复制，关闭提示</n-button>
+      </div>
+    </div>
+  </n-alert>
+
+  <n-card title="MCP 服务设置" class="panel">
+    <template #header-extra>
+      <n-tag size="small" :type="config.enabled ? 'success' : 'default'">{{ config.enabled ? '已启用' : '已停用' }}</n-tag>
+    </template>
+    <form class="form-grid" @submit.prevent="saveConfig">
+      <label class="toggle-row">
+        <input type="checkbox" v-model="config.enabled" />
+        <span>启用独立 MCP 投递鉴权（停用后所有外部投递将立即返回 503，无需重启容器）</span>
+      </label>
+      <div class="field">
+        <label>外部访问地址（便于复制给 Dot 等客户端）</label>
+        <div class="inline-row">
+          <n-input v-model:value="config.public_url" placeholder="https://mcp.example.com/mcp" />
+          <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
+        </div>
+        <small class="muted">MCP 运行在独立隔离容器中，仅暴露只写工具 <code>publish_daily_report</code>，无法访问数据库或私有持仓。</small>
+      </div>
+      <div class="actions">
+        <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存 MCP 设置</n-button>
+        <n-button size="small" :loading="testing" @click="testConnection">测试 MCP 容器连接</n-button>
+        <n-button size="small" @click="load">刷新</n-button>
+      </div>
+    </form>
+  </n-card>
+
+  <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
+    <form class="create-row" @submit.prevent="createNewToken">
+      <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
+      <n-button type="primary" size="small" attr-type="submit" :loading="creating">创建新令牌</n-button>
+    </form>
+    <div v-if="tokens.length" class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>名称</th><th>前缀</th><th>状态</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="t in tokens" :key="t.id">
+            <td>{{ t.name }}</td>
+            <td><code>{{ t.token_prefix }}...</code></td>
+            <td>
+              <n-tag size="small" :type="t.status === 'active' ? 'success' : 'default'">
+                {{ t.status === 'active' ? '有效' : '已吊销' }}
+              </n-tag>
+            </td>
+            <td>{{ fmtTime(t.created_at) }}</td>
+            <td>{{ fmtTime(t.last_used_at) }}</td>
+            <td>
+              <n-button v-if="t.status === 'active'" size="tiny" type="error" :loading="revokingId === t.id" @click="revoke(t.id, t.name)">吊销</n-button>
+              <span v-else class="muted small">{{ fmtTime(t.revoked_at) }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty">尚未创建 MCP 令牌</div>
+  </n-card>
+
+  <n-card title="最近 MCP 投递日志" class="panel">
+    <div v-if="logs.length" class="table-scroll">
+      <table>
+        <thead><tr><th>时间</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误码</th></tr></thead>
+        <tbody>
+          <tr v-for="r in logs" :key="r.id">
+            <td>{{ fmtTime(r.saved_at) }}</td>
+            <td>{{ r.trade_date }}</td>
+            <td><n-tag size="small" :type="['created', 'updated', 'duplicate'].includes(r.status) ? 'success' : 'error'">{{ r.status }}</n-tag></td>
+            <td>{{ r.version ? 'V' + r.version : '—' }}</td>
+            <td>{{ r.token_name || '—' }}</td>
+            <td>{{ r.error_code || '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty">暂无 MCP 投递记录</div>
+  </n-card>
+</template>
+
+<style scoped>
+.form-grid { display: flex; flex-direction: column; gap: 12px; }
+.toggle-row { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; }
+.field { display: flex; flex-direction: column; gap: 5px; }
+.field label { font-size: 13px; font-weight: 500; }
+.inline-row, .create-row { display: flex; gap: 8px; align-items: center; }
+.create-row { margin-bottom: 12px; max-width: 480px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.token-banner { display: flex; flex-direction: column; gap: 8px; }
+.mono-box { display: block; padding: 8px; border-radius: 5px; background: var(--bg); font-family: monospace; word-break: break-all; }
+</style>

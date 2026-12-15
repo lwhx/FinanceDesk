@@ -13,10 +13,16 @@ const ObservationPanel=defineAsyncComponent(()=>import('./components/Observation
 const PeriodReportPanel=defineAsyncComponent(()=>import('./components/PeriodReportPanel.vue'))
 const BacktestPanel=defineAsyncComponent(()=>import('./components/BacktestPanel.vue'))
 const MonitorPanel=defineAsyncComponent(()=>import('./components/MonitorPanel.vue'))
+const SetupWizard=defineAsyncComponent(()=>import('./components/SetupWizard.vue'))
+const GeneralSettings=defineAsyncComponent(()=>import('./components/GeneralSettings.vue'))
+const NotificationSettings=defineAsyncComponent(()=>import('./components/NotificationSettings.vue'))
+const McpSettings=defineAsyncComponent(()=>import('./components/McpSettings.vue'))
 
 const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
 const username=ref('admin'),password=ref(''), logged=ref(false),checking=ref(true),busy=ref(false)
+const needsSetup=ref(false),requireSetupToken=ref(false),detectedOrigin=ref('')
+const siteName=ref('FinanceDesk'),systemTab=ref('general')
 const error=ref(''),notice=ref(''), menu=ref('home'),mobileNav=ref(false)
 const reports=ref<ReportIndex[]>([]), selectedDate=ref(''), version=ref(''), detail=ref<ReportEnvelope|null>(null)
 const search=ref(''),results=ref<Stock[]>([]),stockEntries=ref<StockEntry[]>([]),activeStock=ref<Stock|null>(null)
@@ -86,9 +92,32 @@ async function loadHistory(reset=false){
 }
 function resetHistory(){historyStart.value='';historyEnd.value='';void loadHistory(true)}
 async function login(){
-  error.value='';busy.value=true
-  try{await api('/login',{username:username.value,password:password.value});advanceApiSession();logged.value=true;password.value='';await loadLinkedReport()}
-  catch(e){if(e instanceof ApiError&&e.status===401)error.value='账户或密码错误';else fail(e)}finally{busy.value=false}
+  error.value='';notice.value='';busy.value=true
+  try{
+    const res=await api<{username:string;site_name?:string}>('/login',{username:username.value,password:password.value})
+    if(res.site_name){siteName.value=res.site_name;document.title=res.site_name}
+    advanceApiSession();logged.value=true;password.value='';await loadLinkedReport()
+  }
+  catch(e){
+    if(e instanceof ApiError&&e.status===401)error.value='账户或密码错误'
+    else if(e instanceof ApiError&&e.status===409){needsSetup.value=true}
+    else fail(e)
+  }finally{busy.value=false}
+}
+function onSetupCompleted(payload:{username:string;site_name:string}){
+  needsSetup.value=false
+  username.value=payload.username
+  siteName.value=payload.site_name||'FinanceDesk'
+  document.title=siteName.value
+  notice.value='初始化已完成，请使用新创建的管理员账号登录。'
+}
+function onSiteUpdated(payload:{site_name:string}){
+  siteName.value=payload.site_name||'FinanceDesk'
+  document.title=siteName.value
+}
+function onForceRelogin(msg:string){
+  clearSession()
+  notice.value=msg
 }
 async function logout(){
   try{await api('/logout',{});clearSession()}
@@ -148,7 +177,19 @@ function exportReport(){
 onMounted(async()=>{
   window.addEventListener('financedesk:unauthorized',sessionExpired)
   window.addEventListener('keydown',closeMobileNav)
-  try{await api('/session');advanceApiSession();logged.value=true;await loadLinkedReport()}
+  try{
+    const st=await api<{initialized:boolean;require_setup_token:boolean;site_name?:string;detected_origin?:string}>('/setup/status')
+    if(st.site_name){siteName.value=st.site_name;document.title=st.site_name}
+    if(!st.initialized){
+      needsSetup.value=true
+      requireSetupToken.value=!!st.require_setup_token
+      detectedOrigin.value=st.detected_origin||window.location.origin
+      return
+    }
+    const sess=await api<{username:string;site_name?:string}>('/session')
+    if(sess.site_name){siteName.value=sess.site_name;document.title=sess.site_name}
+    advanceApiSession();logged.value=true;await loadLinkedReport()
+  }
   catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
   finally{checking.value=false}
 })
@@ -158,8 +199,10 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
 <n-config-provider :theme="dark?darkTheme:null"><n-global-style/>
 <div class="root" :class="{dark}">
   <div v-if="checking" class="login-shell"><n-spin size="large"/></div>
+  <SetupWizard v-else-if="needsSetup" :require-setup-token="requireSetupToken" :detected-origin="detectedOrigin" :initial-site-name="siteName" @completed="onSetupCompleted"/>
   <div v-else-if="!logged" class="login-shell">
-    <n-card class="login-card"><div class="brand-mark">FD</div><h1>FinanceDesk</h1><p class="muted">个人 AI 投研工作台 · 私有日报档案</p>
+    <n-card class="login-card"><div class="brand-mark">FD</div><h1>{{siteName}}</h1><p class="muted">个人 AI 投研工作台 · 私有日报档案</p>
+      <n-alert v-if="notice" type="success" :show-icon="false" style="margin-bottom:10px">{{notice}}</n-alert>
       <form @submit.prevent="login"><label>账户</label><n-input v-model:value="username" autocomplete="username"/><label>密码</label><n-input type="password" v-model:value="password" show-password-on="click" autocomplete="current-password"/>
       <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert><n-button type="primary" attr-type="submit" block :loading="busy">登录</n-button></form>
       <p class="muted small">仅授权访问。所有财经数据来自已归档报告。</p>
@@ -167,7 +210,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
   </div>
   <div v-else class="layout">
     <aside id="main-navigation" aria-label="主要导航" :class="{open:mobileNav}">
-      <div class="brand"><span class="brand-mark">FD</span><div><strong>FinanceDesk</strong><small>个人投研工作台</small></div></div>
+      <div class="brand"><span class="brand-mark">FD</span><div><strong>{{siteName}}</strong><small>个人投研工作台</small></div></div>
       <nav v-for="group in nav" :key="group.group"><h4>{{group.group}}</h4><button v-for="item in group.items" :key="item.id" :class="{active:menu===item.id}" :aria-current="menu===item.id?'page':undefined" @click="navigate(item.id)">{{item.label}}</button></nav>
       <div class="aside-note">本地归档 · 非实时行情</div>
     </aside>
@@ -211,7 +254,24 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><PortfolioPanel :report-date="selectedDate" :report-version="detail?.version" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='monitor'"><MonitorPanel/></template>
-        <template v-else-if="menu==='system'"><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">WebDAV 自动备份在下方管理；数据库恢复使用服务器 CLI。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><BackupPanel/><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>
+        <template v-else-if="menu==='system'">
+          <div class="system-tabs">
+            <n-button size="small" :type="systemTab==='general'?'primary':'default'" @click="systemTab='general'">基础设置</n-button>
+            <n-button size="small" :type="systemTab==='mcp'?'primary':'default'" @click="systemTab='mcp'">MCP 服务</n-button>
+            <n-button size="small" :type="systemTab==='backup'?'primary':'default'" @click="systemTab='backup'">备份与恢复</n-button>
+            <n-button size="small" :type="systemTab==='notify'?'primary':'default'" @click="systemTab='notify'">消息通知</n-button>
+            <n-button size="small" :type="systemTab==='data'?'primary':'default'" @click="systemTab='data';loadSystem()">数据维护与投递记录</n-button>
+          </div>
+          <GeneralSettings v-if="systemTab==='general'" @site-updated="onSiteUpdated" @relogin="onForceRelogin"/>
+          <McpSettings v-else-if="systemTab==='mcp'"/>
+          <BackupPanel v-else-if="systemTab==='backup'"/>
+          <NotificationSettings v-else-if="systemTab==='notify'"/>
+          <template v-else>
+            <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
+            <SectionPanel title="最近投递记录" :data="logs"/>
+            <n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card>
+          </template>
+        </template>
         <template v-else><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="labels[key]||key" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
         <footer>FinanceDesk · 仅展示归档资料与数据提供方的核验声明，不代表实时行情或独立验证结果。</footer>
       </section>
