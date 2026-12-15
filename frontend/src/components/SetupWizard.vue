@@ -113,7 +113,7 @@ async function submit() {
         </select>
 
         <label>访问地址（Origin）</label>
-        <n-input v-model:value="webOrigin" placeholder="http://192.168.1.10:58765 或 https://desk.example.com" />
+        <n-input v-model:value="webOrigin" placeholder="http://192.168.1.10:18765 或 https://desk.example.com" />
         <p class="muted small">用于防跨站请求保护与生成日报链接，请与浏览器地址栏保持一致。</p>
         <n-alert v-if="isPlainHttpWarning" type="warning" :show-icon="false">
           当前为非本机明文 HTTP 访问：登录凭据与会话 Cookie 将不启用 Secure 标志并明文传输，仅建议在可信局域网或内网隧道使用；公网部署请配置 HTTPS 反向代理。

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 将旧版 Docker 命名卷（archive / backups / mcp_bridge）安全迁移至宿主机相对路径目录。
+# 将旧版 Docker 命名卷（archive / backups）安全迁移至宿主机相对路径目录（./data 与 ./backups）。
 # 特性：
 #   - 强制检查容器已停止
-#   - 迁移前使用 SQLite Online Backup API 生成一致性备份并校验 PRAGMA integrity_check
+#   - 迁移前使用 SQLite Online Backup API 生成一致性备份并校验 PRAGMA integrity_check（兼容 WAL 模式）
 #   - 拒绝覆盖已有目标数据
 #   - 保留文件权限与目录结构并统一属主为 10001:10001
 #   - 绝不自动删除旧命名卷
@@ -18,8 +18,7 @@ usage() {
 用法: bash scripts/migrate_volumes.sh [--project <Compose项目名>] [--dir <部署目录>] [--image <镜像名>] [--dry-run]
 
 说明:
-  将 <project>_archive、<project>_backups、<project>_mcp_bridge 命名卷无损迁移至
-  <dir>/data、<dir>/backups、<dir>/mcp_bridge。
+  将 <project>_archive 与 <project>_backups 命名卷无损迁移至 <dir>/data 与 <dir>/backups。
 EOF
 }
 
@@ -38,14 +37,13 @@ mkdir -p "$TARGET_DIR"
 TARGET_ABS="$(cd "$TARGET_DIR" && pwd)"
 VOL_ARCHIVE="${PROJECT_NAME}_archive"
 VOL_BACKUPS="${PROJECT_NAME}_backups"
-VOL_BRIDGE="${PROJECT_NAME}_mcp_bridge"
 
 # 1. 检查运行中的同项目容器，禁止热迁移
 running="$(docker ps --filter "label=com.docker.compose.project=${PROJECT_NAME}" --format '{{.Names}}' || true)"
 if [[ -n "$running" ]]; then
   echo "ERROR: 检测到运行中的 FinanceDesk 容器，请先停止服务再迁移：" >&2
   echo "$running" >&2
-  echo "建议执行: docker compose stop app mcp" >&2
+  echo "建议执行: docker compose stop" >&2
   exit 1
 fi
 
@@ -56,12 +54,10 @@ if ! docker volume inspect "$VOL_ARCHIVE" >/dev/null 2>&1; then
 fi
 
 HAS_BACKUPS_VOL=0
-HAS_BRIDGE_VOL=0
 docker volume inspect "$VOL_BACKUPS" >/dev/null 2>&1 && HAS_BACKUPS_VOL=1 || true
-docker volume inspect "$VOL_BRIDGE" >/dev/null 2>&1 && HAS_BRIDGE_VOL=1 || true
 
 # 3. 拒绝覆盖已有目标数据（通过只读容器检查，避免宿主机 0700 目录权限导致漏判）
-for sub in data backups mcp_bridge; do
+for sub in data backups; do
   if [[ -d "${TARGET_ABS}/${sub}" ]]; then
     if ! docker run --rm --user 0:0 -v "${TARGET_ABS}/${sub}:/chk:ro" "$IMAGE" sh -ec 'test -z "$(ls -A /chk)"'; then
       echo "ERROR: 目标目录 '${TARGET_ABS}/${sub}' 非空，拒绝覆盖已有数据。请先手工核对或移走目标目录。" >&2
@@ -73,7 +69,6 @@ done
 echo "迁移计划:"
 echo "  ${VOL_ARCHIVE}  -> ${TARGET_ABS}/data"
 [[ "$HAS_BACKUPS_VOL" -eq 1 ]] && echo "  ${VOL_BACKUPS}  -> ${TARGET_ABS}/backups" || echo "  (跳过不存在的卷 ${VOL_BACKUPS})"
-[[ "$HAS_BRIDGE_VOL" -eq 1 ]] && echo "  ${VOL_BRIDGE} -> ${TARGET_ABS}/mcp_bridge" || echo "  (跳过不存在的卷 ${VOL_BRIDGE})"
 echo "  使用镜像: ${IMAGE}"
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -81,10 +76,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-mkdir -p "${TARGET_ABS}/data" "${TARGET_ABS}/backups" "${TARGET_ABS}/mcp_bridge"
+mkdir -p "${TARGET_ABS}/data" "${TARGET_ABS}/backups"
 
-# 4. 迁移前先对旧 archive 卷中的 SQLite 执行一致性备份与完整性校验
-# 注意：WAL 模式 SQLite 不能在只读目录直接创建 -shm，先完整复制（含 -wal/-shm）到容器内 /tmp 再执行 Online Backup
+# 4. 迁移前先对旧 archive 卷中的 SQLite 执行一致性备份与完整性校验（兼容 WAL 模式）
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 PRE_BACKUP_NAME="pre-volume-migration-${TS}.sqlite3"
 docker run --rm --user 0:0 \
@@ -131,18 +125,13 @@ copy_volume "$VOL_ARCHIVE" "${TARGET_ABS}/data"
 if [[ "$HAS_BACKUPS_VOL" -eq 1 ]]; then
   copy_volume "$VOL_BACKUPS" "${TARGET_ABS}/backups"
 fi
-if [[ "$HAS_BRIDGE_VOL" -eq 1 ]]; then
-  copy_volume "$VOL_BRIDGE" "${TARGET_ABS}/mcp_bridge"
-fi
 
-# 若不存在 backups/mcp_bridge 旧卷，仍需确保目标目录属主正确
 docker run --rm --user 0:0 \
   -v "${TARGET_ABS}/data:/d1" \
   -v "${TARGET_ABS}/backups:/d2" \
-  -v "${TARGET_ABS}/mcp_bridge:/d3" \
-  "$IMAGE" sh -ec 'chown 10001:10001 /d1 /d2 /d3 && chmod 700 /d1 /d2 /d3'
+  "$IMAGE" sh -ec 'chown 10001:10001 /d1 /d2 && chmod 700 /d1 /d2'
 
-# 6. 校验迁移后的数据库完整性（复制到容器 /tmp 后校验，兼容 WAL 模式且不改动目标目录）
+# 6. 校验迁移后的数据库完整性
 docker run --rm --user 10001:10001 \
   -v "${TARGET_ABS}/data:/data:ro" \
   "$IMAGE" python -c "
@@ -162,7 +151,6 @@ if db.is_file():
 
 EXISTING_VOLS="$VOL_ARCHIVE"
 [[ "$HAS_BACKUPS_VOL" -eq 1 ]] && EXISTING_VOLS="${EXISTING_VOLS} ${VOL_BACKUPS}"
-[[ "$HAS_BRIDGE_VOL" -eq 1 ]] && EXISTING_VOLS="${EXISTING_VOLS} ${VOL_BRIDGE}"
 
 echo "迁移完成！旧命名卷已完整保留，未被删除。"
 echo "保留原 .env 与 FINANCEDESK_MASTER_KEY，执行 'docker compose up -d' 验证全部数据正常后，再按需手工清理旧卷："

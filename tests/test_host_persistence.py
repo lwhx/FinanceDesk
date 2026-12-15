@@ -5,24 +5,18 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_compose_uses_host_relative_bind_mounts_and_keeps_caddy_volumes():
+def test_compose_uses_single_container_host_relative_bind_mounts():
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "- ./data:/data" in text
     assert "- ./backups:/backups" in text
-    assert "- ./mcp_bridge:/run/bridge" in text
-    assert "- ./mcp_bridge:/run/bridge:ro" in text
     assert "${WEB_PORT:-18765}:8000" in text
-    assert "${MCP_PORT:-18766}:8001" in text
-    # 确保不再使用旧命名卷挂载或声明
+    # 单容器形态：不再包含独立 mcp/caddy 服务、mcp_bridge 卷或旧命名卷
+    assert "\n  mcp:\n" not in text
+    assert "\n  caddy:\n" not in text
+    assert "mcp_bridge" not in text
     assert "- archive:/data" not in text
     assert "- backups:/backups" not in text
-    assert "- mcp_bridge:/run/bridge" not in text
-    volumes_section = text.split("\nvolumes:\n", 1)[1]
-    assert "archive:" not in volumes_section
-    assert "backups:" not in volumes_section
-    assert "mcp_bridge:" not in volumes_section
-    assert "caddy_data:" in volumes_section
-    assert "caddy_config:" in volumes_section
+    assert "\nvolumes:\n" not in text
 
 
 def test_gitignore_and_dockerignore_exclude_runtime_directories_and_secrets():
@@ -38,7 +32,7 @@ def test_dockerfile_runs_non_root_and_checks_writable_mounts():
     df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "USER 10001:10001" in df
     assert "test -w" in df or "! -w" in df
-    assert "/data" in df and "/backups" in df and "/run/bridge" in df
+    assert "/data" in df and "/backups" in df
 
 
 def test_shell_scripts_use_lf_and_forbid_chmod_777():

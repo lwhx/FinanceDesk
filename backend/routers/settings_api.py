@@ -226,23 +226,23 @@ def post_mcp_token_revoke(token_id: int, ctx: AppContext = Depends(get_ctx)):
 
 @router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
 def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
-    import httpx
-
-    mcp_url = os.environ.get("MCP_INTERNAL_URL", "http://mcp:8001/mcp").strip()
-    try:
-        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
-            res = client.post(mcp_url, json={}, headers={"Content-Type": "application/json"})
-        if res.status_code in (401, 503):
-            return {
-                "ok": True,
-                "reachable": True,
-                "mcp_enabled": ctx.settings_store.snapshot().mcp.enabled,
-                "status_code": res.status_code,
-                "note": "独立 MCP 容器连接正常且鉴权拦截生效。" if res.status_code == 401 else "MCP 容器可达，当前服务处于停用状态。",
-            }
-        raise HTTPException(502, f"mcp_unexpected_http_{res.status_code}")
-    except httpx.HTTPError:
-        raise HTTPException(502, "mcp_unreachable") from None
+    enabled = ctx.settings_store.snapshot().mcp.enabled
+    tokens = list_tokens(ctx.engine, limit=200, offset=0)
+    active_count = sum(1 for t in tokens if t["status"] == "active" and not t.get("expired"))
+    endpoint = ctx.settings_store.snapshot().mcp.public_url or (ctx.current_origin() + "/mcp")
+    return {
+        "ok": True,
+        "reachable": True,
+        "mcp_enabled": enabled,
+        "active_tokens": active_count,
+        "endpoint": endpoint,
+        "status_code": 200 if enabled else 503,
+        "note": (
+            f"内嵌 MCP 网关就绪（路径 {endpoint}），当前有 {active_count} 个有效令牌。"
+            if enabled
+            else "内嵌 MCP 网关运行中，当前处于停用状态（外部请求将返回 503）。"
+        ),
+    }
 
 
 @router.get("/api/v1/backups", dependencies=[Depends(require_session)])

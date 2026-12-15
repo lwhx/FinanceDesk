@@ -16,6 +16,7 @@ from . import __version__
 from .backup_scheduler import BackupManager
 from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env, parse_master_key
 from .db import logs, make_engine, mcp_tokens, reports
+from .mcp_gateway import build_mcp_gateway
 from .mcp_tokens import resolve_app_bridge_token
 from .monitoring import Monitor
 from .portfolio import LedgerError
@@ -134,6 +135,8 @@ def create_app(
         credential_limiter=LoginLimiter(),
     )
 
+    mcp_gateway_app, mcp_session_manager = build_mcp_gateway(ctx)
+
     @asynccontextmanager
     async def lifespan(app):
         with engine.connect() as conn:
@@ -141,7 +144,8 @@ def create_app(
         backup_manager.start()
         monitor.start()
         try:
-            yield
+            async with mcp_session_manager.run():
+                yield
         finally:
             monitor.stop()
             backup_manager.stop()
@@ -158,17 +162,32 @@ def create_app(
     app.state.ctx = ctx
     app.state.settings_store = settings_store
     app.state.internal_token = resolved_internal_token
-    app.add_middleware(LimitBody)
+    class McpDispatchMiddleware:
+        """将 /mcp 与 /mcp/ 请求直接路由至独立鉴权 MCP 网关，避免 307 重定向。"""
+
+        def __init__(self, inner, gateway):
+            self.inner = inner
+            self.gateway = gateway
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/"):
+                return await self.gateway(scope, receive, send)
+            return await self.inner(scope, receive, send)
+
+    # 中间件按 LIFO 包裹：LimitBody（最外层 4MB 限制）-> headers（安全响应头）-> McpDispatchMiddleware -> 业务路由
+    app.add_middleware(McpDispatchMiddleware, gateway=mcp_gateway_app)
 
     @app.middleware("http")
     async def headers(request, call_next):
         res = await call_next(request)
-        if request.url.path.startswith(("/api/", "/internal/")):
+        if request.url.path.startswith(("/api/", "/internal/", "/mcp")):
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
         res.headers["Referrer-Policy"] = "no-referrer"
         return res
+
+    app.add_middleware(LimitBody)
 
     @app.exception_handler(SettingsError)
     async def settings_error(request, exc):
@@ -223,7 +242,7 @@ def create_app(
 
         @app.get("/{path:path}")
         def frontend(path: str):
-            if path.split("/")[0] in ("api", "internal", "healthz"):
+            if path.split("/")[0] in ("api", "internal", "healthz", "mcp"):
                 raise HTTPException(404)
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 

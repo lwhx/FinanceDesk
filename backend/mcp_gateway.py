@@ -1,0 +1,186 @@
+"""进程内独立鉴权的只写 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
+import contextvars
+import hashlib
+import json
+from datetime import datetime
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from sqlalchemy import insert
+from sqlalchemy.exc import OperationalError
+from starlette.responses import JSONResponse
+
+from .archive import publish
+from .db import logs
+from .mcp_tokens import authorize_token_hash
+from .schemas import DailyReport, SH
+
+_current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "financedesk_inproc_mcp_token_meta", default=None
+)
+_tool_invoked: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "financedesk_inproc_mcp_tool_invoked", default=False
+)
+
+
+def _record_validation_failure(engine, info: dict) -> None:
+    """当 tools/call 在进入 publish_daily_report 前因 Schema 校验失败时，补记投递日志以驱动审计与监控告警。"""
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                insert(logs).values(
+                    saved_at=datetime.now(SH).isoformat(),
+                    trade_date="unknown",
+                    status="rejected",
+                    error_code="validation_failed",
+                    source="mcp",
+                    token_id=info.get("id"),
+                    token_name=info.get("name"),
+                )
+            )
+    except OperationalError:
+        pass
+
+
+def _is_publish_tool_call(raw_body: bytes) -> bool:
+    try:
+        msg = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+        return False
+    params = msg.get("params")
+    return isinstance(params, dict) and params.get("name") == "publish_daily_report"
+
+
+def _response_indicates_error(raw_body: bytes) -> bool:
+    try:
+        msg = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(msg, dict):
+        return False
+    if "error" in msg and msg["error"] is not None:
+        return True
+    result = msg.get("result")
+    return isinstance(result, dict) and bool(result.get("isError"))
+
+
+def build_mcp_gateway(ctx):
+    """构建挂载在 /mcp 的只写 Streamable HTTP MCP 子应用及其 session_manager。"""
+    mcp = FastMCP(
+        "FinanceDesk",
+        stateless_http=True,
+        json_response=True,
+        streamable_http_path="/mcp",
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+    @mcp.tool()
+    async def publish_daily_report(report: DailyReport) -> dict:
+        """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
+        _tool_invoked.set(True)
+        meta = _current_token_meta.get() or {}
+        try:
+            result = publish(
+                ctx.engine,
+                report,
+                ctx.current_origin(),
+                source="mcp",
+                token_id=meta.get("token_id"),
+                token_name=meta.get("token_name"),
+            )
+        except OperationalError:
+            return {
+                "success": False,
+                "status": "error",
+                "error_code": "database_unavailable",
+                "retryable": True,
+            }
+        # 严格输出白名单字段，绝不回传持仓或其他私密正文
+        return {
+            k: result.get(k)
+            for k in (
+                "success",
+                "status",
+                "trade_date",
+                "version",
+                "report_url",
+                "error_code",
+                "retryable",
+            )
+        }
+
+    inner_app = mcp.streamable_http_app()
+
+    class InProcessBearerAuth:
+        """独立 Bearer Token 实时鉴权中间件：完全不读取 Cookie，停用立即 503，吊销/过期立即 401。"""
+
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+
+            headers = dict(scope["headers"])
+            auth = headers.get(b"authorization", b"")
+            if auth[:7].lower() != b"bearer " or len(auth) > 512:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            raw_token = auth[7:].decode("latin-1", errors="ignore").strip()
+            if not raw_token:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+            state, info = authorize_token_hash(ctx.engine, ctx.settings_store, digest)
+            if state == "disabled":
+                return await JSONResponse({"error": "mcp_disabled"}, status_code=503)(scope, receive, send)
+            if state != "ok" or info is None:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            req_chunks = bytearray()
+            res_chunks = bytearray()
+
+            async def observed_receive():
+                msg = await receive()
+                if msg.get("type") == "http.request":
+                    req_chunks.extend(msg.get("body", b""))
+                return msg
+
+            async def observed_send(message):
+                if message.get("type") == "http.response.body":
+                    res_chunks.extend(message.get("body", b""))
+                await send(message)
+
+            ctx_token = _current_token_meta.set({"token_id": info["id"], "token_name": info["name"]})
+            invoked_token = _tool_invoked.set(False)
+            try:
+                if scope.get("path") == "/mcp/":
+                    scope = {**scope, "path": "/mcp"}
+                return await self.app(scope, observed_receive, observed_send)
+            finally:
+                tool_ran = _tool_invoked.get()
+                _tool_invoked.reset(invoked_token)
+                _current_token_meta.reset(ctx_token)
+                if (
+                    scope.get("method") == "POST"
+                    and not tool_ran
+                    and _is_publish_tool_call(bytes(req_chunks))
+                    and _response_indicates_error(bytes(res_chunks))
+                ):
+                    _record_validation_failure(ctx.engine, info)
+
+    return InProcessBearerAuth(inner_app), mcp.session_manager

@@ -10,10 +10,9 @@ import urllib.request
 from pathlib import Path
 
 WEB_PORT = os.environ.get("WEB_PORT", "18765").strip()
-MCP_PORT = os.environ.get("MCP_PORT", "18766").strip()
 WEB = f"http://127.0.0.1:{WEB_PORT}"
 ORIGIN = f"http://localhost:{WEB_PORT}"
-MCP = f"http://127.0.0.1:{MCP_PORT}/mcp"
+MCP = f"http://127.0.0.1:{WEB_PORT}/mcp"
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN_STATE_FILE = Path(os.environ.get("SMOKE_TOKEN_FILE", "/tmp/financedesk-smoke-token.txt"))
 
