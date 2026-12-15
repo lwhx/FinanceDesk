@@ -34,6 +34,8 @@ SCHEMA_REVISIONS = (
     ("0003_trade_ledger", ("trades",)),
     ("0004_backtests", ("backtest_datasets","backtest_runs")),
     ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
+    ("0006_settings", ("system_settings",)),
+    ("0007_mcp_tokens", ("mcp_tokens",)),
 )
 
 
@@ -56,7 +58,11 @@ class BackupConfig:
 
     @classmethod
     def from_env(cls):
-        url = os.environ.get("WEBDAV_URL", "").strip()
+        return cls.from_values(legacy_webdav_values())
+
+    @classmethod
+    def from_values(cls, values):
+        url = values.get("url", "").strip()
         try:
             parsed = urlsplit(url)
             if (parsed.scheme != "https" or not parsed.hostname or
@@ -64,23 +70,53 @@ class BackupConfig:
                 parsed.query or parsed.fragment or not parsed.path.strip("/")):
                 raise ValueError()
             _ = parsed.port
-            encoded = os.environ.get("WEBDAV_BACKUP_KEY", "")
+            encoded = values.get("key", "")
             key = base64.b64decode(encoded, altchars=b"-_", validate=True)
             if len(key) != 32:
                 raise ValueError()
-            at_string = os.environ.get("WEBDAV_BACKUP_TIME", "03:00")
+            at_string = values.get("schedule", "03:00")
             if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", at_string):
                 raise ValueError()
             at = clock_time.fromisoformat(at_string)
-            keep = int(os.environ.get("WEBDAV_KEEP", "0"))
-            timeout = int(os.environ.get("WEBDAV_TIMEOUT", "60"))
-            username = os.environ.get("WEBDAV_USERNAME", "")
-            password = os.environ.get("WEBDAV_PASSWORD", "")
+            keep = int(values.get("keep", "0"))
+            timeout = int(values.get("timeout", "60"))
+            username = values.get("username", "")
+            password = values.get("password", "")
             if not username or not password or not 0 <= keep <= 3650 or not 5 <= timeout <= 300:
                 raise ValueError()
-        except (ValueError, binascii.Error):
+        except (ValueError, TypeError, AttributeError, binascii.Error):
             raise BackupError("invalid_webdav_config") from None
         return cls(url.rstrip("/") + "/", username, password, key, at, keep, timeout)
+
+
+def legacy_webdav_values():
+    return {"enabled": os.environ.get("WEBDAV_BACKUP_ENABLED", "0") == "1",
+            "url": os.environ.get("WEBDAV_URL", ""),
+            "username": os.environ.get("WEBDAV_USERNAME", ""),
+            "password": os.environ.get("WEBDAV_PASSWORD", ""),
+            "key": os.environ.get("WEBDAV_BACKUP_KEY", ""),
+            "schedule": os.environ.get("WEBDAV_BACKUP_TIME", "03:00"),
+            "keep": os.environ.get("WEBDAV_KEEP", "0"),
+            "timeout": os.environ.get("WEBDAV_TIMEOUT", "60")}
+
+
+def stored_backup_config(force_env=False):
+    if not force_env and db_path().is_file():
+        from sqlalchemy import inspect
+        from .settings import SettingsStore, SettingsError
+        engine = make_engine()
+        try:
+            if inspect(engine).has_table("system_settings"):
+                store = SettingsStore(engine)
+                store.open_existing()
+                saved = store.read("webdav")
+                if saved is not None:
+                    return BackupConfig.from_values(saved)
+        except SettingsError as exc:
+            raise BackupError(exc.code) from None
+        finally:
+            engine.dispose()
+    return BackupConfig.from_env()
 
 
 def valid_name(name):
@@ -133,7 +169,7 @@ def check_database(conn):
             if table not in tables:
                 raise BackupError("not_financedesk_database")
             expected = set(metadata.tables[table].columns.keys())
-            if table == "publish_logs" and revision != "0005_monitoring":
+            if table == "publish_logs" and revision in {"0001_initial","0002_webdav_backup","0003_trade_ledger","0004_backtests"}:
                 expected.discard("source")
             actual = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
             if not expected.issubset(actual):
@@ -385,13 +421,17 @@ def restore_to_file(config, name, output, transport=None):
             with conn:
                 conn.execute("DELETE FROM sessions")
                 # Restored notification queues are history, not authorization to resend.
-                if revision == "0005_monitoring":
+                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?
                         WHERE status IN ('pending','sending')""", (ts,))
                     conn.execute("""UPDATE notification_attempts SET status='unknown',
                         error_code='restored_queue' WHERE status='sending'""")
+                if revision == "0007_mcp_tokens":
+                    # Restoring an older DB must never resurrect revoked bearer credentials.
+                    conn.execute("UPDATE mcp_tokens SET revoked_at=? WHERE revoked_at IS NULL",
+                                 (int(time.time()),))
             conn.execute("PRAGMA journal_mode=DELETE")
             check_database(conn)
         except sqlite3.Error:
@@ -407,6 +447,8 @@ def restore_to_file(config, name, output, transport=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--from-env", action="store_true",
+                        help="Use explicitly provided recovery environment instead of saved settings")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("keygen")
     sub.add_parser("list")
@@ -419,7 +461,7 @@ def main():
         print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
         return
     try:
-        config = BackupConfig.from_env()
+        config = stored_backup_config(args.from_env)
         if args.command == "list":
             with WebDAV(config) as dav:
                 for name in dav.list_backups():

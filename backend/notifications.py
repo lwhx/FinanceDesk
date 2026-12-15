@@ -23,12 +23,19 @@ class Destination:
     chat_id: str=field(default="",repr=False)
 
 
-def destinations(enabled):
+def legacy_notification_values():
+    return {"serverchan_key": os.environ.get("NOTIFY_SERVERCHAN_SENDKEY",""),
+            "telegram_token": os.environ.get("NOTIFY_TELEGRAM_BOT_TOKEN",""),
+            "telegram_chat": os.environ.get("NOTIFY_TELEGRAM_CHAT_ID","")}
+
+
+def destinations(enabled, values=None):
+    values = legacy_notification_values() if values is None else values
     result={}
     states={channel:"disabled" for channel in CHANNELS}
     if not enabled:
         return result,states
-    key=os.environ.get("NOTIFY_SERVERCHAN_SENDKEY","").strip()
+    key=values.get("serverchan_key","").strip()
     states["serverchan"]="not_configured"
     if key:
         turbo=re.fullmatch(r"SCT[A-Za-z0-9]{8,200}",key)
@@ -38,8 +45,8 @@ def destinations(enabled):
         elif app:
             result["serverchan"]=Destination("serverchan",app[1]+".push.ft07.com","/send/"+key+".send")
         states["serverchan"]="configured" if "serverchan" in result else "invalid"
-    token=os.environ.get("NOTIFY_TELEGRAM_BOT_TOKEN","").strip()
-    chat=os.environ.get("NOTIFY_TELEGRAM_CHAT_ID","").strip()
+    token=values.get("telegram_token","").strip()
+    chat=values.get("telegram_chat","").strip()
     states["telegram"]="not_configured"
     if token or chat:
         if re.fullmatch(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,150}",token) and re.fullmatch(r"-?[0-9]{1,20}",chat):

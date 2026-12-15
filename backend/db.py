@@ -143,6 +143,24 @@ notification_attempts = Table("notification_attempts", metadata,
 Index("ix_notification_daily", notification_attempts.c.channel, notification_attempts.c.attempted_at)
 
 
+system_settings = Table("system_settings", metadata,
+    Column("name", String(64), primary_key=True),
+    Column("ciphertext", Text, nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("updated_at", Integer, nullable=False))
+
+
+mcp_tokens = Table("mcp_tokens", metadata,
+    Column("id", String(40), primary_key=True),
+    Column("name", String(100), nullable=False),
+    Column("kind", String(20), nullable=False),
+    Column("token_hash", String(64), nullable=False, unique=True),
+    Column("created_at", Integer, nullable=False),
+    Column("expires_at", Integer, nullable=True),
+    Column("revoked_at", Integer, nullable=True),
+    Column("last_used_at", Integer, nullable=True))
+
+
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
 

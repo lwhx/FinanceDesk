@@ -13,11 +13,15 @@ const ObservationPanel=defineAsyncComponent(()=>import('./components/Observation
 const PeriodReportPanel=defineAsyncComponent(()=>import('./components/PeriodReportPanel.vue'))
 const BacktestPanel=defineAsyncComponent(()=>import('./components/BacktestPanel.vue'))
 const MonitorPanel=defineAsyncComponent(()=>import('./components/MonitorPanel.vue'))
+const AccountSettings=defineAsyncComponent(()=>import('./components/AccountSettings.vue'))
+const MCPSettings=defineAsyncComponent(()=>import('./components/MCPSettings.vue'))
 
 const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
+function reloadPage(){window.location.reload()}
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
 const username=ref('admin'),password=ref(''), logged=ref(false),checking=ref(true),busy=ref(false)
 const error=ref(''),notice=ref(''), menu=ref('home'),mobileNav=ref(false)
+const setupRequired=ref(false),setupCode=ref(''),confirmPassword=ref(''),setupKnown=ref(false)
 const reports=ref<ReportIndex[]>([]), selectedDate=ref(''), version=ref(''), detail=ref<ReportEnvelope|null>(null)
 const search=ref(''),results=ref<Stock[]>([]),stockEntries=ref<StockEntry[]>([]),activeStock=ref<Stock|null>(null)
 const logs=ref<unknown[]>([]), calendar=ref<unknown[]>([]), year=ref(beijingToday().slice(0,4))
@@ -85,6 +89,23 @@ async function loadHistory(reset=false){
   finally{if(seq===historyRequest)historyBusy.value=false}
 }
 function resetHistory(){historyStart.value='';historyEnd.value='';void loadHistory(true)}
+async function refreshSetup(){
+  const result=await api<{initialized:boolean}>('/setup/status')
+  setupKnown.value=true;setupRequired.value=!result.initialized
+}
+async function initialize(){
+  error.value=''
+  if(password.value.length<10||password.value!==confirmPassword.value){error.value='请确认两次密码相同，且至少10个字符。';return}
+  busy.value=true
+  try{
+    await api('/setup',{username:username.value,password:password.value,setup_code:setupCode.value.trim()})
+    setupRequired.value=false;setupCode.value='';confirmPassword.value='';password.value=''
+    notice.value='初始化完成，请登录。'
+  }catch(e){
+    if(e instanceof ApiError&&e.status===409){await refreshSetup();error.value='已完成初始化，请登录。'}
+    else error.value=e instanceof ApiError&&e.status===403?'初始化授权码错误。':e instanceof Error?e.message:'初始化失败'
+  }finally{busy.value=false;setupCode.value='';password.value='';confirmPassword.value=''}
+}
 async function login(){
   error.value='';busy.value=true
   try{await api('/login',{username:username.value,password:password.value});advanceApiSession();logged.value=true;password.value='';await loadLinkedReport()}
@@ -148,7 +169,7 @@ function exportReport(){
 onMounted(async()=>{
   window.addEventListener('financedesk:unauthorized',sessionExpired)
   window.addEventListener('keydown',closeMobileNav)
-  try{await api('/session');advanceApiSession();logged.value=true;await loadLinkedReport()}
+  try{await refreshSetup();if(!setupRequired.value){await api('/session');advanceApiSession();logged.value=true;await loadLinkedReport()}}
   catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
   finally{checking.value=false}
 })
@@ -158,10 +179,26 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
 <n-config-provider :theme="dark?darkTheme:null"><n-global-style/>
 <div class="root" :class="{dark}">
   <div v-if="checking" class="login-shell"><n-spin size="large"/></div>
+  <div v-else-if="!setupKnown" class="login-shell"><n-card class="login-card" title="无法连接初始化服务"><n-alert type="error">{{error||'无法确认安装状态'}}</n-alert><n-button @click="reloadPage">重新加载</n-button></n-card></div>
+  <div v-else-if="setupRequired" class="login-shell">
+    <n-card class="login-card"><div class="brand-mark">FD</div><h1>首次安装</h1>
+      <p class="muted">请在服务器执行以下命令，取得一次性授权码。授权码不会公开显示。</p>
+      <pre>docker compose exec app python -m backend.cli setup-code</pre>
+      <form @submit.prevent="initialize">
+        <label>安装授权码</label><n-input v-model:value="setupCode" type="password" autocomplete="off"/>
+        <label>管理员账号</label><n-input v-model:value="username" autocomplete="username"/>
+        <label>密码（至少10字符）</label><n-input v-model:value="password" type="password" autocomplete="new-password"/>
+        <label>确认密码</label><n-input v-model:value="confirmPassword" type="password" autocomplete="new-password"/>
+        <n-alert v-if="error" type="error">{{error}}</n-alert>
+        <n-button type="primary" attr-type="submit" block :loading="busy">完成初始化</n-button>
+      </form>
+      <p class="muted small">首次设置需服务器授权，完成后安装入口永久关闭。</p>
+    </n-card>
+  </div>
   <div v-else-if="!logged" class="login-shell">
     <n-card class="login-card"><div class="brand-mark">FD</div><h1>FinanceDesk</h1><p class="muted">个人 AI 投研工作台 · 私有日报档案</p>
       <form @submit.prevent="login"><label>账户</label><n-input v-model:value="username" autocomplete="username"/><label>密码</label><n-input type="password" v-model:value="password" show-password-on="click" autocomplete="current-password"/>
-      <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert><n-button type="primary" attr-type="submit" block :loading="busy">登录</n-button></form>
+      <n-alert v-if="notice" type="success">{{notice}}</n-alert><n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert><n-button type="primary" attr-type="submit" block :loading="busy">登录</n-button></form>
       <p class="muted small">仅授权访问。所有财经数据来自已归档报告。</p>
     </n-card>
   </div>
@@ -211,7 +248,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><PortfolioPanel :report-date="selectedDate" :report-version="detail?.version" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='monitor'"><MonitorPanel/></template>
-        <template v-else-if="menu==='system'"><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">WebDAV 自动备份在下方管理；数据库恢复使用服务器 CLI。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><BackupPanel/><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>
+        <template v-else-if="menu==='system'"><AccountSettings @changed="clearSession();notice='管理员信息已更新，请重新登录。'"/><MCPSettings/><n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><p class="muted small">WebDAV 自动备份在下方管理；数据库恢复使用服务器 CLI。</p><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card><BackupPanel/><SectionPanel title="最近投递记录" :data="logs"/><n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card></template>
         <template v-else><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="labels[key]||key" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
         <footer>FinanceDesk · 仅展示归档资料与数据提供方的核验声明，不代表实时行情或独立验证结果。</footer>
       </section>

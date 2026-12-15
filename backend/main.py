@@ -15,6 +15,7 @@ from sqlalchemy import and_, select, insert, delete, desc, func, tuple_, case
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from starlette.staticfiles import StaticFiles
+from starlette.routing import Route
 
 from . import __version__
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
@@ -22,9 +23,16 @@ from .schemas import DailyReport, SH
 from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
                         list_trades, portfolio, snapshot_history)
 from .archive import publish
-from .security import password_hash, verify_password, token_hash, LoginLimiter
+from .security import token_hash, LoginLimiter
+from .settings import SettingsStore, SettingsError
+from .mcp_settings import MCPSettings, MCPInput, TokenInput, TokenCheck
+from .mcp_gateway import MCPGateway
+from .webdav_settings import (WebdavInput, initialize_webdav, runtime_state,
+                              public_settings, save_settings, test_connection, export_key)
 from .backup_scheduler import BackupManager
 from .monitoring import Monitor
+from .monitor_settings import (MonitorInput, initialize_monitor, runtime_state as monitor_state,
+    public_settings as public_monitor_settings, save_settings as save_monitor_settings)
 from .observations import verify_observations
 from .period_reports import build_period_report
 from .backtest import (DatasetInput, CSVInput, RunInput, parse_csv, import_dataset,
@@ -62,6 +70,20 @@ class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=500)
 
+class SetupInput(Login):
+    setup_code: str = Field(min_length=32, max_length=32)
+
+
+class AdminChange(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    current_password: str = Field(max_length=500)
+    new_password: str = Field(min_length=10, max_length=500)
+
+
+class CurrentPassword(BaseModel):
+    current_password: str = Field(max_length=500)
+
+
 class CalendarDay(BaseModel):
     trade_date: date
     is_open: bool
@@ -78,13 +100,25 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         raise RuntimeError("WEB_ORIGIN must be an origin")
     if parsed.scheme == "http" and parsed.hostname not in ("localhost","127.0.0.1","testserver"):
         raise RuntimeError("non-loopback WEB_ORIGIN must use HTTPS")
-    if not admin_hash.startswith("scrypt:") or len(internal_token) < 32:
-        raise RuntimeError("Configure ADMIN_PASSWORD_HASH and MCP_INTERNAL_TOKEN")
+    if internal_token and len(internal_token) < 32:
+        raise RuntimeError("MCP_INTERNAL_TOKEN must contain at least 32 characters")
+    settings = SettingsStore(engine)
+    settings.bootstrap(username, admin_hash)
     limiter = LoginLimiter()
+    setup_limiter = LoginLimiter()
+    admin_limiter = LoginLimiter()
     secure = origin.startswith("https://")
 
-    backup_manager = BackupManager(engine)
-    monitor = Monitor(engine, backup_manager)
+    initialize_webdav(settings)
+    backup_manager = BackupManager(engine, configured_state=runtime_state(settings.read("webdav")))
+    backup_test_limiter = LoginLimiter()
+    secret_limiter = LoginLimiter()
+    initialize_monitor(settings)
+    monitor = Monitor(engine, backup_manager, configured_state=monitor_state(settings.read("monitor")))
+    mcp_access = MCPSettings(settings, origin, internal_token)
+    gateway = MCPGateway(mcp_access, engine, origin)
+    token_limiter = LoginLimiter()
+    mcp_test_limiter = LoginLimiter()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -93,7 +127,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         backup_manager.start()
         monitor.start()
         try:
-            yield
+            async with gateway.manager.run():
+                yield
         finally:
             monitor.stop()
             backup_manager.stop()
@@ -105,7 +140,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.middleware("http")
     async def headers(request, call_next):
         res = await call_next(request)
-        if request.url.path.startswith(("/api/", "/internal/")):
+        if request.url.path.startswith(("/api/", "/internal/", "/mcp")):
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
@@ -115,8 +150,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
         # Log only authenticated internal validation failures; never store body or unknown user fields.
-        if request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
-                request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
+        if request.url.path=="/internal/v1/reports/publish" and mcp_access.legacy_authorized(
+                request.headers.get("authorization","")):
             try:
                 with engine.begin() as conn:
                     conn.execute(insert(logs).values(saved_at=datetime.now(SH).isoformat(),
@@ -134,7 +169,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
 
     def require_session(request: Request):
         token = request.cookies.get(COOKIE, "")
-        if len(token) > 200 or not token:
+        if len(token) > 200 or not token or not settings.initialized():
             raise HTTPException(401, "login_required")
         with engine.connect() as conn:
             valid = conn.execute(select(sessions.c.expires_at).where(
@@ -144,8 +179,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         return token
 
     def require_internal(request: Request):
-        if not secrets.compare_digest(request.headers.get("authorization", "").encode(),
-                                      ("Bearer " + internal_token).encode()):
+        if not mcp_access.legacy_authorized(request.headers.get("authorization", "")):
             raise HTTPException(401, "unauthorized")
 
     @app.get("/healthz")
@@ -157,25 +191,49 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             return JSONResponse({"status":"unavailable"},503)
         return {"status":"ok"}
 
+    @app.exception_handler(SettingsError)
+    async def settings_error(request, exc):
+        return JSONResponse({"detail": exc.code}, exc.status)
+
+    @app.get("/api/v1/setup/status")
+    def setup_status():
+        return {"initialized": settings.initialized()}
+
+    @app.post("/api/v1/setup", dependencies=[Depends(browser_write)])
+    def setup(body: SetupInput):
+        if not setup_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        settings.initialize(body.username, body.password, body.setup_code)
+        return {"success": True}
+
     @app.post("/api/v1/login", dependencies=[Depends(browser_write)])
     def login(body: Login, response: Response):
         if not limiter.allow():
             raise HTTPException(429, "too_many_attempts")
-        good = verify_password(body.password, admin_hash)
-        if not secrets.compare_digest(body.username.encode(), username.encode()) or not good:
-            raise HTTPException(401, "invalid_credentials")
-        token = secrets.token_urlsafe(32)
-        with engine.begin() as conn:
-            conn.execute(delete(sessions).where(sessions.c.expires_at <= int(time.time())))
-            conn.execute(insert(sessions).values(token_hash=token_hash(token),
-                         expires_at=int(time.time())+86400))
+        token, current_username = settings.login(body.username, body.password)
         response.set_cookie(COOKIE, token, httponly=True, secure=secure, samesite="strict",
                             max_age=86400, path="/")
-        return {"username":username}
+        return {"username": current_username}
 
     @app.get("/api/v1/session")
     def session(_=Depends(require_session)):
-        return {"username":username}
+        admin = settings.read("admin")
+        if not admin:
+            raise HTTPException(401, "login_required")
+        return {"username": admin["username"]}
+
+    @app.get("/api/v1/settings/account", dependencies=[Depends(require_session)])
+    def account_settings():
+        return {"username": settings.read("admin")["username"],
+                "timezone": "Asia/Shanghai", "web_origin": origin}
+
+    @app.post("/api/v1/settings/account", dependencies=[Depends(browser_write)])
+    def change_account(body: AdminChange, response: Response, token=Depends(require_session)):
+        if not admin_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        settings.change_admin(token, body.current_password, body.username, body.new_password)
+        response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+        return {"success": True, "login_required": True}
 
     @app.post("/api/v1/logout", dependencies=[Depends(browser_write)])
     def logout(response: Response, token=Depends(require_session)):
@@ -303,6 +361,26 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
                              set_={"is_open":stmt.excluded.is_open}))
         return {"success":True,"count":len(days)}
 
+    @app.get("/api/v1/settings/webdav", dependencies=[Depends(require_session)])
+    def webdav_settings():
+        return public_settings(settings)
+
+    @app.post("/api/v1/settings/webdav", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_webdav(body: WebdavInput):
+        return save_settings(settings, backup_manager, body)
+
+    @app.post("/api/v1/settings/webdav/test", dependencies=[Depends(require_session),Depends(browser_write)])
+    def webdav_test():
+        if not backup_test_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        return test_connection(settings)
+
+    @app.post("/api/v1/settings/webdav/key", dependencies=[Depends(require_session),Depends(browser_write)])
+    def webdav_key(body: CurrentPassword):
+        if not secret_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        return export_key(settings, body.current_password)
+
     @app.get("/api/v1/backups", dependencies=[Depends(require_session)])
     def backup_status():
         return backup_manager.status()
@@ -390,6 +468,42 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             raise HTTPException(422,"invalid_backtest_id")
         return run_detail(engine,identity)
 
+    @app.get("/api/v1/settings/mcp", dependencies=[Depends(require_session)])
+    def mcp_settings():
+        return mcp_access.public()
+
+    @app.post("/api/v1/settings/mcp", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_mcp_settings(body: MCPInput):
+        return mcp_access.save(body)
+
+    @app.get("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session)])
+    def mcp_token_list():
+        return mcp_access.list_tokens()
+
+    @app.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session),Depends(browser_write)])
+    def create_mcp_token(body: TokenInput):
+        if not token_limiter.allow():
+            raise HTTPException(429,"too_many_attempts")
+        return mcp_access.create(body)
+
+    @app.post("/api/v1/settings/mcp/tokens/{identity}/revoke", dependencies=[Depends(require_session),Depends(browser_write)])
+    def revoke_mcp_token(identity: str):
+        return mcp_access.revoke(identity)
+
+    @app.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session),Depends(browser_write)])
+    def test_mcp_token(body: TokenCheck):
+        if not mcp_test_limiter.allow():
+            raise HTTPException(429,"too_many_attempts")
+        return mcp_access.test_token(body.token)
+
+    @app.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])
+    def monitor_settings():
+        return public_monitor_settings(settings)
+
+    @app.post("/api/v1/settings/monitor", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_monitor_settings(body: MonitorInput):
+        return save_monitor_settings(settings, monitor, body)
+
     @app.get("/api/v1/monitor", dependencies=[Depends(require_session)])
     def monitor_status():
         return monitor.status()
@@ -398,13 +512,15 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     def monitor_test(channel: str):
         return monitor.request_test(channel)
 
+    # Register the exact ASGI path before the frontend catch-all, without a redirect.
+    app.router.routes.append(Route("/mcp", gateway))
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():
         if (dist/"assets").is_dir():
             app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
         @app.get("/{path:path}")
         def frontend(path:str):
-            if path.split("/")[0] in ("api","internal","healthz"):
+            if path.split("/")[0] in ("api","internal","healthz","mcp"):
                 raise HTTPException(404)
             return FileResponse(dist/"index.html", headers={"Cache-Control":"no-cache"})
     return app
