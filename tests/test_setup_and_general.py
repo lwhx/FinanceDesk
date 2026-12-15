@@ -134,8 +134,31 @@ def test_general_settings_dynamic_origin_and_admin_credential_rotation(engine):
         assert upd.status_code == 200
         assert upd.json()["site_name"] == "ProDesk"
 
-        # 动态生效：旧 Origin 写请求立即被 CSRF 拦截，新 Origin 放行
-        assert c.put("/api/v1/settings/general", headers=HEAD, json={"site_name": "Blocked"}).status_code == 403
+        # 跨站 Origin 仍被 CSRF 严格拦截，配置的 web_origin 与同源反代域名均放行
+        assert c.put(
+            "/api/v1/settings/general",
+            headers={"Origin": "https://evil.example", "X-FinanceDesk": "1"},
+            json={"site_name": "Blocked"},
+        ).status_code == 403
+        # 反代域名同源访问（即使 TRUST_PROXY_HEADERS=0 且 web_origin 未修改为该域名）也可直接放行并下发 Secure Cookie
+        proxy_head = {
+            "Host": "fd.001130.xyz",
+            "Origin": "https://fd.001130.xyz",
+            "X-FinanceDesk": "1",
+        }
+        proxy_c = TestClient(app, base_url="https://fd.001130.xyz")
+        proxy_login = proxy_c.post(
+            "/api/v1/login",
+            headers=proxy_head,
+            json={"username": "admin", "password": "password-one-123"},
+        )
+        assert proxy_login.status_code == 200
+        assert "Secure" in proxy_login.headers.get("set-cookie", "")
+        assert proxy_c.put(
+            "/api/v1/settings/general",
+            headers=proxy_head,
+            json={"site_name": "ProDeskProxy"},
+        ).status_code == 200
         new_head = {"Origin": "http://localhost:58765", "X-FinanceDesk": "1"}
         assert c.put("/api/v1/settings/general", headers=new_head, json={"site_name": "ProDesk2"}).status_code == 200
 
