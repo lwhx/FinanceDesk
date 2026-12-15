@@ -34,6 +34,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+mkdir -p "$TARGET_DIR"
 TARGET_ABS="$(cd "$TARGET_DIR" && pwd)"
 VOL_ARCHIVE="${PROJECT_NAME}_archive"
 VOL_BACKUPS="${PROJECT_NAME}_backups"

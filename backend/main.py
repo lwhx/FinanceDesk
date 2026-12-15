@@ -69,7 +69,7 @@ def create_app(
 ):
     engine = engine or make_engine()
     explicit_legacy_admin = admin_hash is not None
-    raw_origin = (origin or os.environ.get("WEB_ORIGIN", "http://localhost:8080")).rstrip("/")
+    raw_origin = (origin or os.environ.get("WEB_ORIGIN", "http://localhost:18765")).rstrip("/")
     try:
         default_origin = validate_origin(raw_origin)
     except SettingsError as exc:

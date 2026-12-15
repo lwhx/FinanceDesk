@@ -58,7 +58,7 @@ def request_origin(request: Request) -> str:
     host = trusted_host(request)
     if proto in ("http", "https") and host:
         return f"{proto}://{host}"
-    return "http://localhost:8080"
+    return "http://localhost:18765"
 
 
 def client_key(request: Request) -> str:

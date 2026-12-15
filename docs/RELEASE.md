@@ -66,7 +66,7 @@ docker compose up -d --no-build --wait
 docker compose ps
 ```
 
-默认 Web 和 MCP 均仅绑定回环地址，数据库与备份持久化在部署目录的 `./data` 与 `./backups`（属主 `10001:10001`、权限 `0700`）。Web 建议 SSH 隧道、内网或 HTTPS 反向代理；绝不能将 `/internal/` 暴露给公网。公网 MCP 需单独配置 HTTPS、域名与 `MCP_ALLOWED_HOSTS`，静态令牌连接尚不代表 ChatGPT OAuth 或 Dot 无人值守投递已验证。详见 `QUICKSTART.md`。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
+默认 Web 和 MCP 均仅绑定回环地址，数据库与备份持久化在部署目录的 `./data` 与 `./backups`（属主 `10001:10001`、权限 `0700`）。Web 建议 SSH 隧道、内网或 HTTPS 反向代理；绝不能将 `/internal/` 暴露给公网。公网 MCP 需单独配置 HTTPS 与域名（`MCP_ALLOWED_HOSTS` 默认留空，按需可选收紧），静态令牌连接尚不代表 ChatGPT OAuth 或 Dot 无人值守投递已验证。详见 `QUICKSTART.md`。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
 
 ## 升级
 
