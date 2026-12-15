@@ -49,7 +49,6 @@ def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypa
         static_bearer="",
         internal_token="",
         bridge_file=str(bridge_file),
-        allowed_hosts=["testserver"],
     )
 
     # 将 mcp_server 内部的 AsyncClient 路由直连到 ASGI app（模拟 Docker 内网）
@@ -180,30 +179,14 @@ def test_mcp_token_limit_expiry_and_pagination(engine, monkeypatch):
         assert page2[0]["expired"] is True
 
 
-def test_mcp_host_whitelist_is_opt_in(engine, tmp_path, monkeypatch):
-    bridge_dir = tmp_path / "bridge_host"
-    bridge_dir.mkdir()
-    bridge_file = bridge_dir / "mcp.key"
-    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key(), bridge_key_path=str(bridge_file))
-
-    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
-    open_mcp = mcp_main.create_mcp_app(backend_url="http://app", static_bearer="", internal_token="", bridge_file=str(bridge_file))
-    strict_mcp = mcp_main.create_mcp_app(
-        backend_url="http://app",
-        static_bearer="",
-        internal_token="",
-        bridge_file=str(bridge_file),
-        allowed_hosts=["mcp.allowed.example"],
-    )
-
-    real_async_client = httpx.AsyncClient
-    monkeypatch.setattr(mcp_main.httpx, "AsyncClient", lambda **kw: real_async_client(**{**kw, "transport": httpx.ASGITransport(app=app)}))
-
-    with TestClient(app) as web, TestClient(open_mcp) as open_client, TestClient(strict_mcp) as strict_client:
+def test_mcp_accepts_any_host_with_bearer_token(engine):
+    """验证 /mcp 不受 Host 白名单限制，局域网 IP 与任意反代域名均凭有效 Bearer Token 访问。"""
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    with TestClient(app) as client:
         code = app.state.settings_store.get_setup_code()
-        assert web.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
-        assert web.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
-        tok = web.post(
+        assert client.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
+        assert client.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        tok = client.post(
             "/api/v1/settings/mcp/tokens",
             headers=HEAD,
             json={"name": "LAN Client", "current_password": "strong-password-1"},
@@ -214,18 +197,12 @@ def test_mcp_host_whitelist_is_opt_in(engine, tmp_path, monkeypatch):
             "Content-Type": "application/json",
             "MCP-Protocol-Version": "2025-03-26",
         }
-        # 默认未配置白名单时，局域网 IP 和自定义反代域名均可正常访问
-        assert open_client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:58766"}, json=_rpc("tools/list")).status_code == 200
-        assert open_client.post("/mcp", headers={**base_headers, "Host": "mcp.custom.example"}, json=_rpc("tools/list")).status_code == 200
-
-        # 显式配置白名单时，非白名单 Host 被拒绝，白名单 Host 正常通过
-        assert strict_client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:58766"}, json=_rpc("tools/list")).status_code == 421
-        assert strict_client.post("/mcp", headers={**base_headers, "Host": "mcp.allowed.example"}, json=_rpc("tools/list")).status_code == 200
+        assert client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:18765"}, json=_rpc("tools/list")).status_code == 200
+        assert client.post("/mcp", headers={**base_headers, "Host": "desk.custom.example"}, json=_rpc("tools/list")).status_code == 200
 
 
-def test_single_container_inprocess_mcp_endpoint_isolation_and_publish(engine, monkeypatch):
+def test_single_container_inprocess_mcp_endpoint_isolation_and_publish(engine):
     """验证单容器同端口 /mcp 零重定向直连、Cookie 隔离、投递溯源、停用 503、吊销 401 与网关状态检测。"""
-    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
     with TestClient(app) as client:
         code = app.state.settings_store.get_setup_code()

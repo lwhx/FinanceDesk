@@ -1,7 +1,6 @@
 """进程内独立鉴权的只写 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
 import contextvars
 import hashlib
-import os
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -17,28 +16,14 @@ _current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVa
 )
 
 
-def build_mcp_gateway(ctx, allowed_hosts: list[str] | None = None):
+def build_mcp_gateway(ctx):
     """构建挂载在 /mcp 的只写 Streamable HTTP MCP 子应用及其 session_manager。"""
-    if allowed_hosts is not None:
-        hosts = [h.strip() for h in allowed_hosts if h.strip()]
-    else:
-        hosts = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
-
-    if hosts and "*" not in hosts:
-        security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=hosts,
-            allowed_origins=[],
-        )
-    else:
-        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-
     mcp = FastMCP(
         "FinanceDesk",
         stateless_http=True,
         json_response=True,
         streamable_http_path="/mcp",
-        transport_security=security,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
     @mcp.tool()

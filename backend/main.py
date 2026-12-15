@@ -67,7 +67,6 @@ def create_app(
     master_key=None,
     setup_token=None,
     bridge_key_path=None,
-    mcp_allowed_hosts=None,
 ):
     engine = engine or make_engine()
     explicit_legacy_admin = admin_hash is not None
@@ -136,7 +135,7 @@ def create_app(
         credential_limiter=LoginLimiter(),
     )
 
-    mcp_gateway_app, mcp_session_manager = build_mcp_gateway(ctx, allowed_hosts=mcp_allowed_hosts)
+    mcp_gateway_app, mcp_session_manager = build_mcp_gateway(ctx)
 
     @asynccontextmanager
     async def lifespan(app):

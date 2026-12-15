@@ -47,7 +47,6 @@ docker compose exec app python -m backend.cli setup-code
 
 公网 HTTPS 反向代理注意事项：
 - 仅需一个域名反代至 `127.0.0.1:18765`，建议限制请求体最大 `4MB` 并屏蔽 `/internal/` 路径。
-- `MCP_ALLOWED_HOSTS` 默认留空不限制 Host，由高熵 Bearer Token 鉴权；如需按域名收紧可按需配置。
 - 公开前审核授权与限流；当前仅动态 Bearer 令牌验证，不建议当作已通过生产 ChatGPT OAuth 接入。
 - 首先验证 Dot 在实际 20:30 定时任务的授权、审批、续期及重试，确认成功前保持原有日报交付。
 

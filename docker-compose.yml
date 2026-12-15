@@ -10,8 +10,6 @@ services:
       FINANCEDESK_SETUP_TOKEN: ${FINANCEDESK_SETUP_TOKEN:-}
       # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导与限流采信 X-Forwarded-*
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
-      # 可选：留空则 /mcp 仅靠 Bearer Token 鉴权（支持局域网与任意反代域名）；如需按 Host 收紧可填写逗号分隔白名单
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       # 宿主机相对路径挂载（相对本 docker-compose.yml 所在目录），首次启动前请执行 scripts/init_dirs.sh 设置 10001:10001 属主
       - ./data:/data

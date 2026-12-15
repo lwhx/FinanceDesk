@@ -8,7 +8,6 @@ def test_mcp_write_only_protocol(monkeypatch):
     internal = "test-internal-" + "a" * 40
     monkeypatch.setenv("MCP_BEARER_TOKEN", bearer)
     monkeypatch.setenv("MCP_INTERNAL_TOKEN", internal)
-    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "testserver")
     monkeypatch.setenv("BACKEND_URL", "http://archive:8000")
     from mcp_server import main
 
