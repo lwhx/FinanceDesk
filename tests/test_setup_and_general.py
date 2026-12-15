@@ -174,3 +174,57 @@ def test_setup_ignores_untrusted_proxy_headers_by_default(engine, monkeypatch):
             headers={"X-Forwarded-Host": "desk.example.com", "X-Forwarded-Proto": "https"},
         ).json()
         assert st2["detected_origin"] == "https://desk.example.com"
+
+
+def test_plain_http_lan_origin_allowed_and_per_source_rate_limit(engine, monkeypatch):
+    lan_origin = "http://192.168.1.50:58765"
+    lan_head = {"Origin": lan_origin, "X-FinanceDesk": "1"}
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    with TestClient(app) as c:
+        # 放开局域网/纯 HTTP 地址初始化
+        res = c.post(
+            "/api/v1/setup",
+            headers=HEAD,
+            json={"username": "admin", "password": "strong-password-1", "web_origin": lan_origin},
+        )
+        assert res.status_code == 200
+        assert res.json()["web_origin"] == lan_origin
+
+        # 按来源分桶限流：来源 A 连错 10 次触发 429，来源 B 不受影响
+        monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+        for _ in range(10):
+            r = c.post(
+                "/api/v1/login",
+                headers={**lan_head, "X-Forwarded-For": "203.0.113.10"},
+                json={"username": "admin", "password": "wrong-password"},
+            )
+            assert r.status_code == 401
+        blocked = c.post(
+            "/api/v1/login",
+            headers={**lan_head, "X-Forwarded-For": "203.0.113.10"},
+            json={"username": "admin", "password": "strong-password-1"},
+        )
+        assert blocked.status_code == 429
+
+        ok = c.post(
+            "/api/v1/login",
+            headers={**lan_head, "X-Forwarded-For": "192.168.1.2"},
+            json={"username": "admin", "password": "strong-password-1"},
+        )
+        assert ok.status_code == 200
+        assert "Secure" not in ok.headers.get("set-cookie", "")
+
+        # 改密接口也受限流保护
+        for _ in range(10):
+            r = c.post(
+                "/api/v1/settings/admin/password",
+                headers={**lan_head, "X-Forwarded-For": "192.168.1.2"},
+                json={"current_password": "wrong-password", "new_password": "new-strong-password-1"},
+            )
+            assert r.status_code == 401
+        pw_blocked = c.post(
+            "/api/v1/settings/admin/password",
+            headers={**lan_head, "X-Forwarded-For": "192.168.1.2"},
+            json={"current_password": "strong-password-1", "new_password": "new-strong-password-1"},
+        )
+        assert pw_blocked.status_code == 429

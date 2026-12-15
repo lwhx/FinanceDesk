@@ -21,7 +21,7 @@
 
 ## 使用 main 最新镜像（latest 发布成功后）
 
-从 main 获取 docker-compose.yml、.env.example、deploy/Caddyfile（可选公网 MCP 代理）。按 QUICKSTART.md 配置账号与令牌，设置：
+从 main 获取 `docker-compose.yml`、`.env.example`、`deploy/Caddyfile`（可选公网 MCP 代理）。仅需生成唯一主加密密钥 `FINANCEDESK_MASTER_KEY` 写入 `.env`，并设置：
 
 ```dotenv
 FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
@@ -29,12 +29,12 @@ FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
 
 ```sh
 docker pull ghcr.io/lwhx/financedesk:latest
-docker run --rm -it ghcr.io/lwhx/financedesk:latest python -m backend.cli hash-password
+docker run --rm ghcr.io/lwhx/financedesk:latest python -m backend.cli keygen
 docker compose pull app mcp
 docker compose up -d --no-build --wait
 ```
 
-首次安装先配置密码哈希与两个不同令牌，再启动。已有部署升级前备份并保留旧摘要。latest 可变，不自动更新 VPS 已运行容器，生产建议固定正式版本或摘要。
+启动后在浏览器打开首次安装向导创建管理员账号、设置时区与访问地址，并在网页「系统管理」中管理 MCP 动态令牌、WebDAV 备份及通知渠道。已有部署升级前备份并保留旧摘要。latest 可变，不自动更新 VPS 已运行容器，生产建议固定正式版本或摘要。
 
 ## VPS 首次安装（正式版本发布成功后）
 
@@ -51,12 +51,10 @@ chmod 600 .env
 
 ```sh
 docker pull ghcr.io/lwhx/financedesk:v0.1.0
-docker run --rm -it ghcr.io/lwhx/financedesk:v0.1.0 python -m backend.cli hash-password
-openssl rand -hex 32
-openssl rand -hex 32
+docker run --rm ghcr.io/lwhx/financedesk:v0.1.0 python -m backend.cli keygen
 ```
 
-把输出的密码哈希及两个不同的随机令牌分别填入 .env 的 ADMIN_PASSWORD_HASH、MCP_INTERNAL_TOKEN、MCP_BEARER_TOKEN。设置 FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.1.0（生产可选用 Release 标明的完整 digest 固定镜像），以及准确的 WEB_ORIGIN。实际密码和令牌不进入仓库、报告或聊天。
+把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.1.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
 
 3. 使用预构建镜像运行，不在 VPS 上编译：
 

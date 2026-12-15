@@ -136,9 +136,13 @@ def validate_origin(value: str) -> str:
         _ = parsed.port
     except ValueError:
         raise SettingsError("invalid_web_origin") from None
-    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "testserver"):
-        raise SettingsError("https_origin_required")
     return origin
+
+
+def is_insecure_http_origin(origin: str) -> bool:
+    """判断是否为非本机回环的明文 HTTP 地址，用于前端安全提示。"""
+    parsed = urlsplit((origin or "").strip())
+    return parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "testserver")
 
 
 def validate_public_url(value: str) -> str:

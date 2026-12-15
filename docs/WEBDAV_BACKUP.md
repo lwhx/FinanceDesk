@@ -4,35 +4,19 @@ FinanceDesk 使用 SQLite Online Backup API 生成一致性快照（包括已提
 
 ## 配置
 
-1. 在 WebDAV 服务中建立专用目录（例如 FinanceDesk-backups），使用仅对该目录有权限的账号。支持 HTTPS、Basic Auth、PUT、MOVE、GET、DELETE；配置自动保留策略时还需 PROPFIND Depth:1。不同 WebDAV 实现的兼容性须实测。
-2. 用本地镜像生成独立 32 字节加密密钥：
-   ```sh
-   docker compose build app
-   docker compose run --rm --no-deps app python -m backend.webdav_backup keygen
-   ```
-   将输出离线另存一份。丢失密钥无法恢复；不要只把密钥放在备份目标或 GitHub。
-3. 编辑 VPS 上的 .env（权限 600）：
+1. 在 WebDAV 服务中建立专用目录（例如 `FinanceDesk-backups`），使用仅对该目录有权限的账号。支持 HTTPS、Basic Auth、PUT、MOVE、GET、DELETE；配置自动保留策略时还需 `PROPFIND Depth:1`。不同 WebDAV 实现的兼容性须实测。
+2. 登录 Web 后台 → 「系统管理 → 备份与恢复」，填写：
+   - **WebDAV 目录地址**：必须为已存在的 HTTPS 专用目录，禁止内嵌账号、密码或查询参数，禁止跳过 TLS 校验。
+   - **WebDAV 账号与密码**：密码经 `FINANCEDESK_MASTER_KEY` 加密落库，网页永不回传明文；更换服务器域名或端口时必须重新输入密码（禁止跨主机复用旧密码）。
+   - **独立备份加密密钥**：可点击「一键生成新密钥」或粘贴已有 32 字节 Base64URL 密钥；生成后仅展示这一次，**请务必离线另存一份**（丢失密钥无法解密远端备份）。
+   - **自动备份时间、保留份数与超时**：保存后立即动态生效，无需重启容器。点击「测试 WebDAV 连接」可即时验证连通性。
 
-   ```dotenv
-   WEBDAV_BACKUP_ENABLED=1
-   WEBDAV_URL=https://dav.example.com/dav/FinanceDesk-backups/
-   WEBDAV_USERNAME=your-user
-   WEBDAV_PASSWORD='your-password'
-   WEBDAV_BACKUP_KEY=your-generated-key
-   WEBDAV_BACKUP_TIME=03:00
-   WEBDAV_KEEP=0
-   WEBDAV_TIMEOUT=60
-   ```
-   URL 必须是已经存在的 HTTPS 集合，禁止内嵌账号、密码、查询字符串。禁止跳过 TLS 证书校验。配置仅注入 app，不注入 MCP，不通过前端或 API 返回密钥。密码有特殊字符时按 Compose .env 单引号规则配置。
-4. 应用配置及数据库迁移：
-   ```sh
-   docker compose up -d --build app mcp
-   ```
-   如果使用已发布镜像，请按照对应镜像升级文档操作。
+（从旧版升级时，历史 `.env` 中的 `WEBDAV_*` 变量会在首次迁移至 `0006` 时自动导入加密配置中心一次，此后以数据库为准。在全库损毁的离线恢复场景，CLI 仍支持通过环境变量传入 `WEBDAV_*` 覆盖配置。）
 
 ## 日常使用
 
-- 登录 Web 看板 → 系统管理 → WebDAV 自动备份。查看状态、最近 50 条执行记录，点击立即备份。
+- 登录 Web 看板 → 系统管理 → 备份与恢复。查看状态、最近 50 条执行记录，点击立即备份；也可读取远端备份列表并一键下载解密至暂存目录做完整性校验（提供「清理暂存副本」按钮）。
+- CLI 命令（`list` / `run` / `restore`）在数据库与 `FINANCEDESK_MASTER_KEY` 存在时会自动读取网页保存的加密配置；离线灾备时也可通过环境变量显式指定 `WEBDAV_*`。
 - 自动在北京时间每天 03:00 后检查，当日未成功时执行；失败后间隔至少 15 分钟重试，每个自然日最多 3 次自动尝试。周末、节假日也备份；停机错过时间，恢复运行后补做当日任务。不补跑已经过去的日期。
 - 只有一个备份任务可运行，进程异常中断后将未完成记录标为失败，继续按重试规则处理。手动任务不消耗自动重试次数。自动调度依附 app 进程；app 停止时不运行。
 - 默认 WEBDAV_KEEP=0，绝不自动删除远端文件。若明确需要保留最近 30 份，设置 WEBDAV_KEEP=30。只有新的完整备份已经验证后，才清理本机数据库中记录为成功的旧备份；不会删除目录内其他文件或未知备份。保留策略失败单独记录警告，不改变已成功备份的状态。

@@ -9,6 +9,8 @@ services:
       FINANCEDESK_MASTER_KEY: ${FINANCEDESK_MASTER_KEY:?Set FINANCEDESK_MASTER_KEY}
       # 可选：公网首次部署时设置（>=16位）防止初始化向导被抢先注册；完成后可移除
       FINANCEDESK_SETUP_TOKEN: ${FINANCEDESK_SETUP_TOKEN:-}
+      # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导采信 X-Forwarded-Host / X-Forwarded-Proto
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
       # 如需宿主机目录挂载，可改为 ./data:/data 与 ./backups:/backups（需确保目录属主为 10001:10001）
       - archive:/data

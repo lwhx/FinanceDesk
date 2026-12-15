@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
 
@@ -38,14 +38,23 @@ const savingPw = ref(false)
 const error = ref('')
 const notice = ref('')
 
+const isPlainHttpWarning = computed(() => {
+  try {
+    const u = new URL(webOrigin.value.trim())
+    return u.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(u.hostname)
+  } catch {
+    return false
+  }
+})
+
 const errorLabels: Record<string, string> = {
   invalid_site_name: '系统名称不能为空且不超过 64 个字符',
   invalid_timezone: '无效的 IANA 时区',
   invalid_web_origin: '访问地址格式错误，应为 http(s)://host[:port]，不含路径',
-  https_origin_required: '非本机访问地址必须使用 https://',
   invalid_username: '用户名仅支持 2–64 位字母、数字及 ._- 字符',
   weak_password: '新密码至少需要 10 个字符',
   invalid_credentials: '当前密码不正确',
+  too_many_attempts: '尝试次数过多，请稍后再试',
 }
 
 async function load() {
@@ -179,8 +188,11 @@ onMounted(() => void load())
       </div>
       <div class="field">
         <label>访问地址（Origin）</label>
-        <n-input v-model:value="webOrigin" :disabled="loading" placeholder="https://desk.example.com" />
+        <n-input v-model:value="webOrigin" :disabled="loading" placeholder="http://192.168.1.10:58765 或 https://desk.example.com" />
         <small class="muted">修改立即生效。若误配导致无法登录，可在宿主机执行 <code>python -m backend.cli reset-origin --origin ...</code> 恢复。</small>
+        <n-alert v-if="isPlainHttpWarning" type="warning" :show-icon="false">
+          当前为非本机明文 HTTP 地址：会话 Cookie 不启用 Secure 标志，仅建议在局域网或内网隧道环境使用；公网环境请配置 HTTPS 反向代理。
+        </n-alert>
       </div>
       <div>
         <n-button type="primary" attr-type="submit" size="small" :loading="savingGeneral">保存基础设置</n-button>

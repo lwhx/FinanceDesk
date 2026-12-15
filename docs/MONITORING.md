@@ -2,7 +2,7 @@
 
 ## 默认行为
 
-Docker Compose 默认启用本地监控（应用内单线程，每60秒检查一次，文件锁避免同一数据库的重复发送），外部通知默认关闭。直接运行 app 时默认不启动监控，需显式设置 MONITOR_ENABLED=1。
+应用默认启用本地监控（应用内单线程，每 60 秒检查一次，文件锁避免同一数据库的重复发送），外部通知默认关闭。监控开关、日报截止时间、磁盘阈值、告警规则与通知渠道均在网页后台动态配置并立即生效，无需修改环境变量或重启容器。
 检查内容：
 - 北京时间21:30后检查当日；截止前检查上一自然日。只在已确认开市且没有日报时触发缺报；交易日历未知独立提醒，不推断开闭市。首次启动检查最近一个已到截止的日期，不批量追溯所有历史缺报。已打开的日期告警继续核查7个自然日，超出窗口标为过期而非恢复。
 - 最新一条已记录的、已认证 MCP 投递结果，失败且发生于24小时内触发异常，下一次已记录成功解除此通道状态。新增日志来源 mcp/manual/unknown，旧数据不推断来源。后端收到的已认证协议校验失败仅保存通用错误码。手动导入不清除 MCP 通道失败。单条失败若在检查间隔内已成功重试，不额外发送。网络、鉴权失败、MCP 参数解析阶段、请求体大小限制或数据库不可写等未能写入服务端日志的失败无法由此检测，需结合 Dot 客户端日志与缺报提醒。
@@ -12,26 +12,14 @@ Docker Compose 默认启用本地监控（应用内单线程，每60秒检查一
 
 ## 配置
 
-在 VPS 的 .env 配置，保护文件权限（600），不要写入 GitHub、聊天或网页：
+登录 Web 后台即可动态修改并即时生效：
+- **系统监控**：进入「系统健康 → 监控阈值与告警规则」，可配置监控总开关、日报投递截止时间、磁盘已用百分比阈值（50–99%）、最低剩余空间（MiB）以及 7 项独立告警规则开关。
+- **消息通知**：进入「系统管理 → 消息通知」，可配置外发总开关、Server酱 SendKey、Telegram Bot Token / Chat ID、每通道每日发送上限（1–100）及订阅事件列表；所有敏感凭据均由 `FINANCEDESK_MASTER_KEY` 加密存储于 SQLite，网页仅显示配置状态，永不回传明文。
 
-```dotenv
-MONITOR_ENABLED=1
-MONITOR_REPORT_DEADLINE=21:30
-MONITOR_DISK_USED_PCT=90
-MONITOR_MIN_FREE_MIB=512
-NOTIFY_ENABLED=1
-NOTIFY_SERVERCHAN_SENDKEY=
-NOTIFY_TELEGRAM_BOT_TOKEN=
-NOTIFY_TELEGRAM_CHAT_ID=
-NOTIFY_DAILY_LIMIT=5
-```
+（从旧版升级时，历史 `.env` 中的 `MONITOR_*` / `NOTIFY_*` 变量会在首次升级至 `0006` 时自动导入配置中心一次，此后以数据库配置为准，可安全移除旧环境变量。）
 
 按需填写一个或两个渠道的凭证。Server酱支持 SCT 开头的 Turbo 和 sctp{uid}t... 开头的 Server酱³（使用各自固定官方域名及 POST 接口）；需要在控制台配置实际消息通道。Telegram 使用 BotFather 创建的 Bot Token 与数字 Chat ID；私聊需先主动启动 Bot，群组需有发送权限。仅使用官方 HTTPS 端点、验证 TLS，不跟随重定向，不支持自定义代理或任意 URL；VPS 必须能够访问所选平台。参考 https://sct.ftqq.com/docs/getting-started/sendkey/ 和 https://core.telegram.org/bots/api#sendmessage 。
-配置仅进入 app 服务，不注入 MCP。网页只显示配置状态，不返回凭证、Chat ID、请求 URL 或远端原始响应。配置不合法时单独显示异常。通知正文只包含系统状态及日期，不含持仓、交易、报告正文、文件路径、访问令牌或私有网址。
-
-```sh
-docker compose up -d --build app mcp
-```
+配置仅存储于 `app` 管理的加密 SQLite 配置中心，不注入 MCP。网页只显示配置状态，不返回凭证、Chat ID、请求 URL 或远端原始响应。通知正文只包含系统状态及日期，不含持仓、交易、报告正文、文件路径、访问令牌或私有网址。
 
 ## 网页与通知规则
 

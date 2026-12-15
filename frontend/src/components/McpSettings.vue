@@ -43,6 +43,7 @@ const errorLabels: Record<string, string> = {
   invalid_public_url: '访问地址必须为合法的 http:// 或 https:// URL',
   invalid_token_name: '令牌名称不能为空且不超过 100 个字符',
   token_not_found: '目标令牌不存在',
+  mcp_token_limit_reached: '有效 MCP 令牌数量已达上限（50 个），请先吊销不再使用的令牌',
   mcp_unreachable: '无法连接到独立 MCP 容器，请确认 mcp 服务已启动且在同一 Docker 网络',
 }
 function fmtErr(e: unknown, fallback: string) {

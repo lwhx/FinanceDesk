@@ -14,6 +14,7 @@ from .settings import SettingsError
 DEFAULT_BRIDGE_FILE = "/run/bridge/mcp.key"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 LAST_USED_THROTTLE_SECONDS = 60
+MAX_ACTIVE_TOKENS = 50
 
 
 def _utc_now() -> datetime:
@@ -62,7 +63,9 @@ def read_mcp_bridge_token(bridge_file: str | None = None) -> str:
     return ""
 
 
-def list_tokens(engine) -> list[dict]:
+def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
+    limit = max(1, min(int(limit), 200))
+    offset = max(0, int(offset))
     with engine.connect() as conn:
         rows = conn.execute(
             select(
@@ -73,7 +76,10 @@ def list_tokens(engine) -> list[dict]:
                 mcp_tokens.c.created_at,
                 mcp_tokens.c.last_used_at,
                 mcp_tokens.c.revoked_at,
-            ).order_by(mcp_tokens.c.id.desc())
+            )
+            .order_by(mcp_tokens.c.id.desc())
+            .limit(limit)
+            .offset(offset)
         ).mappings()
         return [dict(r) for r in rows]
 
@@ -87,6 +93,12 @@ def create_token(engine, name: str) -> dict:
     digest = token_hash(raw)
     now = _utc_now().isoformat()
     with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        active_count = len(
+            conn.execute(select(mcp_tokens.c.id).where(mcp_tokens.c.status == "active")).all()
+        )
+        if active_count >= MAX_ACTIVE_TOKENS:
+            raise SettingsError("mcp_token_limit_reached", status=409)
         token_id = conn.execute(
             insert(mcp_tokens).values(
                 name=clean,

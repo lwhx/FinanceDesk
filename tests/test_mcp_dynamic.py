@@ -130,3 +130,26 @@ def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypa
         assert logs_after[0]["error_code"] == "validation_failed"
         assert logs_after[0]["token_id"] == token_id
         assert logs_after[0]["token_name"] == "Dot 定时投递"
+
+
+def test_mcp_token_limit_and_pagination(engine, monkeypatch):
+    monkeypatch.setattr("backend.mcp_tokens.MAX_ACTIVE_TOKENS", 2)
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    with TestClient(app) as c:
+        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+
+        t1 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T1"})
+        t2 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T2"})
+        assert t1.status_code == 200 and t2.status_code == 200
+
+        # 超过上限被拒绝
+        t3 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3"})
+        assert t3.status_code == 409 and t3.json()["detail"] == "mcp_token_limit_reached"
+
+        # 吊销一个后可继续创建，且列表支持分页
+        assert c.post(f"/api/v1/settings/mcp/tokens/{t1.json()['meta']['id']}/revoke", headers=HEAD, json={}).status_code == 200
+        assert c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3"}).status_code == 200
+        page1 = c.get("/api/v1/settings/mcp/tokens?limit=2&offset=0").json()
+        page2 = c.get("/api/v1/settings/mcp/tokens?limit=2&offset=2").json()
+        assert len(page1) == 2 and len(page2) == 1

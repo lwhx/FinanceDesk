@@ -5,7 +5,7 @@ import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,dar
 import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Stock, type StockEntry } from './api'
 import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
-import MarketChart from './components/MarketChart.vue'
+const MarketChart=defineAsyncComponent(()=>import('./components/MarketChart.vue'))
 const BackupPanel=defineAsyncComponent(()=>import('./components/BackupPanel.vue'))
 const TradeJournal=defineAsyncComponent(()=>import('./components/TradeJournal.vue'))
 const PortfolioPanel=defineAsyncComponent(()=>import('./components/PortfolioPanel.vue'))

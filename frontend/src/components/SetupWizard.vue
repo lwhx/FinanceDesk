@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NCard, NInput, NButton, NAlert } from 'naive-ui'
 import { api } from '../api'
 
@@ -27,17 +27,25 @@ const password = ref('')
 const confirmPassword = ref('')
 const timezone = ref('Asia/Shanghai')
 const siteName = ref(props.initialSiteName || 'FinanceDesk')
-const webOrigin = ref(props.detectedOrigin || window.location.origin)
+const webOrigin = ref(window.location.origin || props.detectedOrigin)
 const setupToken = ref('')
 const busy = ref(false)
 const error = ref('')
+
+const isPlainHttpWarning = computed(() => {
+  try {
+    const u = new URL(webOrigin.value.trim())
+    return u.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(u.hostname)
+  } catch {
+    return false
+  }
+})
 
 const errorLabels: Record<string, string> = {
   invalid_username: '管理员账号仅支持 2–64 位字母、数字及 ._- 字符',
   weak_password: '管理员密码长度至少需要 10 个字符',
   invalid_timezone: '请选择有效的系统时区',
-  invalid_web_origin: '访问地址格式无效，须为协议 + 域名（可选端口），不得包含路径',
-  https_origin_required: '非本机回环地址必须使用 https:// 协议',
+  invalid_web_origin: '访问地址格式无效，须为协议 + 域名/IP（可选端口），不得包含路径',
   invalid_setup_token: '初始化令牌不正确',
   setup_closed: '系统已完成初始化，请刷新页面后登录',
   too_many_attempts: '尝试次数过多，请稍后再试',
@@ -105,8 +113,11 @@ async function submit() {
         </select>
 
         <label>访问地址（Origin）</label>
-        <n-input v-model:value="webOrigin" placeholder="http://localhost:8080 或 https://desk.example.com" />
-        <p class="muted small">用于防跨站请求保护与生成日报链接，非本机地址须使用 HTTPS。</p>
+        <n-input v-model:value="webOrigin" placeholder="http://192.168.1.10:58765 或 https://desk.example.com" />
+        <p class="muted small">用于防跨站请求保护与生成日报链接，请与浏览器地址栏保持一致。</p>
+        <n-alert v-if="isPlainHttpWarning" type="warning" :show-icon="false">
+          当前为非本机明文 HTTP 访问：登录凭据与会话 Cookie 将不启用 Secure 标志并明文传输，仅建议在可信局域网或内网隧道使用；公网部署请配置 HTTPS 反向代理。
+        </n-alert>
 
         <template v-if="requireSetupToken">
           <label>初始化令牌（FINANCEDESK_SETUP_TOKEN）</label>
