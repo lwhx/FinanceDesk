@@ -12,7 +12,7 @@ from filelock import FileLock,Timeout
 from .db import (reports,calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
-from .notifications import CHANNELS,destinations,send_notification,NotificationError
+from .notifications import CHANNELS,destinations,send_notification,NotificationError,legacy_notification_values
 from .portfolio import LedgerError
 
 RETRY_SECONDS=900
@@ -21,6 +21,18 @@ QUEUE_TTL=86400
 LOOKBACK_DAYS=7
 SUCCESS=("created","duplicate","updated")
 MIB=1024**2
+NOTIFY_EVENTS=("calendar_missing","report_missing","mcp_publish","disk_space","disk_probe",
+               "backup_config","backup_failed","backup_overdue","backup_retention")
+
+
+def legacy_monitor_values():
+    return {"enabled":os.environ.get("MONITOR_ENABLED","0"),
+            "notify":os.environ.get("NOTIFY_ENABLED","0"),
+            "deadline":os.environ.get("MONITOR_REPORT_DEADLINE","21:30"),
+            "disk_used_pct":os.environ.get("MONITOR_DISK_USED_PCT","90"),
+            "min_free_mib":os.environ.get("MONITOR_MIN_FREE_MIB","512"),
+            "daily_limit":os.environ.get("NOTIFY_DAILY_LIMIT","5"),
+            "events":list(NOTIFY_EVENTS),**legacy_notification_values()}
 
 
 @dataclass(frozen=True)
@@ -31,19 +43,29 @@ class MonitorConfig:
     disk_used_pct: int=90
     min_free_mib: int=512
     daily_limit: int=5
+    events: tuple[str, ...]=NOTIFY_EVENTS
 
     @classmethod
     def from_env(cls):
-        values=[os.environ.get("MONITOR_ENABLED","0"),os.environ.get("NOTIFY_ENABLED","0")]
-        if any(v not in ("0","1") for v in values):
+        return cls.from_values(legacy_monitor_values())
+
+    @classmethod
+    def from_values(cls, values):
+        flags=[values.get("enabled",False),values.get("notify",False)]
+        if any(type(v) is not bool and v not in ("0","1") for v in flags):
             raise ValueError("invalid flag")
-        deadline=clock.fromisoformat(os.environ.get("MONITOR_REPORT_DEADLINE","21:30"))
-        disk=int(os.environ.get("MONITOR_DISK_USED_PCT","90"))
-        free=int(os.environ.get("MONITOR_MIN_FREE_MIB","512"))
-        limit=int(os.environ.get("NOTIFY_DAILY_LIMIT","5"))
+        deadline=clock.fromisoformat(values.get("deadline","21:30"))
+        disk=int(values.get("disk_used_pct",90))
+        free=int(values.get("min_free_mib",512))
+        limit=int(values.get("daily_limit",5))
+        events=values.get("events",NOTIFY_EVENTS)
+        if (not isinstance(events,(list,tuple)) or any(e not in NOTIFY_EVENTS for e in events)
+                or len(set(events))!=len(events)):
+            raise ValueError("invalid notification events")
         if deadline.tzinfo or deadline.second or deadline.microsecond or not 50<=disk<=99 or not 0<=free<=1000000 or not 1<=limit<=100:
             raise ValueError("invalid monitor config")
-        return cls(values[0]=="1",values[1]=="1",deadline,disk,free,limit)
+        return cls(flags[0] is True or flags[0]=="1",flags[1] is True or flags[1]=="1",
+                   deadline,disk,free,limit,tuple(events))
 
 
 def day_start(now):
@@ -138,7 +160,7 @@ def make_checks(conn,now,config,backup,disk,active):
 
 
 class Monitor:
-    def __init__(self,engine,backup,config=None,channels=None,sender=None):
+    def __init__(self,engine,backup,config=None,channels=None,sender=None,configured_state=None):
         self.engine,self.backup=engine,backup
         self.config_error=None
         try:
@@ -151,6 +173,9 @@ class Monitor:
         else:
             self.channels=channels if self.config.enabled and self.config.notify else {}
             self.channel_states={k:"configured" if k in self.channels else "disabled" for k in CHANNELS}
+        if configured_state is not None:
+            self.config,self.channels,self.channel_states,self.config_error=configured_state
+        self.config_lock=Lock()
         self.sender=sender or send_notification
         self.directory=Path(engine.url.database).resolve().parent
         self.file_lock=FileLock(str(Path(engine.url.database).resolve())+".monitor.lock",timeout=0)
@@ -163,9 +188,22 @@ class Monitor:
         self.last_disk=None
 
     def start(self):
-        if self.config.enabled and self.thread is None:
+        if self.thread is None:
             self.thread=Thread(target=self.loop,daemon=True,name="system-monitor")
             self.thread.start()
+
+    def reconfigure(self,save):
+        # Serialize changes with the worker so queued messages cannot cross recipients.
+        try:
+            with self.file_lock:
+                with self.config_lock:
+                    self.config,self.channels,self.channel_states,self.config_error=save()
+                    with self.guard:
+                        self.last_check=None
+                        self.last_error=None
+        except Timeout:
+            raise LedgerError("monitor_busy") from None
+        self.wake.set()
 
     def stop(self):
         self.stop_event.set()
@@ -210,7 +248,8 @@ class Monitor:
                     else:
                         identity=conn.execute(insert(incidents).values(incident_key=key,kind=kind,subject=subject,
                             message=message,state="active",first_seen=ts,last_seen=ts)).inserted_primary_key[0]
-                        new.append((identity,message))
+                        if kind in self.config.events:
+                            new.append((identity,message))
                 elif state in ("resolved","expired") and existing:
                     conn.execute(update(incidents).where(incidents.c.id==existing["id"]).values(
                         state=state,finished_at=ts,last_seen=ts))
@@ -284,10 +323,10 @@ class Monitor:
                 last_error=code,next_attempt=ts+RETRY_SECONDS,finished_at=None if retry else ts))
 
     def tick(self,now=None):
-        if not self.config.enabled:
-            return
         now=now or stamp()
         with self.file_lock:
+            if not self.config.enabled:
+                return
             with self.engine.begin() as conn:
                 self.recover(conn,int(now.timestamp()))
             self.refresh_incidents(now)
@@ -297,6 +336,10 @@ class Monitor:
                 self.deliver(channel,now)
 
     def request_test(self,channel,now=None):
+        with self.config_lock:
+            return self._request_test(channel,now)
+
+    def _request_test(self,channel,now=None):
         if channel not in CHANNELS:
             raise LedgerError("unknown_notification_channel",422)
         if channel not in self.channels or not self.thread or not self.thread.is_alive():
@@ -316,6 +359,8 @@ class Monitor:
 
     def status(self,now=None):
         now=now or stamp()
+        with self.config_lock:
+            config, states, config_error=self.config,self.channel_states,self.config_error
         with self.guard:
             checked,error,disk=self.last_check,self.last_error,self.last_disk
         with self.engine.connect() as conn:
@@ -327,12 +372,12 @@ class Monitor:
             notification_rows=[dict(r) for r in conn.execute(select(batches.c.id,batches.c.channel,batches.c.kind,
                 batches.c.status,batches.c.created_at,batches.c.attempts,batches.c.next_attempt,batches.c.last_error,
                 batches.c.finished_at).order_by(batches.c.id.desc()).limit(50)).mappings()]
-            channels={k:{"state":self.channel_states[k],"attempts_today":self.used_today(conn,k,now),
-                         "daily_limit":self.config.daily_limit} for k in CHANNELS}
+            channels={k:{"state":states[k],"attempts_today":self.used_today(conn,k,now),
+                         "daily_limit":config.daily_limit} for k in CHANNELS}
             latest=conn.execute(select(reports.c.trade_date).where(reports.c.report_type=="daily_market")
                  .order_by(reports.c.trade_date.desc()).limit(1)).scalar_one_or_none()
-        return {"enabled":self.config.enabled,"notify_enabled":self.config.notify,"config_error":self.config_error,
-                "report_deadline":self.config.deadline.strftime("%H:%M"),"timezone":"Asia/Shanghai",
-                "disk_used_threshold_pct":self.config.disk_used_pct,"min_free_mib":self.config.min_free_mib,
+        return {"enabled":config.enabled,"notify_enabled":config.notify,"config_error":config_error,
+                "report_deadline":config.deadline.strftime("%H:%M"),"timezone":"Asia/Shanghai",
+                "disk_used_threshold_pct":config.disk_used_pct,"min_free_mib":config.min_free_mib,
                 "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest,
                 "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}

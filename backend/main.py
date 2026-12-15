@@ -28,6 +28,8 @@ from .webdav_settings import (WebdavInput, initialize_webdav, runtime_state,
                               public_settings, save_settings, test_connection, export_key)
 from .backup_scheduler import BackupManager
 from .monitoring import Monitor
+from .monitor_settings import (MonitorInput, initialize_monitor, runtime_state as monitor_state,
+    public_settings as public_monitor_settings, save_settings as save_monitor_settings)
 from .observations import verify_observations
 from .period_reports import build_period_report
 from .backtest import (DatasetInput, CSVInput, RunInput, parse_csv, import_dataset,
@@ -108,7 +110,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     backup_manager = BackupManager(engine, configured_state=runtime_state(settings.read("webdav")))
     backup_test_limiter = LoginLimiter()
     secret_limiter = LoginLimiter()
-    monitor = Monitor(engine, backup_manager)
+    initialize_monitor(settings)
+    monitor = Monitor(engine, backup_manager, configured_state=monitor_state(settings.read("monitor")))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -457,6 +460,14 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         if len(identity)!=64 or any(c not in "0123456789abcdef" for c in identity):
             raise HTTPException(422,"invalid_backtest_id")
         return run_detail(engine,identity)
+
+    @app.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])
+    def monitor_settings():
+        return public_monitor_settings(settings)
+
+    @app.post("/api/v1/settings/monitor", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_monitor_settings(body: MonitorInput):
+        return save_monitor_settings(settings, monitor, body)
 
     @app.get("/api/v1/monitor", dependencies=[Depends(require_session)])
     def monitor_status():

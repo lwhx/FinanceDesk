@@ -22,7 +22,7 @@ export const errors:Record<string,string>={notification_not_configured:'通道�
  notification_daily_limit:'已达到本通道今日请求上限。',notification_test_busy:'已有测试待处理，或距离上次测试不足五分钟。',
  unknown_notification_channel:'未知通道。',provider_rejected:'平台拒绝请求，请检查账号、通道和额度。',
  provider_transport_error:'网络连接或响应异常。',provider_invalid_response:'平台响应格式异常。',
- interrupted:'进程中断，发送结果未知。',queue_expired:'队列超过24小时，已停止发送。'}
+ interrupted:'进程中断，发送结果未知。',queue_expired:'队列超过24小时，已停止发送。',settings_changed:'配置变更，旧消息已过期。'}
 export function errorLabel(code:string){return errors[code]||code}
 export function stamp(value:number|null){return value===null?'—':new Date(value*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}
 export function bytes(value:number|undefined){if(value===undefined)return '—';return value>=1073741824?(value/1073741824).toFixed(2)+' GiB':(value/1048576).toFixed(1)+' MiB'}

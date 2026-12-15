@@ -2,6 +2,7 @@
 import { computed,onMounted,onBeforeUnmount,ref } from 'vue'
 import { NCard,NButton,NTag,NAlert } from 'naive-ui'
 import { api } from '../api'
+import MonitorSettings from './MonitorSettings.vue'
 import { type MonitorStatus,channelLabels,stateLabels,errorLabel,stamp,bytes } from '../monitor'
 const data=ref<MonitorStatus|null>(null),busy=ref(false),error=ref(''),notice=ref(''),testing=ref('')
 const activeOnly=ref(true)
@@ -29,13 +30,14 @@ onMounted(()=>{void load();timer=setInterval(()=>void load(),15000)})
 onBeforeUnmount(()=>{disposed=true;if(timer!==undefined)clearInterval(timer)})
 </script>
 <template>
+  <MonitorSettings @saved="load"/>
   <n-card title="系统健康" class="panel">
     <template #header-extra><n-button size="small" :loading="busy" @click="load">刷新状态</n-button></template>
     <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert>
     <n-alert v-if="notice" type="info" :show-icon="false">{{notice}}</n-alert>
     <template v-if="data">
-      <n-alert v-if="data.config_error" type="error">监控环境变量无效：{{data.config_error}}</n-alert>
-      <n-alert v-else-if="!data.enabled" type="info" :show-icon="false">本地监控未启用，设置 MONITOR_ENABLED=1 后重建 app 容器。</n-alert>
+      <n-alert v-if="data.config_error" type="error">监控配置无效：{{data.config_error}}</n-alert>
+      <n-alert v-else-if="!data.enabled" type="info" :show-icon="false">本地监控未启用，可在上方开启并保存。</n-alert>
       <n-alert v-else-if="data.last_error||stale" type="warning" :show-icon="false">监控尚无近期成功检查或检查失败，请核查服务。不能据此认为系统健康。</n-alert>
       <div class="monitor-grid">
         <div><span>SQLite 读取</span><strong>{{data.database==='readable'?'可读':'未知'}}</strong><small>非全库完整性扫描</small></div>
@@ -50,7 +52,7 @@ onBeforeUnmount(()=>{disposed=true;if(timer!==undefined)clearInterval(timer)})
   </n-card>
   <template v-if="data">
     <n-card title="通知渠道" class="panel">
-      <p class="muted">通道由 VPS 环境变量配置，网页不会读取或返回密钥、接收者 ID。支持同时开启两个通道。</p>
+      <p class="muted">通过上方网页配置通道；密钥和接收者 ID 不回显。支持同时开启两个通道。</p>
       <div class="channel-grid"><article v-for="(channel,key) in data.channels" :key="key"><div class="monitor-row"><strong>{{channelLabels[key]||key}}</strong><n-tag size="small" :type="channel.state==='configured'?'success':channel.state==='invalid'?'error':'default'">{{state(channel.state)}}</n-tag></div><p class="muted small">今日请求次数 {{channel.attempts_today}} / {{channel.daily_limit}}（包含失败及测试）</p><n-button size="small" :disabled="channel.state!=='configured'||!!testing||channel.attempts_today>=channel.daily_limit||!data.enabled" :loading="testing===key" @click="test(key)">发送测试通知</n-button></article></div>
       <p class="muted small">新异常合并通知；持续异常不重复推送。临时传输失败最多尝试三次，间隔至少15分钟。平台明确拒绝时停止；消息超过24小时不再发送。恢复状态仅在本地更新。</p>
     </n-card>
