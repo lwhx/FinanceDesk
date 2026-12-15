@@ -24,7 +24,7 @@ docker compose exec app python -m backend.cli setup-code
 
 默认单容器监听 `127.0.0.1:18765`（可通过 `.env` 中的 `WEB_PORT` 调整），Web 管理界面与 `/mcp` 端点共用同一端口与同一域名。`/mcp` 路由采用独立 Bearer Token 鉴权，不读取浏览器会话 Cookie，仅暴露只写工具 `publish_daily_report`。
 
-- **宿主机相对路径持久化**：默认将数据存放在 `docker-compose.yml` 同级目录的 `./data`（SQLite 数据库）与 `./backups`（本地备份与暂存恢复文件），无需额外环境变量，方便直接打包迁移整机目录。容器以非 root 用户 `10001:10001` 运行，`scripts/init_dirs.sh` 会自动创建目录并设为 `10001:10001` 与最小权限 `0700`（切勿使用 `chmod 777`）。
+- **宿主机相对路径持久化**：默认将数据存放在 `docker-compose.yml` 同级目录的 `./data`（SQLite 数据库）与 `./backups`（本地备份与暂存恢复文件），无需额外环境变量，方便直接打包迁移整机目录。容器启动入口会自动将 `./data` 与 `./backups` 修正为 `10001:10001`（`0700`）并立即降权为非 root `10001:10001` 运行业务进程（切勿使用 `chmod 777`）；`scripts/init_dirs.sh` 可用于预先创建目录或检查是否遗留旧版命名卷。
 - **旧版 Docker 命名卷迁移**：若此前使用旧版命名卷（`financedesk_archive`、`financedesk_backups`），升级 Compose 前请先停止服务，再执行迁移脚本（自动先做 SQLite 一致性备份、无损复制并保留旧卷，拒绝覆盖已有目标数据）：
   ```sh
   docker compose stop
