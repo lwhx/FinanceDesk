@@ -53,7 +53,7 @@ const errorLabels: Record<string, string> = {
   too_many_attempts: '验证失败次数过多，请稍后再试',
   token_not_found: '目标令牌不存在',
   mcp_token_limit_reached: '有效 MCP 令牌数量已达上限（50 个），请先吊销不再使用的令牌',
-  mcp_unreachable: '无法连接到独立 MCP 容器，请确认 mcp 服务已启动且在同一 Docker 网络',
+  mcp_unreachable: 'MCP 网关状态异常，请检查服务日志',
 }
 function fmtErr(e: unknown, fallback: string) {
   const raw = e instanceof Error ? e.message : fallback
@@ -155,9 +155,9 @@ async function testConnection() {
   notice.value = ''
   try {
     const res = await api<{ ok: boolean; note: string }>('/settings/mcp/test', {})
-    notice.value = res.note || 'MCP 容器连接测试通过。'
+    notice.value = res.note || 'MCP 网关状态正常。'
   } catch (e) {
-    error.value = fmtErr(e, 'MCP 容器连接测试失败')
+    error.value = fmtErr(e, 'MCP 网关状态检测失败')
   } finally {
     testing.value = false
   }
@@ -211,7 +211,7 @@ onMounted(() => void load())
       <div class="field">
         <label>外部访问地址（便于复制给 Dot 等客户端）</label>
         <div class="inline-row">
-          <n-input v-model:value="config.public_url" placeholder="https://mcp.example.com/mcp" />
+          <n-input v-model:value="config.public_url" placeholder="https://desk.example.com/mcp" />
           <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
         </div>
         <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），采用独立 Bearer Token 鉴权、不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。</small>

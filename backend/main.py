@@ -162,17 +162,32 @@ def create_app(
     app.state.ctx = ctx
     app.state.settings_store = settings_store
     app.state.internal_token = resolved_internal_token
-    app.add_middleware(LimitBody)
+    class McpDispatchMiddleware:
+        """将 /mcp 与 /mcp/ 请求直接路由至独立鉴权 MCP 网关，避免 307 重定向。"""
+
+        def __init__(self, inner, gateway):
+            self.inner = inner
+            self.gateway = gateway
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/"):
+                return await self.gateway(scope, receive, send)
+            return await self.inner(scope, receive, send)
+
+    # 中间件按 LIFO 包裹：LimitBody（最外层 4MB 限制）-> headers（安全响应头）-> McpDispatchMiddleware -> 业务路由
+    app.add_middleware(McpDispatchMiddleware, gateway=mcp_gateway_app)
 
     @app.middleware("http")
     async def headers(request, call_next):
         res = await call_next(request)
-        if request.url.path.startswith(("/api/", "/internal/")):
+        if request.url.path.startswith(("/api/", "/internal/", "/mcp")):
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
         res.headers["Referrer-Policy"] = "no-referrer"
         return res
+
+    app.add_middleware(LimitBody)
 
     @app.exception_handler(SettingsError)
     async def settings_error(request, exc):
@@ -219,20 +234,6 @@ def create_app(
     app.include_router(auth_setup.router)
     app.include_router(settings_api.router)
     app.include_router(research_api.router)
-
-    class McpDispatchMiddleware:
-        """将 /mcp 与 /mcp/ 请求直接路由至独立鉴权 MCP 网关，避免 307 重定向。"""
-
-        def __init__(self, inner, gateway):
-            self.inner = inner
-            self.gateway = gateway
-
-        async def __call__(self, scope, receive, send):
-            if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/"):
-                return await self.gateway(scope, receive, send)
-            return await self.inner(scope, receive, send)
-
-    app.add_middleware(McpDispatchMiddleware, gateway=mcp_gateway_app)
 
     dist = Path(os.environ.get("FINANCEDESK_STATIC", "frontend/dist")).resolve()
     if (dist / "index.html").is_file():

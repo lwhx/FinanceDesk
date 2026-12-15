@@ -188,7 +188,7 @@ onMounted(() => void load())
       </div>
       <div class="field">
         <label>访问地址（Origin）</label>
-        <n-input v-model:value="webOrigin" :disabled="loading" placeholder="http://192.168.1.10:58765 或 https://desk.example.com" />
+        <n-input v-model:value="webOrigin" :disabled="loading" placeholder="http://192.168.1.10:18765 或 https://desk.example.com" />
         <small class="muted">修改立即生效。若误配导致无法登录，可在宿主机执行 <code>python -m backend.cli reset-origin --origin ...</code> 恢复。</small>
         <n-alert v-if="isPlainHttpWarning" type="warning" :show-icon="false">
           当前为非本机明文 HTTP 地址：会话 Cookie 不启用 Secure 标志，仅建议在局域网或内网隧道环境使用；公网环境请配置 HTTPS 反向代理。

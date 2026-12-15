@@ -92,7 +92,7 @@ def setup_write(request: Request) -> None:
     except ValueError:
         raise HTTPException(403, "csrf_rejected") from None
     host_header = trusted_host(request)
-    if parsed_origin.scheme not in ("http", "https") or not parsed_origin.netloc or (host_header and parsed_origin.netloc != host_header):
+    if parsed_origin.scheme not in ("http", "https") or not parsed_origin.netloc or (host_header and parsed_origin.netloc.lower() != host_header.lower()):
         raise HTTPException(403, "csrf_rejected")
 
 

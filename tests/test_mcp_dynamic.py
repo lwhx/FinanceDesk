@@ -235,10 +235,35 @@ def test_single_container_inprocess_mcp_endpoint_isolation_and_publish(engine):
             "MCP-Protocol-Version": "2025-03-26",
             "Host": "192.168.1.99:18765",
         }
-        # 同端口 /mcp 与 /mcp/ 均可直接访问（无 307）
-        tlist = client.post("/mcp", headers=mcp_headers, json=_rpc("tools/list"), follow_redirects=False)
+        # 同端口 /mcp 与 /mcp/ 均可直接访问（无 307），且具备安全响应头与大小写不敏感 Bearer 鉴权
+        tlist = client.post("/mcp", headers={**mcp_headers, "Authorization": "bearer " + tok}, json=_rpc("tools/list"), follow_redirects=False)
         assert tlist.status_code == 200
+        assert tlist.headers.get("cache-control") == "no-store"
+        assert tlist.headers.get("x-content-type-options") == "nosniff"
         assert [t["name"] for t in tlist.json()["result"]["tools"]] == ["publish_daily_report"]
+
+        # 超大请求体（>4MB）必须被 LimitBody 截断为 413
+        oversized = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            content=b"x" * (4 * 1024 * 1024 + 16),
+            follow_redirects=False,
+        )
+        assert oversized.status_code == 413
+
+        # 日报 Schema 校验失败须写入 publish_logs（validation_failed），供后台展示与监控告警
+        bad_pub = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json=_rpc("tools/call", {"name": "publish_daily_report", "arguments": {"report": {"trade_date": "bad-date"}}}, 9),
+            follow_redirects=False,
+        )
+        assert bad_pub.status_code == 200
+        bad_logs = client.get("/api/v1/publish-logs").json()
+        assert bad_logs[0]["source"] == "mcp"
+        assert bad_logs[0]["status"] == "rejected"
+        assert bad_logs[0]["error_code"] == "validation_failed"
+        assert bad_logs[0]["token_id"] == tid
 
         pub = client.post(
             "/mcp",
