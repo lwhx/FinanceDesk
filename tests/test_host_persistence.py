@@ -28,11 +28,44 @@ def test_gitignore_and_dockerignore_exclude_runtime_directories_and_secrets():
         assert pattern in dockerignore
 
 
-def test_dockerfile_runs_non_root_and_checks_writable_mounts():
+def test_dockerfile_runs_non_root_entrypoint_and_checks_writable_mounts():
     df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "USER 10001:10001" in df
-    assert "test -w" in df or "! -w" in df
-    assert "/data" in df and "/backups" in df
+    assert "useradd --uid 10001" in df
+    assert 'ENTRYPOINT ["python", "-m", "backend.entrypoint"]' in df
+    ep = (ROOT / "backend/entrypoint.py").read_text(encoding="utf-8")
+    assert "APP_UID = 10001" in ep
+    assert "os.setgroups([])" in ep
+    assert "os.setgid(gid)" in ep
+    assert "os.setuid(uid)" in ep
+    assert "followlinks=False" in ep
+    assert "0o700" in ep
+    assert "777" not in ep
+
+
+def test_entrypoint_drop_privileges_order_and_writable_check(tmp_path, monkeypatch):
+    from backend import entrypoint
+
+    calls = []
+    monkeypatch.setattr(entrypoint, "_is_posix_root", lambda: True)
+    monkeypatch.setattr(entrypoint.os, "setgroups", lambda g: calls.append(("setgroups", g)), raising=False)
+    monkeypatch.setattr(entrypoint.os, "setgid", lambda g: calls.append(("setgid", g)), raising=False)
+    monkeypatch.setattr(entrypoint.os, "setuid", lambda u: calls.append(("setuid", u)), raising=False)
+    monkeypatch.setattr(entrypoint.os, "geteuid", lambda: 10001, raising=False)
+    monkeypatch.setattr(entrypoint.os, "getegid", lambda: 10001, raising=False)
+
+    entrypoint.drop_privileges()
+    assert calls == [("setgroups", []), ("setgid", 10001), ("setuid", 10001)]
+
+    writable_dir = tmp_path / "data"
+    writable_dir.mkdir()
+    entrypoint.verify_writable((writable_dir,))
+
+    missing_dir = tmp_path / "missing"
+    try:
+        entrypoint.verify_writable((missing_dir,))
+        assert False, "Expected SystemExit for missing directory"
+    except SystemExit as exc:
+        assert exc.code == 1
 
 
 def test_shell_scripts_use_lf_and_forbid_chmod_777():

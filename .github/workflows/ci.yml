@@ -74,10 +74,17 @@ jobs:
           }
           trap cleanup EXIT
 
-          # 1. 初始化宿主机目录（10001:10001, 0700）并验证重复执行幂等性，再启动单容器
-          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
-          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
+          # 1. 不跑 init_dirs.sh，直接由 root:root (755) 宿主机目录启动，验证自动修权 10001:10001 (700) 且 PID 1 降权为非 root
+          sudo mkdir -p "$SMOKE_DIR/data" "$SMOKE_DIR/backups"
+          sudo chmod 755 "$SMOKE_DIR/data" "$SMOKE_DIR/backups"
           docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci up -d --no-build --wait --wait-timeout 90
+          test "$(sudo stat -c '%u:%g:%a' "$SMOKE_DIR/data")" = "10001:10001:700"
+          test "$(sudo stat -c '%u:%g:%a' "$SMOKE_DIR/backups")" = "10001:10001:700"
+          test "$(docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci exec -T app python -c "import re; print(re.search(r'^Uid:\s+(\d+)', open('/proc/1/status').read(), re.M).group(1))")" = "10001"
+
+          # 验证 init_dirs.sh 重复执行幂等性
+          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
+          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
 
           # 2. 校验宿主机数据库落盘与非 root 属主
           sudo test -f "$SMOKE_DIR/data/financedesk.sqlite3"
@@ -101,7 +108,7 @@ jobs:
           # 5. 验证旧命名卷向宿主机目录的安全迁移与防覆盖保护（含 WAL 模式数据库）
           docker volume create fdmig_archive >/dev/null
           docker volume create fdmig_backups >/dev/null
-          docker run --rm --user 0:0 \
+          docker run --rm --user 0:0 --entrypoint "" \
             -v fdmig_archive:/data \
             -v fdmig_backups:/backups \
             financedesk-ci sh -ec '

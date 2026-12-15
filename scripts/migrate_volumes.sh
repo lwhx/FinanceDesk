@@ -59,7 +59,7 @@ docker volume inspect "$VOL_BACKUPS" >/dev/null 2>&1 && HAS_BACKUPS_VOL=1 || tru
 # 3. 拒绝覆盖已有目标数据（通过只读容器检查，避免宿主机 0700 目录权限导致漏判）
 for sub in data backups; do
   if [[ -d "${TARGET_ABS}/${sub}" ]]; then
-    if ! docker run --rm --user 0:0 -v "${TARGET_ABS}/${sub}:/chk:ro" "$IMAGE" sh -ec 'test -z "$(ls -A /chk)"'; then
+    if ! docker run --rm --user 0:0 --entrypoint "" -v "${TARGET_ABS}/${sub}:/chk:ro" "$IMAGE" sh -ec 'test -z "$(ls -A /chk)"'; then
       echo "ERROR: 目标目录 '${TARGET_ABS}/${sub}' 非空，拒绝覆盖已有数据。请先手工核对或移走目标目录。" >&2
       exit 1
     fi
@@ -81,7 +81,7 @@ mkdir -p "${TARGET_ABS}/data" "${TARGET_ABS}/backups"
 # 4. 迁移前先对旧 archive 卷中的 SQLite 执行一致性备份与完整性校验（兼容 WAL 模式）
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 PRE_BACKUP_NAME="pre-volume-migration-${TS}.sqlite3"
-docker run --rm --user 0:0 \
+docker run --rm --user 0:0 --entrypoint "" \
   -v "${VOL_ARCHIVE}:/src_data:ro" \
   -v "${TARGET_ABS}/backups:/dst_backups" \
   "$IMAGE" python -c "
@@ -111,7 +111,7 @@ else:
 copy_volume() {
   local vol="$1"
   local dst="$2"
-  docker run --rm --user 0:0 \
+  docker run --rm --user 0:0 --entrypoint "" \
     -v "${vol}:/src:ro" \
     -v "${dst}:/dst" \
     "$IMAGE" sh -ec '
@@ -126,7 +126,7 @@ if [[ "$HAS_BACKUPS_VOL" -eq 1 ]]; then
   copy_volume "$VOL_BACKUPS" "${TARGET_ABS}/backups"
 fi
 
-docker run --rm --user 0:0 \
+docker run --rm --user 0:0 --entrypoint "" \
   -v "${TARGET_ABS}/data:/d1" \
   -v "${TARGET_ABS}/backups:/d2" \
   "$IMAGE" sh -ec 'chown 10001:10001 /d1 /d2 && chmod 700 /d1 /d2'

@@ -15,6 +15,5 @@ COPY mcp_server/ mcp_server/
 COPY migrations/ migrations/
 COPY alembic.ini ./
 COPY --from=web /build/dist frontend/dist
-USER 10001:10001
 EXPOSE 8000
-CMD ["sh","-ec","for d in /data /backups; do if [ ! -w \"$d\" ]; then echo \"ERROR: $d is not writable by uid $(id -u):$(id -g). Run scripts/init_dirs.sh or chown 10001:10001 ./data ./backups on the host.\" >&2; exit 1; fi; done; alembic upgrade head && exec uvicorn backend.main:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log"]
+ENTRYPOINT ["python", "-m", "backend.entrypoint"]

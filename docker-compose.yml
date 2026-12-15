@@ -11,7 +11,7 @@ services:
       # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导与限流采信 X-Forwarded-*
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
-      # 宿主机相对路径挂载（相对本 docker-compose.yml 所在目录），首次启动前请执行 scripts/init_dirs.sh 设置 10001:10001 属主
+      # 宿主机相对路径挂载（相对本 docker-compose.yml 所在目录），容器启动时自动修正属主为 10001:10001 并降权运行
       - ./data:/data
       - ./backups:/backups
     ports:
