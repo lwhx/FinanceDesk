@@ -2,11 +2,11 @@
 
 个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，网页不主动采集行情。
 
-> 当前状态：0.1.0 开发版，主要功能已有基础实现。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。
+> 当前状态：0.1.0 开发版，主要功能已有基础实现。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认 Compose 仅包含镜像、端口、数据卷与主加密密钥；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
 
 ## 架构
 
-Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_daily_report`；VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、独立交易账本和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单仓库、前后端分离开发合一部署，MCP 独立运行，Docker Compose。
+Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_daily_report`；VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、加密配置中心、独立交易账本和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单仓库、前后端分离开发合一部署，App 与 MCP 双容器独立运行（MCP 仅只读挂载桥接密钥卷，不挂载数据库卷也不接触主密钥），Docker Compose。
 
 ## 已实现的基础功能
 
@@ -26,6 +26,7 @@ Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_da
 
 - [源码部署与快速开始](docs/QUICKSTART.md)
 - [镜像发布、安装与升级](docs/RELEASE.md)
+- [配置中心与首次安装](docs/SETTINGS.md)
 - [WebDAV 备份与恢复](docs/WEBDAV_BACKUP.md)
 - [交易日志](docs/TRADE_LEDGER.md)
 - [观点验证](docs/OBSERVATION_VERIFICATION.md)

@@ -159,11 +159,14 @@ app_settings = Table("app_settings", metadata,
 
 mcp_tokens = Table("mcp_tokens", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("legacy_id", String(40), nullable=True),
     Column("name", String(100), nullable=False),
+    Column("kind", String(20), nullable=False, server_default="bearer"),
     Column("token_prefix", String(16), nullable=False),
     Column("token_hash", String(64), nullable=False, unique=True),
     Column("status", String(16), nullable=False),
     Column("created_at", String(40), nullable=False),
+    Column("expires_at", String(40), nullable=True),
     Column("last_used_at", String(40), nullable=True),
     Column("revoked_at", String(40), nullable=True))
 Index("ix_mcp_tokens_status", mcp_tokens.c.status, mcp_tokens.c.id)

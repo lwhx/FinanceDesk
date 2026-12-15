@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import insert
 
 from backend.crypto import generate_master_key
-from backend.db import calendar, make_engine, metadata
+from backend.db import calendar, make_engine, metadata, notification_batches
 from backend.main import create_app
 from backend.schemas import SH
 
@@ -26,7 +26,8 @@ def engine(tmp_path):
 def test_notify_and_monitor_settings_hot_reload(engine):
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
     with TestClient(app) as c:
-        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        code = app.state.settings_store.get_setup_code()
+        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
 
         # 初始通道未启用
@@ -82,8 +83,24 @@ def test_notify_and_monitor_settings_hot_reload(engine):
         assert mon2["rules"]["disk_space"] is False
         assert mon2["rules"]["report_missing"] is True
 
-        # 清除 Telegram 凭据后状态立即变为 not_configured
+        # 清除 Telegram 凭据后状态立即变为 not_configured，且队列中旧待发消息被安全标记为 settings_changed 过期
+        with engine.begin() as conn:
+            conn.execute(
+                insert(notification_batches).values(
+                    channel="telegram",
+                    kind="alert",
+                    incident_ids="[1]",
+                    message="old alert",
+                    status="pending",
+                    created_at=1700000000,
+                    next_attempt=1700000000,
+                    attempts=0,
+                )
+            )
         clear_res = c.put("/api/v1/settings/notifications", headers=HEAD, json={"clear_telegram": True})
         assert clear_res.status_code == 200
         assert clear_res.json()["telegram_configured"] is False
         assert c.get("/api/v1/monitor").json()["channels"]["telegram"]["state"] == "not_configured"
+        mon3 = c.get("/api/v1/monitor").json()
+        assert mon3["notifications"][0]["status"] == "expired"
+        assert mon3["notifications"][0]["last_error"] == "settings_changed"

@@ -1,4 +1,5 @@
 """健康检查、首次安装向导与会话认证路由。"""
+import os
 import secrets
 import time
 
@@ -48,6 +49,10 @@ def health(ctx: AppContext = Depends(get_ctx)):
     return {"status": "ok"}
 
 
+def _open_setup_allowed() -> bool:
+    return os.environ.get("FINANCEDESK_ALLOW_OPEN_SETUP", "0").strip() == "1"
+
+
 @router.get("/api/v1/setup/status")
 def setup_status(request: Request, ctx: AppContext = Depends(get_ctx)):
     initialized = ctx.settings_store.is_initialized()
@@ -56,7 +61,7 @@ def setup_status(request: Request, ctx: AppContext = Depends(get_ctx)):
         return {"initialized": True, "require_setup_token": False, "site_name": snap.site_name}
     return {
         "initialized": False,
-        "require_setup_token": bool(ctx.env_setup_token),
+        "require_setup_token": bool(ctx.env_setup_token) or not _open_setup_allowed(),
         "site_name": snap.site_name,
         "detected_origin": request_origin(request),
     }
@@ -68,9 +73,11 @@ def setup_complete(body: SetupInput, request: Request, ctx: AppContext = Depends
         raise HTTPException(404, "setup_closed")
     if not ctx.setup_limiter.allow(client_key(request)):
         raise HTTPException(429, "too_many_attempts")
-    if ctx.env_setup_token:
+    require_code = bool(ctx.env_setup_token) or not _open_setup_allowed()
+    if require_code:
+        expected = ctx.env_setup_token or ctx.settings_store.get_setup_code()
         provided = (body.setup_token or "").strip()
-        if not secrets.compare_digest(provided.encode(), ctx.env_setup_token.encode()):
+        if not provided or not secrets.compare_digest(provided.encode(), expected.encode()):
             raise HTTPException(403, "invalid_setup_token")
     target_origin = body.web_origin or request_origin(request)
     try:

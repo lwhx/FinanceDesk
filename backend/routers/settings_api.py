@@ -92,6 +92,8 @@ class McpSettingsUpdate(BaseModel):
 
 class McpTokenCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+    current_password: str = Field(max_length=500)
 
 
 def _staging_root(ctx: AppContext) -> Path:
@@ -208,8 +210,13 @@ def get_mcp_tokens(
 
 
 @router.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session), Depends(browser_write)])
-def post_mcp_token(body: McpTokenCreate, ctx: AppContext = Depends(get_ctx)):
-    return create_token(ctx.engine, body.name)
+def post_mcp_token(body: McpTokenCreate, request: Request, ctx: AppContext = Depends(get_ctx)):
+    if not ctx.credential_limiter.allow(client_key(request)):
+        raise HTTPException(429, "too_many_attempts")
+    admin = ctx.settings_store.get_admin()
+    if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+        raise HTTPException(403, "invalid_current_password")
+    return create_token(ctx.engine, body.name, expires_in_days=body.expires_in_days)
 
 
 @router.post("/api/v1/settings/mcp/tokens/{token_id}/revoke", dependencies=[Depends(require_session), Depends(browser_write)])

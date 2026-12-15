@@ -12,11 +12,18 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, insert, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .crypto import ConfigCrypto, CryptoError
-from .db import admin_users, app_settings, mcp_tokens, sessions
+from .db import (
+    admin_users,
+    app_settings,
+    mcp_tokens,
+    notification_attempts,
+    notification_batches,
+    sessions,
+)
 from .security import password_hash, token_hash
 
 MONITOR_RULE_KEYS = (
@@ -54,6 +61,7 @@ LEGACY_ENV_KEYS = (
 )
 
 SECRET_KEYS = frozenset({
+    "system.install_nonce",
     "backup.webdav_password",
     "backup.encryption_key",
     "notify.serverchan_sendkey",
@@ -503,6 +511,22 @@ class SettingsStore:
             row = conn.execute(select(admin_users).order_by(admin_users.c.id.asc()).limit(1)).mappings().first()
             return dict(row) if row is not None else None
 
+    def get_setup_code(self) -> str:
+        """获取或生成一次性服务器初始化授权码；系统完成初始化后自动拒绝。"""
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if conn.execute(select(admin_users.c.id).limit(1)).first() is not None:
+                raise SettingsError("already_initialized", status=409)
+            row = conn.execute(
+                select(app_settings.c.value).where(app_settings.c.key == "system.install_nonce")
+            ).scalar_one_or_none()
+            if row:
+                nonce = self.crypto.decrypt("system.install_nonce", row)
+            else:
+                nonce = secrets.token_hex(32)
+                self._upsert_entries(conn, {"system.install_nonce": nonce})
+        return self.crypto.derive_setup_code(nonce)
+
     def create_initial_admin(
         self,
         username: str,
@@ -540,6 +564,8 @@ class SettingsStore:
                     "system.web_origin": clean_origin,
                 },
             )
+            # 初始化完成后立即删除安装 nonce，使一次性初始化授权码永久失效
+            conn.execute(delete(app_settings).where(app_settings.c.key == "system.install_nonce"))
         snap = self.reload()
         self._notify("system", snap)
         return {"username": clean_user, "site_name": clean_site, "timezone": clean_tz, "web_origin": clean_origin}
@@ -781,6 +807,17 @@ class SettingsStore:
 
         new_events = list(current.events) if events is None else validate_events_list(events)
 
+        changed_channels: list[str] = []
+        if current.serverchan_sendkey != new_sc or (current.enabled and not new_enabled):
+            changed_channels.append("serverchan")
+        if (
+            current.telegram_bot_token != new_tg_token
+            or current.telegram_chat_id != new_tg_chat
+            or (current.enabled and not new_enabled)
+        ):
+            changed_channels.append("telegram")
+        events_changed = set(current.events) != set(new_events)
+
         with self.engine.begin() as conn:
             self._upsert_entries(
                 conn,
@@ -793,6 +830,32 @@ class SettingsStore:
                     "notify.events": new_events,
                 },
             )
+            # 安全失效受配置变更影响的旧待发通知队列，避免用旧凭据或过期事件摘要继续投递
+            conds = []
+            if changed_channels:
+                conds.append(notification_batches.c.channel.in_(changed_channels))
+            if events_changed:
+                conds.append(notification_batches.c.kind == "alert")
+            if conds:
+                ts_now = int(datetime.now(timezone.utc).timestamp())
+                criteria = (
+                    notification_batches.c.status.in_(("pending", "sending")),
+                    or_(*conds),
+                )
+                affected = select(notification_batches.c.id).where(*criteria)
+                conn.execute(
+                    update(notification_attempts)
+                    .where(
+                        notification_attempts.c.batch_id.in_(affected),
+                        notification_attempts.c.status == "sending",
+                    )
+                    .values(status="unknown", error_code="settings_changed")
+                )
+                conn.execute(
+                    update(notification_batches)
+                    .where(*criteria)
+                    .values(status="expired", last_error="settings_changed", finished_at=ts_now)
+                )
         snap = self.reload()
         self._notify("notify", snap)
         return self.get_notify_public()

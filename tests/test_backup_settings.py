@@ -34,7 +34,8 @@ def test_webdav_settings_hot_reload_and_test_connection(engine, monkeypatch, tmp
     )
 
     with TestClient(app) as c:
-        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        code = app.state.settings_store.get_setup_code()
+        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
 
         # 初始未配置，立即备份应被拒绝
@@ -131,7 +132,8 @@ def test_webdav_cli_loads_config_from_database(tmp_path, monkeypatch):
     try:
         app = create_app(engine=e, origin=ORIGIN, master_key=key)
         with TestClient(app) as c:
-            assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+            code = app.state.settings_store.get_setup_code()
+            assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
             assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
             assert c.put(
                 "/api/v1/settings/backup",

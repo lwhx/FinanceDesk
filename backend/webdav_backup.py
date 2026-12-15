@@ -34,7 +34,9 @@ SCHEMA_REVISIONS = (
     ("0003_trade_ledger", ("trades",)),
     ("0004_backtests", ("backtest_datasets","backtest_runs")),
     ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
-    ("0006_settings_and_mcp_tokens", ("admin_users","app_settings","mcp_tokens")),
+    ("0006_settings", ("system_settings",)),
+    ("0007_mcp_tokens", ("mcp_tokens",)),
+    ("0008_unify_config_center", ("admin_users","app_settings","mcp_tokens")),
 )
 
 
@@ -157,18 +159,25 @@ def check_database(conn):
     if len(revisions) != 1 or revisions[0][0] not in {r for r,_ in SCHEMA_REVISIONS}:
         raise BackupError("unsupported_backup_schema")
     revision = revisions[0][0]
+    rev_order = [r for r, _ in SCHEMA_REVISIONS]
     for rev, required in SCHEMA_REVISIONS:
         for table in required:
+            # 0008 迁移完成后已移除旧 system_settings 表
+            if table == "system_settings" and revision == "0008_unify_config_center":
+                continue
             if table not in tables:
                 raise BackupError("not_financedesk_database")
+            if table not in metadata.tables:
+                continue
             expected = set(metadata.tables[table].columns.keys())
             if table == "publish_logs":
-                rev_order = [r for r, _ in SCHEMA_REVISIONS]
                 if rev_order.index(revision) < rev_order.index("0005_monitoring"):
                     expected.discard("source")
-                if rev_order.index(revision) < rev_order.index("0006_settings_and_mcp_tokens"):
+                if rev_order.index(revision) < rev_order.index("0008_unify_config_center"):
                     expected.discard("token_id")
                     expected.discard("token_name")
+            if table == "mcp_tokens" and rev_order.index(revision) < rev_order.index("0008_unify_config_center"):
+                expected = {"id", "name", "kind", "token_hash", "created_at"}
             actual = {r[1] for r in conn.execute("PRAGMA table_info(" + table + ")")}
             if not expected.issubset(actual):
                 raise BackupError("not_financedesk_database")
@@ -419,7 +428,7 @@ def restore_to_file(config, name, output, transport=None):
             with conn:
                 conn.execute("DELETE FROM sessions")
                 # Restored notification queues are history, not authorization to resend.
-                if revision in ("0005_monitoring", "0006_settings_and_mcp_tokens"):
+                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens", "0008_unify_config_center"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?

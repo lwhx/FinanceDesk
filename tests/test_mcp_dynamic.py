@@ -1,12 +1,13 @@
 """阶段 5 测试：独立 MCP 服务与 app 桥接卷动态鉴权、Token 创建/吊销/停用及日志溯源。"""
 import json
+from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert
+from sqlalchemy import insert, update
 
 from backend.crypto import generate_master_key
-from backend.db import calendar, make_engine, metadata
+from backend.db import calendar, make_engine, mcp_tokens, metadata
 from backend.main import create_app
 from mcp_server import main as mcp_main
 from test_archive import DAY, HEAD, ORIGIN, report
@@ -61,15 +62,29 @@ def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypa
     monkeypatch.setattr(mcp_main.httpx, "AsyncClient", routed_client)
 
     with TestClient(app) as web, TestClient(mcp_app) as mcp_client:
-        assert web.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        code = app.state.settings_store.get_setup_code()
+        assert web.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
         assert web.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
 
-        # 创建带中文名称的动态 Token
-        created = web.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "Dot 定时投递"})
+        # 创建令牌必须进行管理员密码二次验证
+        bad_pw = web.post(
+            "/api/v1/settings/mcp/tokens",
+            headers=HEAD,
+            json={"name": "Dot 定时投递", "expires_in_days": 30, "current_password": "wrong-password"},
+        )
+        assert bad_pw.status_code == 403 and bad_pw.json()["detail"] == "invalid_current_password"
+
+        # 创建带中文名称和有效期的动态 Token
+        created = web.post(
+            "/api/v1/settings/mcp/tokens",
+            headers=HEAD,
+            json={"name": "Dot 定时投递", "expires_in_days": 30, "current_password": "strong-password-1"},
+        )
         assert created.status_code == 200, created.text
         plain_token = created.json()["token"]
         token_id = created.json()["meta"]["id"]
         assert plain_token.startswith("fdm_")
+        assert created.json()["meta"]["expires_at"] is not None
 
         # 列表接口绝不回显明文或哈希
         toks = web.get("/api/v1/settings/mcp/tokens").json()
@@ -132,24 +147,34 @@ def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypa
         assert logs_after[0]["token_name"] == "Dot 定时投递"
 
 
-def test_mcp_token_limit_and_pagination(engine, monkeypatch):
+def test_mcp_token_limit_expiry_and_pagination(engine, monkeypatch):
     monkeypatch.setattr("backend.mcp_tokens.MAX_ACTIVE_TOKENS", 2)
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
     with TestClient(app) as c:
-        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        code = app.state.settings_store.get_setup_code()
+        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
 
-        t1 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T1"})
-        t2 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T2"})
+        t1 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T1", "expires_in_days": 30, "current_password": "strong-password-1"})
+        t2 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T2", "expires_in_days": None, "current_password": "strong-password-1"})
         assert t1.status_code == 200 and t2.status_code == 200
 
         # 超过上限被拒绝
-        t3 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3"})
+        t3 = c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3", "current_password": "strong-password-1"})
         assert t3.status_code == 409 and t3.json()["detail"] == "mcp_token_limit_reached"
 
-        # 吊销一个后可继续创建，且列表支持分页
-        assert c.post(f"/api/v1/settings/mcp/tokens/{t1.json()['meta']['id']}/revoke", headers=HEAD, json={}).status_code == 200
-        assert c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3"}).status_code == 200
+        # 将 T1 置为已过期：不计入活跃上限，且鉴权必须立即拒绝
+        past = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        with engine.begin() as conn:
+            conn.execute(update(mcp_tokens).where(mcp_tokens.c.id == t1.json()["meta"]["id"]).values(expires_at=past))
+        from backend.mcp_tokens import authorize_token_hash
+        from backend.security import token_hash
+        state, _ = authorize_token_hash(engine, app.state.settings_store, token_hash(t1.json()["token"]))
+        assert state == "unauthorized"
+
+        # T1 过期后释放名额，可创建 T3；列表支持分页并标记 expired=True
+        assert c.post("/api/v1/settings/mcp/tokens", headers=HEAD, json={"name": "T3", "current_password": "strong-password-1"}).status_code == 200
         page1 = c.get("/api/v1/settings/mcp/tokens?limit=2&offset=0").json()
         page2 = c.get("/api/v1/settings/mcp/tokens?limit=2&offset=2").json()
         assert len(page1) == 2 and len(page2) == 1
+        assert page2[0]["expired"] is True

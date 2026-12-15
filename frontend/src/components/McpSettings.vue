@@ -9,10 +9,14 @@ interface McpConfig {
 }
 interface TokenMeta {
   id: number
+  legacy_id?: string | null
   name: string
+  kind?: string
   token_prefix: string
   status: string
+  expired?: boolean
   created_at: string
+  expires_at?: string | null
   last_used_at: string | null
   revoked_at: string | null
 }
@@ -31,6 +35,8 @@ const config = ref<McpConfig>({ enabled: true, public_url: '' })
 const tokens = ref<TokenMeta[]>([])
 const logs = ref<PublishLog[]>([])
 const newTokenName = ref('')
+const expiresInDays = ref<string>('90')
+const currentPassword = ref('')
 const createdPlainToken = ref('')
 
 const saving = ref(false)
@@ -42,6 +48,9 @@ const notice = ref('')
 const errorLabels: Record<string, string> = {
   invalid_public_url: '访问地址必须为合法的 http:// 或 https:// URL',
   invalid_token_name: '令牌名称不能为空且不超过 100 个字符',
+  invalid_token_expiry: '有效期须为 1–3650 之间的整数天数，或留空表示永不过期',
+  invalid_current_password: '管理员当前密码不正确',
+  too_many_attempts: '验证失败次数过多，请稍后再试',
   token_not_found: '目标令牌不存在',
   mcp_token_limit_reached: '有效 MCP 令牌数量已达上限（50 个），请先吊销不再使用的令牌',
   mcp_unreachable: '无法连接到独立 MCP 容器，请确认 mcp 服务已启动且在同一 Docker 网络',
@@ -89,15 +98,32 @@ async function createNewToken() {
     error.value = '请输入令牌名称（例如：Dot 每日复盘）'
     return
   }
+  if (!currentPassword.value) {
+    error.value = '创建令牌需输入管理员当前密码进行二次验证'
+    return
+  }
+  const rawDays = expiresInDays.value.trim()
+  let parsedDays: number | null = null
+  if (rawDays !== '') {
+    const n = Number(rawDays)
+    if (!Number.isInteger(n) || n < 1 || n > 3650) {
+      error.value = '有效期须为 1–3650 之间的整数天数，或留空表示永不过期'
+      return
+    }
+    parsedDays = n
+  }
   creating.value = true
   error.value = ''
   notice.value = ''
   try {
     const res = await api<{ token: string; meta: TokenMeta }>('/settings/mcp/tokens', {
       name: newTokenName.value.trim(),
+      expires_in_days: parsedDays,
+      current_password: currentPassword.value,
     })
     createdPlainToken.value = res.token
     newTokenName.value = ''
+    currentPassword.value = ''
     tokens.value = [res.meta, ...tokens.value]
     notice.value = '已创建新 MCP Token。明文仅展示这一次，请立即复制保存。'
   } catch (e) {
@@ -199,25 +225,28 @@ onMounted(() => void load())
   </n-card>
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
-    <form class="create-row" @submit.prevent="createNewToken">
+    <form class="create-grid" @submit.prevent="createNewToken">
       <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
+      <n-input v-model:value="expiresInDays" size="small" placeholder="有效天数（默认 90，留空永不过期）" />
+      <n-input type="password" v-model:value="currentPassword" size="small" show-password-on="click" autocomplete="current-password" placeholder="管理员当前密码（二次确认）" />
       <n-button type="primary" size="small" attr-type="submit" :loading="creating">创建新令牌</n-button>
     </form>
     <div v-if="tokens.length" class="table-scroll">
       <table>
         <thead>
-          <tr><th>名称</th><th>前缀</th><th>状态</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr>
+          <tr><th>名称</th><th>前缀</th><th>状态</th><th>创建时间</th><th>到期时间</th><th>最近使用</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in tokens" :key="t.id">
             <td>{{ t.name }}</td>
             <td><code>{{ t.token_prefix }}...</code></td>
             <td>
-              <n-tag size="small" :type="t.status === 'active' ? 'success' : 'default'">
-                {{ t.status === 'active' ? '有效' : '已吊销' }}
+              <n-tag size="small" :type="t.status === 'active' && !t.expired ? 'success' : t.expired ? 'warning' : 'default'">
+                {{ t.status !== 'active' ? '已吊销' : t.expired ? '已过期' : '有效' }}
               </n-tag>
             </td>
             <td>{{ fmtTime(t.created_at) }}</td>
+            <td>{{ t.expires_at ? fmtTime(t.expires_at) : '永不过期' }}</td>
             <td>{{ fmtTime(t.last_used_at) }}</td>
             <td>
               <n-button v-if="t.status === 'active'" size="tiny" type="error" :loading="revokingId === t.id" @click="revoke(t.id, t.name)">吊销</n-button>
@@ -255,8 +284,9 @@ onMounted(() => void load())
 .toggle-row { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field label { font-size: 13px; font-weight: 500; }
-.inline-row, .create-row { display: flex; gap: 8px; align-items: center; }
-.create-row { margin-bottom: 12px; max-width: 480px; }
+.inline-row { display: flex; gap: 8px; align-items: center; }
+.create-grid { display: grid; grid-template-columns: 1.2fr 0.9fr 1fr auto; gap: 8px; margin-bottom: 12px; align-items: center; }
+@media (max-width: 820px) { .create-grid { grid-template-columns: 1fr; } }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .token-banner { display: flex; flex-direction: column; gap: 8px; }
 .mono-box { display: block; padding: 8px; border-radius: 5px; background: var(--bg); font-family: monospace; word-break: break-all; }

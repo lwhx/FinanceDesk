@@ -61,6 +61,8 @@ jobs:
           echo "::add-mask::$FINANCEDESK_MASTER_KEY"
           trap 'docker compose -p financedesk-ci logs --no-color; docker compose -p financedesk-ci down -v --remove-orphans' EXIT
           docker compose -p financedesk-ci up -d --no-build --wait --wait-timeout 90
+          export SMOKE_SETUP_CODE="$(docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code)"
+          echo "::add-mask::$SMOKE_SETUP_CODE"
           python3 scripts/smoke_compose.py
           docker compose -p financedesk-ci restart app mcp
           python3 scripts/smoke_compose.py --verify-persistence

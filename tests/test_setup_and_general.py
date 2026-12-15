@@ -25,12 +25,12 @@ def test_missing_master_key_refuses_startup(engine, monkeypatch):
         create_app(engine=engine, origin=ORIGIN)
 
 
-def test_first_time_setup_without_token_and_permanent_lock(engine):
+def test_first_time_setup_with_cli_setup_code_and_permanent_lock(engine):
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
     with TestClient(app) as c:
         status = c.get("/api/v1/setup/status").json()
         assert status["initialized"] is False
-        assert status["require_setup_token"] is False
+        assert status["require_setup_token"] is True
 
         # 未初始化时登录应提示 setup_required
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "x"}).status_code == 409
@@ -43,7 +43,21 @@ def test_first_time_setup_without_token_and_permanent_lock(engine):
             json={"username": "admin", "password": "strong-password-1"},
         ).status_code == 403
 
-        # 正常完成初始化
+        # 未提供一次性服务器授权码或授权码错误均应返回 403（防抢注）
+        assert c.post(
+            "/api/v1/setup",
+            headers=HEAD,
+            json={"username": "founder", "password": "strong-password-1"},
+        ).status_code == 403
+        assert c.post(
+            "/api/v1/setup",
+            headers=HEAD,
+            json={"username": "founder", "password": "strong-password-1", "setup_token": "wrong-code"},
+        ).status_code == 403
+
+        # 通过服务端派生的一次性授权码完成初始化
+        code = app.state.settings_store.get_setup_code()
+        assert len(code) == 32
         res = c.post(
             "/api/v1/setup",
             headers=HEAD,
@@ -53,20 +67,23 @@ def test_first_time_setup_without_token_and_permanent_lock(engine):
                 "timezone": "Asia/Singapore",
                 "site_name": "AlphaDesk",
                 "web_origin": ORIGIN,
+                "setup_token": code,
             },
         )
         assert res.status_code == 200, res.text
         assert res.json()["username"] == "founder"
 
-        # 初始化完成后永久关闭入口
+        # 初始化完成后永久关闭入口，且授权码自动失效
         status2 = c.get("/api/v1/setup/status").json()
         assert status2["initialized"] is True
         assert status2["site_name"] == "AlphaDesk"
         assert c.post(
             "/api/v1/setup",
             headers=HEAD,
-            json={"username": "hacker", "password": "strong-password-2"},
+            json={"username": "hacker", "password": "strong-password-2", "setup_token": code},
         ).status_code == 404
+        with pytest.raises(Exception, match="already_initialized"):
+            app.state.settings_store.get_setup_code()
 
         # 使用新创建的管理员账号登录
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "founder", "password": "strong-password-1"}).status_code == 200
@@ -103,8 +120,9 @@ def test_setup_with_optional_setup_token(engine):
 
 def test_general_settings_dynamic_origin_and_admin_credential_rotation(engine):
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    code = app.state.settings_store.get_setup_code()
     with TestClient(app) as c:
-        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "password-one-123"}).status_code == 200
+        assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "password-one-123", "setup_token": code}).status_code == 200
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "password-one-123"}).status_code == 200
 
         # 修改站点名称、时区和访问地址
@@ -180,12 +198,13 @@ def test_plain_http_lan_origin_allowed_and_per_source_rate_limit(engine, monkeyp
     lan_origin = "http://192.168.1.50:58765"
     lan_head = {"Origin": lan_origin, "X-FinanceDesk": "1"}
     app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    code = app.state.settings_store.get_setup_code()
     with TestClient(app) as c:
         # 放开局域网/纯 HTTP 地址初始化
         res = c.post(
             "/api/v1/setup",
             headers=HEAD,
-            json={"username": "admin", "password": "strong-password-1", "web_origin": lan_origin},
+            json={"username": "admin", "password": "strong-password-1", "web_origin": lan_origin, "setup_token": code},
         )
         assert res.status_code == 200
         assert res.json()["web_origin"] == lan_origin

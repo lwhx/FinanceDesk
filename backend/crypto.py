@@ -1,6 +1,8 @@
 """配置中心敏感字段加密模块（HKDF-SHA256 + AES-256-GCM + AAD）。"""
 import base64
 import binascii
+import hashlib
+import hmac
 import os
 import secrets
 
@@ -14,6 +16,7 @@ NONCE_SIZE = 12
 TAG_SIZE = 16
 KEY_SIZE = 32
 CONFIG_INFO = b"financedesk-config-v1"
+SETUP_INFO = b"financedesk-setup-code-v1"
 
 
 class CryptoError(Exception):
@@ -66,6 +69,16 @@ class ConfigCrypto:
             info=CONFIG_INFO,
         ).derive(bytes(master_key))
         self._aead = AESGCM(dek)
+        self._setup_key = HKDF(
+            algorithm=hashes.SHA256(),
+            length=KEY_SIZE,
+            salt=None,
+            info=SETUP_INFO,
+        ).derive(bytes(master_key))
+
+    def derive_setup_code(self, nonce: str) -> str:
+        """基于独立子密钥与安装 nonce 派生 32 位一次性初始化授权码。"""
+        return hmac.new(self._setup_key, ("setup/v1/" + nonce).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
     @classmethod
     def from_raw(cls, raw: str) -> "ConfigCrypto":

@@ -62,7 +62,7 @@ async function submit() {
     return
   }
   if (props.requireSetupToken && !setupToken.value.trim()) {
-    error.value = '请填写服务器环境变量中的初始化令牌'
+    error.value = '请填写服务器一次性初始化授权码（通过 CLI setup-code 获取）'
     return
   }
   busy.value = true
@@ -120,8 +120,9 @@ async function submit() {
         </n-alert>
 
         <template v-if="requireSetupToken">
-          <label>初始化令牌（FINANCEDESK_SETUP_TOKEN）</label>
-          <n-input type="password" v-model:value="setupToken" show-password-on="click" placeholder="填写部署时配置的初始化令牌" />
+          <label>服务器初始化授权码（防抢注）</label>
+          <n-input type="password" v-model:value="setupToken" show-password-on="click" placeholder="输入一次性初始化授权码" />
+          <p class="muted small">在服务器执行 <code>docker compose exec app python -m backend.cli setup-code</code> 获取（或使用部署时设置的 <code>FINANCEDESK_SETUP_TOKEN</code>），初始化完成后自动失效。</p>
         </template>
 
         <n-alert v-if="error" type="error" :show-icon="false">{{ error }}</n-alert>

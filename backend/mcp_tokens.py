@@ -1,8 +1,8 @@
-"""动态 MCP Token 管理与容器间桥接密钥工具。"""
+"""动态 MCP Token 管理（支持有效期、吊销、上限控制与容器间桥接密钥）。"""
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import insert, select, update
@@ -19,6 +19,15 @@ MAX_ACTIVE_TOKENS = 50
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _is_expired(expires_at: str | None, now: datetime) -> bool:
+    if not expires_at:
+        return False
+    try:
+        return datetime.fromisoformat(expires_at) <= now
+    except ValueError:
+        return True
 
 
 def resolve_app_bridge_token(explicit: str | None = None, bridge_file: str | None = None) -> str:
@@ -43,7 +52,6 @@ def resolve_app_bridge_token(explicit: str | None = None, bridge_file: str | Non
                 fh.write(token)
             os.replace(tmp, key_path)
     except OSError:
-        # 本地开发或测试无 /run/bridge 卷时静默回退至进程内存令牌
         pass
     return token
 
@@ -66,14 +74,18 @@ def read_mcp_bridge_token(bridge_file: str | None = None) -> str:
 def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
+    now = _utc_now()
     with engine.connect() as conn:
         rows = conn.execute(
             select(
                 mcp_tokens.c.id,
+                mcp_tokens.c.legacy_id,
                 mcp_tokens.c.name,
+                mcp_tokens.c.kind,
                 mcp_tokens.c.token_prefix,
                 mcp_tokens.c.status,
                 mcp_tokens.c.created_at,
+                mcp_tokens.c.expires_at,
                 mcp_tokens.c.last_used_at,
                 mcp_tokens.c.revoked_at,
             )
@@ -81,41 +93,58 @@ def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
             .limit(limit)
             .offset(offset)
         ).mappings()
-        return [dict(r) for r in rows]
+        result = []
+        for r in rows:
+            item = dict(r)
+            item["expired"] = item["status"] == "active" and _is_expired(item["expires_at"], now)
+            result.append(item)
+        return result
 
 
-def create_token(engine, name: str) -> dict:
+def create_token(engine, name: str, expires_in_days: int | None = 90) -> dict:
     clean = (name or "").strip()
-    if not clean or len(clean) > 100:
+    if not clean or len(clean) > 100 or any(ord(c) < 32 for c in clean):
         raise SettingsError("invalid_token_name")
+    if expires_in_days is not None:
+        if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not 1 <= expires_in_days <= 3650:
+            raise SettingsError("invalid_token_expiry")
     raw = "fdm_" + secrets.token_urlsafe(48)
     prefix = raw[:12]
     digest = token_hash(raw)
-    now = _utc_now().isoformat()
+    now = _utc_now()
+    now_iso = now.isoformat()
+    expires_iso = (now + timedelta(days=expires_in_days)).isoformat() if expires_in_days is not None else None
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        active_count = len(
-            conn.execute(select(mcp_tokens.c.id).where(mcp_tokens.c.status == "active")).all()
-        )
-        if active_count >= MAX_ACTIVE_TOKENS:
+        active_rows = conn.execute(
+            select(mcp_tokens.c.id, mcp_tokens.c.expires_at).where(mcp_tokens.c.status == "active")
+        ).mappings().all()
+        live_count = sum(1 for r in active_rows if not _is_expired(r["expires_at"], now))
+        if live_count >= MAX_ACTIVE_TOKENS:
             raise SettingsError("mcp_token_limit_reached", status=409)
         token_id = conn.execute(
             insert(mcp_tokens).values(
                 name=clean,
+                kind="bearer",
                 token_prefix=prefix,
                 token_hash=digest,
                 status="active",
-                created_at=now,
+                created_at=now_iso,
+                expires_at=expires_iso,
             )
         ).inserted_primary_key[0]
     return {
         "token": raw,
         "meta": {
             "id": token_id,
+            "legacy_id": None,
             "name": clean,
+            "kind": "bearer",
             "token_prefix": prefix,
             "status": "active",
-            "created_at": now,
+            "expired": False,
+            "created_at": now_iso,
+            "expires_at": expires_iso,
             "last_used_at": None,
             "revoked_at": None,
         },
@@ -141,7 +170,7 @@ def revoke_token(engine, token_id: int) -> dict:
 
 
 def authorize_token_hash(engine, settings_store, digest: str) -> tuple[str, dict | None]:
-    """实时校验 MCP 开关与令牌哈希，返回 ('ok'|'disabled'|'unauthorized', token_info)。"""
+    """实时校验 MCP 开关、令牌哈希、吊销状态及有效期，返回 ('ok'|'disabled'|'unauthorized', token_info)。"""
     if not settings_store.snapshot().mcp.enabled:
         return "disabled", None
     if not isinstance(digest, str) or not HEX64_RE.fullmatch(digest):
@@ -149,11 +178,15 @@ def authorize_token_hash(engine, settings_store, digest: str) -> tuple[str, dict
     now = _utc_now()
     with engine.begin() as conn:
         row = conn.execute(
-            select(mcp_tokens.c.id, mcp_tokens.c.name, mcp_tokens.c.status, mcp_tokens.c.last_used_at).where(
-                mcp_tokens.c.token_hash == digest
-            )
+            select(
+                mcp_tokens.c.id,
+                mcp_tokens.c.name,
+                mcp_tokens.c.status,
+                mcp_tokens.c.expires_at,
+                mcp_tokens.c.last_used_at,
+            ).where(mcp_tokens.c.token_hash == digest)
         ).mappings().one_or_none()
-        if row is None or row["status"] != "active":
+        if row is None or row["status"] != "active" or _is_expired(row["expires_at"], now):
             return "unauthorized", None
         should_touch = True
         if row["last_used_at"]:

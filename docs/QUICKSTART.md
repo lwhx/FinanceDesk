@@ -4,22 +4,22 @@
 
 ## 1. 本地或 VPS 启动
 
-在仓库目录执行（需要 Docker Compose v2）：
+正式部署直接拉取预构建镜像，无需下载源码或本地构建（本地源码开发可使用 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`）：
 
 ```sh
 cp .env.example .env
-docker build -t financedesk:local .
-docker run --rm financedesk:local python -m backend.cli keygen
+docker run --rm ghcr.io/lwhx/financedesk:latest python -m backend.cli keygen
 ```
-将生成的 32 字节 Base64URL 密钥填入 `.env` 中的 `FINANCEDESK_MASTER_KEY`（纯内存用于加密数据库中的敏感业务凭据，不落盘 `/data`）。若公网首次部署，可选配置 `FINANCEDESK_SETUP_TOKEN`（至少 16 位）以防初始化向导被抢注。
+将生成的 32 字节 Base64URL 密钥填入 `.env` 中的 `FINANCEDESK_MASTER_KEY`（纯内存用于加密数据库中的敏感业务凭据，不落盘 `/data`）。
 
 ```sh
 chmod 600 .env
-docker compose up -d
-docker compose ps
+docker compose pull app mcp
+docker compose up -d --no-build --wait
+docker compose exec app python -m backend.cli setup-code
 ```
 
-首次打开浏览器访问 `http://localhost:8080` 将自动进入 **FinanceDesk 初始化设置** 向导，创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。
+首次打开浏览器访问 `http://localhost:8080` 将自动进入 **FinanceDesk 初始化设置** 向导，输入上方 CLI 输出的一次性初始化授权码并创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭且授权码立即失效。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。详见 [配置中心与首次安装指南](SETTINGS.md)。
 
 默认 Web 仅监听 `127.0.0.1:8080`，MCP 仅监听 `127.0.0.1:8081`。`mcp` 容器仅只读挂载专用桥接密钥卷，不挂载数据库卷也不接触 `FINANCEDESK_MASTER_KEY`。
 

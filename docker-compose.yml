@@ -1,17 +1,17 @@
 name: financedesk
 services:
   app:
-    build: .
-    image: ${FINANCEDESK_IMAGE:-financedesk:local}
+    image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
     restart: unless-stopped
     environment:
       # 唯一必需密钥：用于加密 SQLite 中的敏感业务配置（不落盘 /data），使用 python -m backend.cli keygen 生成
       FINANCEDESK_MASTER_KEY: ${FINANCEDESK_MASTER_KEY:?Set FINANCEDESK_MASTER_KEY}
-      # 可选：公网首次部署时设置（>=16位）防止初始化向导被抢先注册；完成后可移除
+      # 可选：自定义首次初始化授权码（>=16位）；未设置时默认通过 CLI `python -m backend.cli setup-code` 获取一次性授权码
       FINANCEDESK_SETUP_TOKEN: ${FINANCEDESK_SETUP_TOKEN:-}
-      # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导采信 X-Forwarded-Host / X-Forwarded-Proto
+      # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导与限流采信 X-Forwarded-*
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
+      # 保持 archive / backups 卷名以确保旧版升级无缝延续数据；
       # 如需宿主机目录挂载，可改为 ./data:/data 与 ./backups:/backups（需确保目录属主为 10001:10001）
       - archive:/data
       - backups:/backups
@@ -26,7 +26,7 @@ services:
       start_period: 20s
 
   mcp:
-    image: ${FINANCEDESK_IMAGE:-financedesk:local}
+    image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
     restart: unless-stopped
     command: ["uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     environment:

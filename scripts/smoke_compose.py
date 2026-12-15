@@ -92,7 +92,9 @@ def main():
     if not verify_persistence:
         status = obj(WEB + "/api/v1/setup/status")
         assert status["initialized"] is False
-        setup_res = obj(
+        assert status["require_setup_token"] is True
+        # 未提供授权码必须拒绝，验证防抢注
+        request(
             WEB + "/api/v1/setup",
             {
                 "username": "admin",
@@ -103,12 +105,27 @@ def main():
             },
             setup_csrf,
             browser,
+            expected=403,
+        )
+        setup_code = os.environ["SMOKE_SETUP_CODE"].strip()
+        setup_res = obj(
+            WEB + "/api/v1/setup",
+            {
+                "username": "admin",
+                "password": "compose-smoke-password",
+                "timezone": "Asia/Shanghai",
+                "web_origin": ORIGIN,
+                "site_name": "FinanceDesk",
+                "setup_token": setup_code,
+            },
+            setup_csrf,
+            browser,
         )
         assert setup_res["success"] is True
         # 初始化完成后立即永久关闭
         request(
             WEB + "/api/v1/setup",
-            {"username": "other", "password": "compose-smoke-password"},
+            {"username": "other", "password": "compose-smoke-password", "setup_token": setup_code},
             setup_csrf,
             browser,
             expected=404,
@@ -117,7 +134,12 @@ def main():
     login()
 
     if not verify_persistence:
-        created = obj(WEB + "/api/v1/settings/mcp/tokens", {"name": "CI Smoke Token"}, csrf, browser)
+        created = obj(
+            WEB + "/api/v1/settings/mcp/tokens",
+            {"name": "CI Smoke Token", "expires_in_days": 90, "current_password": "compose-smoke-password"},
+            csrf,
+            browser,
+        )
         mcp_token = created["token"]
         TOKEN_STATE_FILE.write_text(mcp_token, encoding="utf-8")
     else:

@@ -10,10 +10,10 @@ from pathlib import Path
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from .crypto import generate_master_key
+from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env
 from .db import admin_users, app_settings, db_path, make_engine, sessions
 from .security import password_hash
-from .settings import validate_origin, validate_password_strength, validate_username
+from .settings import SettingsError, SettingsStore, validate_origin, validate_password_strength, validate_username
 
 
 def _utc_now() -> str:
@@ -24,6 +24,7 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m backend.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("keygen", help="生成 FINANCEDESK_MASTER_KEY（32 字节 Base64URL）")
+    sub.add_parser("setup-code", help="获取一次性首次初始化授权码（完成后自动失效）")
     sub.add_parser("hash-password", help="生成 scrypt 密码哈希（兼容旧版工具）")
 
     backup = sub.add_parser("backup", help="执行本地 SQLite 一致性快照备份")
@@ -38,6 +39,21 @@ def main():
     args = parser.parse_args()
     if args.command == "keygen":
         print(generate_master_key())
+        return
+
+    if args.command == "setup-code":
+        try:
+            crypto = ConfigCrypto(master_key_from_env())
+        except CryptoError as exc:
+            raise SystemExit(f"Configure FINANCEDESK_MASTER_KEY first ({exc.code})") from None
+        engine = make_engine()
+        try:
+            store = SettingsStore(engine, crypto)
+            print(store.get_setup_code())
+        except SettingsError as exc:
+            raise SystemExit(exc.code) from None
+        finally:
+            engine.dispose()
         return
 
     if args.command == "hash-password":
