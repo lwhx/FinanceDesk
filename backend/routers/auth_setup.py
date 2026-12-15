@@ -17,6 +17,7 @@ from .deps import (
     browser_write,
     client_key,
     get_ctx,
+    is_secure_request,
     request_origin,
     require_session,
     setup_write,
@@ -109,7 +110,7 @@ def login(body: Login, request: Request, response: Response, ctx: AppContext = D
     with ctx.engine.begin() as conn:
         conn.execute(delete(sessions).where(sessions.c.expires_at <= int(time.time())))
         conn.execute(insert(sessions).values(token_hash=token_hash(token), expires_at=int(time.time()) + 86400))
-    secure = ctx.current_origin().startswith("https://")
+    secure = is_secure_request(request)
     response.set_cookie(
         COOKIE,
         token,
@@ -134,9 +135,9 @@ def session(_=Depends(require_session), ctx: AppContext = Depends(get_ctx)):
 
 
 @router.post("/api/v1/logout", dependencies=[Depends(browser_write)])
-def logout(response: Response, token=Depends(require_session), ctx: AppContext = Depends(get_ctx)):
+def logout(request: Request, response: Response, token=Depends(require_session), ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.begin() as conn:
         conn.execute(delete(sessions).where(sessions.c.token_hash == token_hash(token)))
-    secure = ctx.current_origin().startswith("https://")
+    secure = is_secure_request(request)
     response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
     return {"success": True}

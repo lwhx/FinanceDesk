@@ -76,8 +76,35 @@ def get_ctx(request: Request) -> AppContext:
     return request.app.state.ctx
 
 
+def is_secure_request(request: Request) -> bool:
+    """判断当前浏览器请求是否经由 HTTPS 访问，用于动态设置 Cookie 的 Secure 属性。"""
+    if trusted_scheme(request) == "https":
+        return True
+    return request.headers.get("origin", "").strip().lower().startswith("https://")
+
+
 def browser_write(request: Request, ctx: AppContext = Depends(get_ctx)) -> None:
-    if request.headers.get("origin") != ctx.current_origin() or request.headers.get("x-financedesk") != "1":
+    """同源 CSRF 校验：要求自定义头 X-FinanceDesk=1，且 Origin 匹配配置值或与可信 Host 同源。"""
+    if request.headers.get("x-financedesk") != "1":
+        raise HTTPException(403, "csrf_rejected")
+    req_origin = request.headers.get("origin", "").strip().rstrip("/")
+    if not req_origin:
+        raise HTTPException(403, "csrf_rejected")
+    if req_origin.lower() == ctx.current_origin().lower():
+        return
+    if ctx.force_origin:
+        raise HTTPException(403, "csrf_rejected")
+    try:
+        parsed_origin = urlsplit(req_origin)
+    except ValueError:
+        raise HTTPException(403, "csrf_rejected") from None
+    host_header = trusted_host(request)
+    if (
+        parsed_origin.scheme not in ("http", "https")
+        or not parsed_origin.netloc
+        or not host_header
+        or parsed_origin.netloc.lower() != host_header.lower()
+    ):
         raise HTTPException(403, "csrf_rejected")
 
 

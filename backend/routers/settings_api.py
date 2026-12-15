@@ -19,6 +19,7 @@ from .deps import (
     browser_write,
     client_key,
     get_ctx,
+    is_secure_request,
     require_session,
 )
 
@@ -167,7 +168,7 @@ def change_admin_username(
     if admin is None or not verify_password(body.current_password, admin["password_hash"]):
         raise HTTPException(401, "invalid_credentials")
     new_user = ctx.settings_store.update_admin_username(body.new_username)
-    secure = ctx.current_origin().startswith("https://")
+    secure = is_secure_request(request)
     response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
     return {"success": True, "username": new_user, "relogin_required": True}
 
@@ -185,7 +186,7 @@ def change_admin_password(
     if admin is None or not verify_password(body.current_password, admin["password_hash"]):
         raise HTTPException(401, "invalid_credentials")
     ctx.settings_store.update_admin_password(body.new_password)
-    secure = ctx.current_origin().startswith("https://")
+    secure = is_secure_request(request)
     response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
     return {"success": True, "relogin_required": True}
 
