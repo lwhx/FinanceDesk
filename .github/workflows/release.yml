@@ -167,7 +167,7 @@ jobs:
           ref: ${{ needs.validate.outputs.commit }}
       - name: Package deployment files (no credentials)
         run: |
-          tar -czf financedesk-deploy.tar.gz docker-compose.yml .env.example deploy README.md docs examples
+          tar -czf financedesk-deploy.tar.gz docker-compose.yml docker-compose.legacy.yml .env.example deploy README.md docs examples
           sha256sum financedesk-deploy.tar.gz > financedesk-deploy.tar.gz.sha256
       - name: Create GitHub release
         env:

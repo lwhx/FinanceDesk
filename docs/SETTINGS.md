@@ -17,7 +17,7 @@ WEB_ORIGIN 必须准确匹配实际浏览器访问源，公网需 HTTPS；不可
 没有旧部署的用户不使用 docker-compose.legacy.yml。已创建新配置库后旧环境变量不会重复迁移。旧内部桥接独立可吊销，旧静态 bearer 如未曾注入 app 则不能自动导入；迁移完成应关闭桥接并重新生成新 Token。
 
 ## 安全与备份
-配置值 AES-256-GCM 加密，记录名与修订号作为关联数据；每次写入随机 nonce。配置主密钥在数据库旁 `financedesk.sqlite3.settings-key`（0600），SQLite 快照不包含该文件。务必独立保存加密离线副本；跨服务器恢复时将匹配密钥恢复到数据卷并赋予 UID 10001 权限。缺失或错误密钥时拒绝启动，不会自动重置账号。WebDAV 备份密钥是不同密钥。恢复旧数据库应重新创建 MCP Token，已恢复的 Token 与旧桥接凭据全部吊销，旧登录会话和未完成通知不复用。
+配置值 AES-256-GCM 加密，记录名与修订号作为关联数据；每次写入随机 nonce。配置主密钥在数据库旁 `financedesk.sqlite3.settings-key`（0600），SQLite 快照不包含该文件。务必独立保存加密离线副本（可用 `docker compose cp app:/data/financedesk.sqlite3.settings-key ./financedesk.sqlite3.settings-key` 导出到受保护目录，再限制文件权限并离线加密保存）；跨服务器恢复时将匹配密钥恢复到数据卷并赋予 UID 10001 权限。缺失或错误密钥时拒绝启动，不会自动重置账号。WebDAV 备份密钥是不同密钥。恢复旧数据库应重新创建 MCP Token，已恢复的 Token 与旧桥接凭据全部吊销，旧登录会话和未完成通知不复用。
 
 ## 网页设置
 - 系统管理 → 管理员与基础设置：账号、密码；访问源与业务时区只读显示。

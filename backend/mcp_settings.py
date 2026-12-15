@@ -79,7 +79,7 @@ class MCPSettings:
                 return
             bearer=os.environ.get("MCP_BEARER_TOKEN","")
             legacy=valid_legacy_secret(self.internal_token)
-            imported=valid_legacy_secret(bearer) and not secrets.compare_digest(bearer,self.internal_token)
+            imported=valid_legacy_secret(bearer) and not secrets.compare_digest(bearer.encode(),self.internal_token.encode())
             self.store.write(conn,"mcp",{"enabled":bool(legacy or imported),
                                            "public_url":self.origin+"/mcp"})
             now=int(time.time())
