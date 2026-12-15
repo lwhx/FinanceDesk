@@ -46,23 +46,3 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
-
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["public-mcp"]
-    restart: unless-stopped
-    environment:
-      MCP_DOMAIN: ${MCP_DOMAIN:-mcp.example.invalid}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - mcp
-
-volumes:
-  caddy_data:
-  caddy_config:

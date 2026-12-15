@@ -21,7 +21,7 @@
 
 ## 使用 main 最新镜像（latest 发布成功后）
 
-从 main 获取 `docker-compose.yml`、`.env.example`、`deploy/Caddyfile`（可选公网 MCP 代理）。仅需生成唯一主加密密钥 `FINANCEDESK_MASTER_KEY` 写入 `.env`，并设置：
+从 main 获取 `docker-compose.yml`、`.env.example` 与 `scripts/`。仅需生成唯一主加密密钥 `FINANCEDESK_MASTER_KEY` 写入 `.env`，并设置：
 
 ```dotenv
 FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
@@ -73,7 +73,7 @@ docker compose ps
 保留同一 Compose 项目名、原 `.env`（含 `FINANCEDESK_MASTER_KEY`）及历史数据，先读新版本发布说明，检查新旧数据库兼容性：
 
 1. 在旧版本运行期间使用 WebDAV 已验证备份或本地一致性备份；把本地备份安全保存到异机，并保留旧镜像引用与配置。确认可恢复，而不仅是备份命令返回成功。
-2. 暂停 Dot 的投递。进入维护窗口，停止 `app`、`mcp`。备份配置文件；只更新经过审核的 Compose 配置、deploy 文件和 `FINANCEDESK_IMAGE`，不覆盖现有 `.env`。
+2. 暂停 Dot 的投递。进入维护窗口，停止 `app`、`mcp`。备份配置文件；只更新经过审核的 Compose 配置、脚本和 `FINANCEDESK_IMAGE`，不覆盖现有 `.env`。
 3. 若从旧版 Docker 命名卷（`financedesk_archive`、`financedesk_backups`、`financedesk_mcp_bridge`）升级到宿主机相对路径挂载，先执行迁移脚本（自动先做一致性备份、保留权限与旧卷、不覆盖已有目标数据）：
    ```sh
    bash scripts/migrate_volumes.sh --project financedesk

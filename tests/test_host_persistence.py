@@ -5,7 +5,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_compose_uses_host_relative_bind_mounts_and_keeps_caddy_volumes():
+def test_compose_uses_host_relative_bind_mounts_without_caddy():
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "- ./data:/data" in text
     assert "- ./backups:/backups" in text
@@ -13,16 +13,13 @@ def test_compose_uses_host_relative_bind_mounts_and_keeps_caddy_volumes():
     assert "- ./mcp_bridge:/run/bridge:ro" in text
     assert "${WEB_PORT:-18765}:8000" in text
     assert "${MCP_PORT:-18766}:8001" in text
-    # 确保不再使用旧命名卷挂载或声明
+    # 确保不再使用旧命名卷挂载或内置 Caddy 服务
     assert "- archive:/data" not in text
     assert "- backups:/backups" not in text
     assert "- mcp_bridge:/run/bridge" not in text
-    volumes_section = text.split("\nvolumes:\n", 1)[1]
-    assert "archive:" not in volumes_section
-    assert "backups:" not in volumes_section
-    assert "mcp_bridge:" not in volumes_section
-    assert "caddy_data:" in volumes_section
-    assert "caddy_config:" in volumes_section
+    assert "\n  caddy:\n" not in text
+    assert "caddy_data:" not in text
+    assert "\nvolumes:\n" not in text
 
 
 def test_gitignore_and_dockerignore_exclude_runtime_directories_and_secrets():

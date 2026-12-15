@@ -65,7 +65,6 @@ jobs:
           MIG_DIR="$RUNNER_TEMP/migrate-smoke"
           mkdir -p "$SMOKE_DIR" "$MIG_DIR"
           cp docker-compose.yml "$SMOKE_DIR/"
-          cp -r deploy "$SMOKE_DIR/"
 
           cleanup() {
             docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci logs --no-color || true

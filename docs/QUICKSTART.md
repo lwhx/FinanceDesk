@@ -45,11 +45,10 @@ docker compose exec app python -m backend.cli setup-code
 服务入口 `/mcp`，仅开放 `publish_daily_report(report)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销与启停均即时生效）；动态令牌鉴权尚**不是 ChatGPT OAuth、令牌续期或 Dot 定时任务无人值守兼容性的证明**。
 可用 MCP Inspector 或兼容客户端测试，HTTP 请求携带 `Authorization: Bearer <网页生成的 fdm_... 令牌>`。独立 `mcp` 容器仅通过桥接密钥与 `app` 通信，无数据库读取权限。
 
-只有明确需要外网测试时，才启用可选 Caddy：
-- 配置真实 `MCP_DOMAIN` 和 DNS（`MCP_ALLOWED_HOSTS` 默认留空不限制 Host，如需按域名收紧可按需配置）。
-- docker compose --profile public-mcp up -d
-- HTTPS MCP 域名只代理 /mcp，不开放 Web 或内部 API。
-- 公开前审核授权与限流；当前仅静态令牌验证，不建议当作已通过生产 ChatGPT 接入。
+如需通过公网 HTTPS 访问 MCP，请使用自有反向代理（如 Nginx、Caddy、宝塔等）单独代理 `/mcp` 至 `127.0.0.1:18766`：
+- 仅代理 `/mcp` 与 `/mcp/*` 路径，限制请求体最大 `4MB`，不暴露 Web 管理后台与 `/internal/`。
+- `MCP_ALLOWED_HOSTS` 默认留空不限制 Host，由高熵 Bearer Token 鉴权；如需按域名收紧可按需配置。
+- 公开前审核授权与限流；当前仅动态 Bearer 令牌验证，不建议当作已通过生产 ChatGPT OAuth 接入。
 - 首先验证 Dot 在实际 20:30 定时任务的授权、审批、续期及重试，确认成功前保持原有日报交付。
 
 ## 4. 日报协议
