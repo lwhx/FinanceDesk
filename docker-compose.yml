@@ -30,7 +30,8 @@ services:
     command: ["uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     environment:
       BACKEND_URL: http://app:8000
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*,mcp:8001}
+      # 可选：留空则仅靠 Bearer Token 鉴权（支持局域网与任意反代域名）；如需按 Host 收紧可填写逗号分隔白名单
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       # 仅只读挂载容器间桥接密钥目录，不得访问数据库卷与主加密密钥
       - ./mcp_bridge:/run/bridge:ro
