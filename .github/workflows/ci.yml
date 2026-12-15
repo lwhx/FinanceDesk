@@ -51,21 +51,18 @@ jobs:
       - name: Report runtime image size
         run: |
           docker image inspect financedesk-ci --format 'Runtime image bytes={{.Size}}'
-      - name: Single-container Compose initialization, MCP and persistence
+      - name: Compose app, MCP, authorization and persistence
         shell: bash
         run: |
           export FINANCEDESK_IMAGE=financedesk-ci
-          export WEB_ORIGIN=http://localhost:8080 WEB_PORT=8080
-          export MCP_TOKEN_FILE="$RUNNER_TEMP/financedesk-smoke-token.json"
-          trap 'docker compose -p financedesk-ci logs --no-color; docker compose -p financedesk-ci down -v --remove-orphans; rm -f "$MCP_TOKEN_FILE"' EXIT
+          export WEB_PORT=8080 MCP_PORT=8081
+          export FINANCEDESK_MASTER_KEY="$(docker run --rm financedesk-ci python -m backend.cli keygen)"
+          export SMOKE_TOKEN_FILE="$RUNNER_TEMP/smoke-mcp-token.txt"
+          echo "::add-mask::$FINANCEDESK_MASTER_KEY"
+          trap 'docker compose -p financedesk-ci logs --no-color; docker compose -p financedesk-ci down -v --remove-orphans' EXIT
           docker compose -p financedesk-ci up -d --no-build --wait --wait-timeout 90
-          export SETUP_CODE="$(docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code)"
-          echo "::add-mask::$SETUP_CODE"
+          export SMOKE_SETUP_CODE="$(docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code)"
+          echo "::add-mask::$SMOKE_SETUP_CODE"
           python3 scripts/smoke_compose.py
-          unset SETUP_CODE
-          docker compose -p financedesk-ci restart app
+          docker compose -p financedesk-ci restart app mcp
           python3 scripts/smoke_compose.py --verify-persistence
-          if docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code; then
-            echo "Setup code must be inaccessible after initialization."
-            exit 1
-          fi

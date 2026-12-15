@@ -1,0 +1,403 @@
+"""日报归档、内部 MCP 投递、股票索引、交易账本、观点验证、周月报与回测路由。"""
+import json
+from datetime import date, datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, case, func, select, tuple_
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import OperationalError
+
+from ..archive import publish
+from ..backtest import (
+    CSVInput,
+    DatasetInput,
+    RunInput,
+    dataset_list,
+    import_dataset,
+    parse_csv,
+    run_backtest,
+    run_detail,
+    run_list,
+)
+from ..db import calendar, logs, mcp_tokens, reports, stock_refs, versions
+from ..mcp_tokens import authorize_token_hash
+from ..observations import verify_observations
+from ..period_reports import build_period_report
+from ..portfolio import (
+    TradeInput,
+    VoidInput,
+    add_trade,
+    list_trades,
+    portfolio,
+    snapshot_history,
+    void_trade,
+)
+from ..schemas import DailyReport, SH
+from .deps import AppContext, browser_write, get_ctx, require_internal, require_session
+
+router = APIRouter()
+
+
+class CalendarDay(BaseModel):
+    trade_date: date
+    is_open: bool
+
+
+class McpAuthorizeInput(BaseModel):
+    token_hash: str = Field(min_length=64, max_length=64)
+
+
+def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None):
+    try:
+        return publish(
+            ctx.engine,
+            body,
+            ctx.current_origin(),
+            source=source,
+            token_id=token_id,
+            token_name=token_name,
+        )
+    except OperationalError:
+        return JSONResponse(
+            {"success": False, "status": "error", "error_code": "database_unavailable", "retryable": True},
+            503,
+        )
+
+
+@router.post("/internal/v1/mcp/authorize", dependencies=[Depends(require_internal)])
+def internal_mcp_authorize(body: McpAuthorizeInput, ctx: AppContext = Depends(get_ctx)):
+    state, info = authorize_token_hash(ctx.engine, ctx.settings_store, body.token_hash)
+    if state == "disabled":
+        raise HTTPException(503, "mcp_disabled")
+    if state != "ok" or info is None:
+        raise HTTPException(401, "unauthorized")
+    return {"valid": True, "token_id": info["id"], "token_name": info["name"]}
+
+
+@router.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
+def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depends(get_ctx)):
+    raw_tid = request.headers.get("x-mcp-token-id", "").strip()
+    tid = int(raw_tid) if raw_tid.isdigit() else None
+    tname = None
+    if tid is not None:
+        with ctx.engine.connect() as conn:
+            tname = conn.execute(select(mcp_tokens.c.name).where(mcp_tokens.c.id == tid)).scalar_one_or_none()
+    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname)
+
+
+@router.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
+def import_report(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body, "manual")
+
+
+@router.get("/api/v1/reports", dependencies=[Depends(require_session)])
+def list_reports(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    ctx: AppContext = Depends(get_ctx),
+):
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(422, "invalid_date_range")
+    stmt = select(reports).where(reports.c.report_type == "daily_market")
+    if start_date:
+        stmt = stmt.where(reports.c.trade_date >= start_date.isoformat())
+    if end_date:
+        stmt = stmt.where(reports.c.trade_date <= end_date.isoformat())
+    with ctx.engine.connect() as conn:
+        return [
+            dict(r)
+            for r in conn.execute(stmt.order_by(reports.c.trade_date.desc()).limit(limit).offset(offset)).mappings()
+        ]
+
+
+@router.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])
+def report_detail(day: date, version: int | None = Query(None, ge=1), ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        current = conn.execute(
+            select(reports.c.latest_version).where(
+                reports.c.trade_date == day.isoformat(),
+                reports.c.report_type == "daily_market",
+            )
+        ).scalar_one_or_none()
+        if current is None:
+            raise HTTPException(404, "report_not_found")
+        row = conn.execute(
+            select(versions).where(
+                versions.c.trade_date == day.isoformat(),
+                versions.c.report_type == "daily_market",
+                versions.c.version == (version or current),
+            )
+        ).mappings().one_or_none()
+        if row is None:
+            raise HTTPException(404, "version_not_found")
+        history = conn.execute(
+            select(versions.c.version, versions.c.saved_at)
+            .where(versions.c.trade_date == day.isoformat(), versions.c.report_type == "daily_market")
+            .order_by(versions.c.version.desc())
+        ).mappings().all()
+        return {
+            "version": row["version"],
+            "latest_version": current,
+            "saved_at": row["saved_at"],
+            "history": [dict(h) for h in history],
+            "report": json.loads(row["payload"]),
+        }
+
+
+@router.get("/api/v1/stocks", dependencies=[Depends(require_session)])
+def stocks(q: str = Query(min_length=1, max_length=50), limit: int = Query(50, ge=1, le=100), ctx: AppContext = Depends(get_ctx)):
+    join = stock_refs.join(
+        reports,
+        and_(
+            stock_refs.c.trade_date == reports.c.trade_date,
+            stock_refs.c.report_type == reports.c.report_type,
+            stock_refs.c.version == reports.c.latest_version,
+        ),
+    )
+    ranked = (
+        select(
+            stock_refs.c.market,
+            stock_refs.c.code,
+            stock_refs.c.name,
+            func.row_number()
+            .over(
+                partition_by=(stock_refs.c.market, stock_refs.c.code),
+                order_by=(
+                    case((stock_refs.c.name == "", 1), else_=0),
+                    stock_refs.c.trade_date.desc(),
+                    stock_refs.c.section,
+                    stock_refs.c.row_index,
+                ),
+            )
+            .label("rank"),
+        )
+        .select_from(join)
+        .where(stock_refs.c.code.contains(q, autoescape=True) | stock_refs.c.name.contains(q, autoescape=True))
+        .subquery()
+    )
+    with ctx.engine.connect() as conn:
+        rows = conn.execute(
+            select(ranked.c.market, ranked.c.code, ranked.c.name)
+            .where(ranked.c.rank == 1)
+            .order_by(case((ranked.c.code == q, 0), else_=1), ranked.c.market, ranked.c.code)
+            .limit(limit)
+        ).mappings()
+        return [dict(r) for r in rows]
+
+
+@router.get("/api/v1/stocks/{market}/{code}", dependencies=[Depends(require_session)])
+def stock_detail(
+    market: str,
+    code: str,
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    ctx: AppContext = Depends(get_ctx),
+):
+    if market not in ("SH", "SZ", "BJ") or len(code) != 6 or not code.isascii() or not code.isdigit():
+        raise HTTPException(400, "invalid_symbol")
+    join = stock_refs.join(
+        reports,
+        and_(
+            stock_refs.c.trade_date == reports.c.trade_date,
+            stock_refs.c.report_type == reports.c.report_type,
+            stock_refs.c.version == reports.c.latest_version,
+        ),
+    )
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        rows = conn.execute(
+            select(
+                stock_refs.c.trade_date,
+                stock_refs.c.report_type,
+                stock_refs.c.section,
+                stock_refs.c.row_index,
+                stock_refs.c.version,
+            )
+            .select_from(join)
+            .where(stock_refs.c.market == market, stock_refs.c.code == code)
+            .order_by(stock_refs.c.trade_date.desc(), stock_refs.c.section, stock_refs.c.row_index)
+            .limit(limit)
+            .offset(offset)
+        ).mappings().all()
+        keys = list(dict.fromkeys((r["trade_date"], r["report_type"], r["version"]) for r in rows))
+        payloads = {}
+        for i in range(0, len(keys), 100):
+            for row in conn.execute(
+                select(versions.c.trade_date, versions.c.report_type, versions.c.version, versions.c.payload).where(
+                    tuple_(versions.c.trade_date, versions.c.report_type, versions.c.version).in_(keys[i : i + 100])
+                )
+            ).mappings():
+                payloads[(row["trade_date"], row["report_type"], row["version"])] = json.loads(row["payload"])
+        result = []
+        for r in rows:
+            payload = payloads[(r["trade_date"], r["report_type"], r["version"])]
+            result.append(
+                {
+                    "trade_date": r["trade_date"],
+                    "section": r["section"],
+                    "version": r["version"],
+                    "quality": payload["data_quality"][r["section"]],
+                    "data": payload[r["section"]][r["row_index"]],
+                }
+            )
+        return result
+
+
+@router.get("/api/v1/publish-logs", dependencies=[Depends(require_session)])
+def publish_logs(limit: int = Query(100, ge=1, le=200), ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return [dict(r) for r in conn.execute(select(logs).order_by(logs.c.id.desc()).limit(limit)).mappings()]
+
+
+@router.get("/api/v1/calendar", dependencies=[Depends(require_session)])
+def read_calendar(year: int | None = Query(None, ge=1990, le=2100), ctx: AppContext = Depends(get_ctx)):
+    year = year or datetime.now(SH).year
+    with ctx.engine.connect() as conn:
+        return [
+            dict(r)
+            for r in conn.execute(
+                select(calendar).where(calendar.c.trade_date.startswith(str(year))).order_by(calendar.c.trade_date)
+            ).mappings()
+        ]
+
+
+@router.post("/api/v1/calendar", dependencies=[Depends(require_session), Depends(browser_write)])
+def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
+    if not days or len(days) > 2000 or len({d.trade_date for d in days}) != len(days):
+        raise HTTPException(422, "invalid_calendar")
+    with ctx.engine.begin() as conn:
+        for day in days:
+            stmt = sqlite_insert(calendar).values(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open))
+            conn.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[calendar.c.trade_date],
+                    set_={"is_open": stmt.excluded.is_open},
+                )
+            )
+    return {"success": True, "count": len(days)}
+
+
+@router.get("/api/v1/trades", dependencies=[Depends(require_session)])
+def trade_list(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    market: str | None = None,
+    code: str | None = None,
+    include_voided: bool = True,
+    ctx: AppContext = Depends(get_ctx),
+):
+    symbol = None
+    if market is not None or code is not None:
+        if market not in ("SH", "SZ", "BJ") or not code or len(code) != 6 or not code.isascii() or not code.isdigit():
+            raise HTTPException(422, "invalid_symbol")
+        symbol = (market, code)
+    return list_trades(ctx.engine, limit, offset, symbol, include_voided)
+
+
+@router.post("/api/v1/trades", dependencies=[Depends(require_session), Depends(browser_write)])
+def trade_create(body: TradeInput, ctx: AppContext = Depends(get_ctx)):
+    return add_trade(ctx.engine, body)
+
+
+@router.post("/api/v1/trades/{trade_id}/void", dependencies=[Depends(require_session), Depends(browser_write)])
+def trade_void(trade_id: int, body: VoidInput, ctx: AppContext = Depends(get_ctx)):
+    return void_trade(ctx.engine, trade_id, body.reason)
+
+
+@router.get("/api/v1/portfolio/ledger", dependencies=[Depends(require_session)])
+def ledger_view(
+    as_of: date | None = None,
+    report_version: int | None = Query(None, ge=1),
+    ctx: AppContext = Depends(get_ctx),
+):
+    day = as_of or datetime.now(SH).date()
+    if day > datetime.now(SH).date():
+        raise HTTPException(422, "future_date")
+    return portfolio(ctx.engine, day.isoformat(), report_version)
+
+
+@router.get("/api/v1/portfolio/history", dependencies=[Depends(require_session)])
+def portfolio_history(
+    limit: int = Query(200, ge=1, le=1000),
+    through: date | None = None,
+    ctx: AppContext = Depends(get_ctx),
+):
+    return snapshot_history(ctx.engine, limit, through.isoformat() if through else None)
+
+
+@router.get("/api/v1/observations/verify", dependencies=[Depends(require_session)])
+def observation_verification(
+    start_date: date,
+    end_date: date,
+    kind: str = "watch",
+    as_of: date | None = None,
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=50000),
+    market: str | None = None,
+    code: str | None = None,
+    ctx: AppContext = Depends(get_ctx),
+):
+    symbol = None
+    if market is not None or code is not None:
+        if market not in ("SH", "SZ", "BJ") or not code or len(code) != 6 or not code.isascii() or not code.isdigit():
+            raise HTTPException(422, "invalid_symbol")
+        symbol = (market, code)
+    return verify_observations(
+        ctx.engine,
+        start_date,
+        end_date,
+        as_of or datetime.now(SH).date(),
+        kind,
+        limit,
+        offset,
+        symbol,
+    )
+
+
+@router.get("/api/v1/period-reports", dependencies=[Depends(require_session)])
+def period_reports(kind: str = "week", anchor: date | None = None, ctx: AppContext = Depends(get_ctx)):
+    return build_period_report(ctx.engine, kind, anchor or datetime.now(SH).date())
+
+
+@router.get("/api/v1/backtests/datasets", dependencies=[Depends(require_session)])
+def backtest_datasets(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    ctx: AppContext = Depends(get_ctx),
+):
+    return dataset_list(ctx.engine, limit, offset)
+
+
+@router.post("/api/v1/backtests/datasets", dependencies=[Depends(require_session), Depends(browser_write)])
+def backtest_import(body: DatasetInput, ctx: AppContext = Depends(get_ctx)):
+    return import_dataset(ctx.engine, body)
+
+
+@router.post("/api/v1/backtests/datasets/csv", dependencies=[Depends(require_session), Depends(browser_write)])
+def backtest_import_csv(body: CSVInput, ctx: AppContext = Depends(get_ctx)):
+    return import_dataset(ctx.engine, parse_csv(body))
+
+
+@router.get("/api/v1/backtests/runs", dependencies=[Depends(require_session)])
+def backtest_history(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    ctx: AppContext = Depends(get_ctx),
+):
+    return run_list(ctx.engine, limit, offset)
+
+
+@router.post("/api/v1/backtests/runs", dependencies=[Depends(require_session), Depends(browser_write)])
+def backtest_create(body: RunInput, ctx: AppContext = Depends(get_ctx)):
+    return run_backtest(ctx.engine, body)
+
+
+@router.get("/api/v1/backtests/runs/{identity}", dependencies=[Depends(require_session)])
+def backtest_detail(identity: str, ctx: AppContext = Depends(get_ctx)):
+    if len(identity) != 64 or any(c not in "0123456789abcdef" for c in identity):
+        raise HTTPException(422, "invalid_backtest_id")
+    return run_detail(ctx.engine, identity)

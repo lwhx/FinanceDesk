@@ -1,0 +1,394 @@
+"""系统配置中心、管理员凭证、MCP 管理、WebDAV 备份与系统监控路由。"""
+import base64
+import os
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+
+from ..mcp_tokens import create_token, list_tokens, revoke_token
+from ..schemas import SH
+from ..security import verify_password
+from ..settings import BackupSettings, webdav_host_key
+from ..webdav_backup import BackupConfig, BackupError, restore_to_file, valid_name
+from .deps import (
+    COOKIE,
+    AppContext,
+    browser_write,
+    client_key,
+    get_ctx,
+    require_session,
+)
+
+router = APIRouter()
+
+
+class GeneralUpdate(BaseModel):
+    site_name: str | None = Field(default=None, max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    web_origin: str | None = Field(default=None, max_length=300)
+
+
+class AdminUsernameUpdate(BaseModel):
+    current_password: str = Field(max_length=500)
+    new_username: str = Field(min_length=2, max_length=64)
+
+
+class AdminPasswordUpdate(BaseModel):
+    current_password: str = Field(max_length=500)
+    new_password: str = Field(min_length=10, max_length=500)
+
+
+class BackupSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    webdav_url: str | None = Field(default=None, max_length=500)
+    webdav_username: str | None = Field(default=None, max_length=200)
+    webdav_password: str | None = Field(default=None, max_length=500)
+    clear_password: bool = False
+    encryption_key: str | None = Field(default=None, max_length=200)
+    clear_encryption_key: bool = False
+    generate_key: bool = False
+    schedule_time: str | None = Field(default=None, max_length=10)
+    keep: int | None = None
+    timeout: int | None = None
+
+
+class BackupTestInput(BaseModel):
+    webdav_url: str | None = Field(default=None, max_length=500)
+    webdav_username: str | None = Field(default=None, max_length=200)
+    webdav_password: str | None = Field(default=None, max_length=500)
+    timeout: int | None = Field(default=None, ge=5, le=300)
+
+
+class StageRestoreInput(BaseModel):
+    filename: str = Field(min_length=1, max_length=128)
+
+
+class NotifySettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    serverchan_sendkey: str | None = Field(default=None, max_length=250)
+    clear_serverchan: bool = False
+    telegram_bot_token: str | None = Field(default=None, max_length=250)
+    telegram_chat_id: str | None = Field(default=None, max_length=64)
+    clear_telegram: bool = False
+    daily_limit: int | None = None
+    events: list[str] | None = None
+
+
+class MonitorSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    report_deadline: str | None = Field(default=None, max_length=10)
+    disk_used_pct: int | None = None
+    min_free_mib: int | None = None
+    rules: dict[str, bool] | None = None
+
+
+class McpSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    public_url: str | None = Field(default=None, max_length=500)
+
+
+class McpTokenCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+    current_password: str = Field(max_length=500)
+
+
+def _staging_root(ctx: AppContext) -> Path:
+    root = Path(os.environ.get("FINANCEDESK_BACKUPS_DIR", "/backups")).resolve() / "staging"
+    if not root.parent.exists():
+        root = Path(ctx.engine.url.database).resolve().parent / "staging"
+    return root
+
+
+def _effective_webdav_config(
+    ctx: AppContext,
+    override: BackupTestInput | None = None,
+    require_key: bool = True,
+) -> BackupConfig:
+    saved = ctx.settings_store.snapshot().backup
+    url = (override.webdav_url if override and override.webdav_url is not None else saved.webdav_url).strip()
+    user = (override.webdav_username if override and override.webdav_username is not None else saved.webdav_username).strip()
+    if override and override.webdav_password is not None:
+        pw = override.webdav_password
+    else:
+        # 严禁将已保存的密码发送至不同的目标主机/端口，防止凭据外泄
+        old_host = webdav_host_key(saved.webdav_url)
+        new_host = webdav_host_key(url)
+        if saved.webdav_password and new_host is not None and old_host is not None and new_host != old_host:
+            raise BackupError("webdav_password_required_for_new_host")
+        pw = saved.webdav_password
+    timeout = override.timeout if override and override.timeout is not None else saved.timeout
+    if saved.encryption_key:
+        key_str = saved.encryption_key
+    elif require_key:
+        key_str = ""
+    else:
+        key_str = base64.urlsafe_b64encode(b"\x00" * 32).decode("ascii")
+    probe = BackupSettings(
+        enabled=True,
+        webdav_url=url,
+        webdav_username=user,
+        webdav_password=pw,
+        encryption_key=key_str,
+        schedule_time=saved.schedule_time,
+        keep=saved.keep,
+        timeout=timeout,
+    )
+    return BackupConfig.from_settings(probe)
+
+
+@router.get("/api/v1/settings/general", dependencies=[Depends(require_session)])
+def get_general_settings(ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.get_general_public()
+
+
+@router.put("/api/v1/settings/general", dependencies=[Depends(require_session), Depends(browser_write)])
+def put_general_settings(body: GeneralUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_general(
+        site_name=body.site_name,
+        timezone_name=body.timezone,
+        web_origin=body.web_origin,
+    )
+
+
+@router.post("/api/v1/settings/admin/username", dependencies=[Depends(require_session), Depends(browser_write)])
+def change_admin_username(
+    body: AdminUsernameUpdate,
+    request: Request,
+    response: Response,
+    ctx: AppContext = Depends(get_ctx),
+):
+    if not ctx.credential_limiter.allow(client_key(request)):
+        raise HTTPException(429, "too_many_attempts")
+    admin = ctx.settings_store.get_admin()
+    if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+        raise HTTPException(401, "invalid_credentials")
+    new_user = ctx.settings_store.update_admin_username(body.new_username)
+    secure = ctx.current_origin().startswith("https://")
+    response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+    return {"success": True, "username": new_user, "relogin_required": True}
+
+
+@router.post("/api/v1/settings/admin/password", dependencies=[Depends(require_session), Depends(browser_write)])
+def change_admin_password(
+    body: AdminPasswordUpdate,
+    request: Request,
+    response: Response,
+    ctx: AppContext = Depends(get_ctx),
+):
+    if not ctx.credential_limiter.allow(client_key(request)):
+        raise HTTPException(429, "too_many_attempts")
+    admin = ctx.settings_store.get_admin()
+    if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+        raise HTTPException(401, "invalid_credentials")
+    ctx.settings_store.update_admin_password(body.new_password)
+    secure = ctx.current_origin().startswith("https://")
+    response.delete_cookie(COOKIE, path="/", secure=secure, httponly=True, samesite="strict")
+    return {"success": True, "relogin_required": True}
+
+
+@router.get("/api/v1/settings/mcp", dependencies=[Depends(require_session)])
+def get_mcp_settings(ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.get_mcp_public()
+
+
+@router.put("/api/v1/settings/mcp", dependencies=[Depends(require_session), Depends(browser_write)])
+def put_mcp_settings(body: McpSettingsUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_mcp(enabled=body.enabled, public_url=body.public_url)
+
+
+@router.get("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session)])
+def get_mcp_tokens(
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    ctx: AppContext = Depends(get_ctx),
+):
+    return list_tokens(ctx.engine, limit=limit, offset=offset)
+
+
+@router.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session), Depends(browser_write)])
+def post_mcp_token(body: McpTokenCreate, request: Request, ctx: AppContext = Depends(get_ctx)):
+    if not ctx.credential_limiter.allow(client_key(request)):
+        raise HTTPException(429, "too_many_attempts")
+    admin = ctx.settings_store.get_admin()
+    if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+        raise HTTPException(403, "invalid_current_password")
+    return create_token(ctx.engine, body.name, expires_in_days=body.expires_in_days)
+
+
+@router.post("/api/v1/settings/mcp/tokens/{token_id}/revoke", dependencies=[Depends(require_session), Depends(browser_write)])
+def post_mcp_token_revoke(token_id: int, ctx: AppContext = Depends(get_ctx)):
+    return revoke_token(ctx.engine, token_id)
+
+
+@router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
+def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
+    import httpx
+
+    mcp_url = os.environ.get("MCP_INTERNAL_URL", "http://mcp:8001/mcp").strip()
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
+            res = client.post(mcp_url, json={}, headers={"Content-Type": "application/json"})
+        if res.status_code in (401, 503):
+            return {
+                "ok": True,
+                "reachable": True,
+                "mcp_enabled": ctx.settings_store.snapshot().mcp.enabled,
+                "status_code": res.status_code,
+                "note": "独立 MCP 容器连接正常且鉴权拦截生效。" if res.status_code == 401 else "MCP 容器可达，当前服务处于停用状态。",
+            }
+        raise HTTPException(502, f"mcp_unexpected_http_{res.status_code}")
+    except httpx.HTTPError:
+        raise HTTPException(502, "mcp_unreachable") from None
+
+
+@router.get("/api/v1/backups", dependencies=[Depends(require_session)])
+def backup_status(ctx: AppContext = Depends(get_ctx)):
+    return ctx.backup_manager.status()
+
+
+@router.post("/api/v1/backups/run", dependencies=[Depends(require_session), Depends(browser_write)])
+def run_backup(ctx: AppContext = Depends(get_ctx)):
+    accepted, code = ctx.backup_manager.request()
+    if not accepted:
+        raise HTTPException(409, code)
+    return {"success": True, "status": "queued"}
+
+
+@router.get("/api/v1/settings/backup", dependencies=[Depends(require_session)])
+def get_backup_settings(ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.get_backup_public()
+
+
+@router.put("/api/v1/settings/backup", dependencies=[Depends(require_session), Depends(browser_write)])
+def put_backup_settings(body: BackupSettingsUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_backup(
+        enabled=body.enabled,
+        webdav_url=body.webdav_url,
+        webdav_username=body.webdav_username,
+        webdav_password=body.webdav_password,
+        clear_password=body.clear_password,
+        encryption_key=body.encryption_key,
+        clear_encryption_key=body.clear_encryption_key,
+        generate_key=body.generate_key,
+        schedule_time=body.schedule_time,
+        keep=body.keep,
+        timeout=body.timeout,
+    )
+
+
+@router.post("/api/v1/settings/backup/test", dependencies=[Depends(require_session), Depends(browser_write)])
+def test_backup_settings(body: BackupTestInput | None = None, ctx: AppContext = Depends(get_ctx)):
+    from .. import main as main_mod
+
+    try:
+        cfg = _effective_webdav_config(ctx, body, require_key=False)
+        return main_mod.test_webdav_connection(cfg)
+    except BackupError as exc:
+        status = 422 if exc.code in ("invalid_webdav_config", "webdav_password_required_for_new_host") else 502
+        raise HTTPException(status, exc.code) from None
+
+
+@router.get("/api/v1/backups/remote", dependencies=[Depends(require_session)])
+def backup_remote_list(ctx: AppContext = Depends(get_ctx)):
+    from .. import main as main_mod
+
+    try:
+        cfg = _effective_webdav_config(ctx, require_key=False)
+        return {"files": main_mod.list_remote_backups(cfg)}
+    except BackupError as exc:
+        raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+
+
+@router.post("/api/v1/backups/stage-restore", dependencies=[Depends(require_session), Depends(browser_write)])
+def backup_stage_restore(body: StageRestoreInput, ctx: AppContext = Depends(get_ctx)):
+    if not valid_name(body.filename):
+        raise HTTPException(422, "invalid_backup_name")
+    try:
+        cfg = _effective_webdav_config(ctx, require_key=True)
+        staging_root = _staging_root(ctx)
+        try:
+            tz = ZoneInfo(ctx.settings_store.snapshot().general.timezone)
+        except Exception:
+            tz = SH
+        ts = datetime.now(tz).strftime("%Y%m%d-%H%M%S")
+        stem = body.filename.removesuffix(".sqlite3.enc")
+        target = staging_root / f"{stem}-restored-{ts}.sqlite3"
+        restore_to_file(cfg, body.filename, target)
+        removed = 0
+        if staging_root.is_dir():
+            for old in staging_root.glob("*-restored-*.sqlite3"):
+                if old.resolve() != target.resolve():
+                    old.unlink(missing_ok=True)
+                    removed += 1
+        return {
+            "success": True,
+            "filename": body.filename,
+            "staged_path": str(target),
+            "cleaned_previous": removed,
+            "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换 /data/financedesk.sqlite3 并重启完成恢复；恢复完毕建议清理暂存文件。",
+        }
+    except BackupError as exc:
+        status = 409 if exc.code in ("invalid_webdav_config", "restore_target_exists_or_live") else 502
+        if exc.code in ("backup_authentication_failed", "invalid_backup_format", "database_integrity_failed", "unsupported_backup_schema"):
+            status = 422
+        raise HTTPException(status, exc.code) from None
+
+
+@router.post("/api/v1/backups/staging/clear", dependencies=[Depends(require_session), Depends(browser_write)])
+def backup_staging_clear(ctx: AppContext = Depends(get_ctx)):
+    staging_root = _staging_root(ctx)
+    removed = 0
+    if staging_root.is_dir():
+        for f in staging_root.glob("*-restored-*.sqlite3"):
+            f.unlink(missing_ok=True)
+            removed += 1
+    return {"success": True, "removed": removed}
+
+
+@router.get("/api/v1/monitor", dependencies=[Depends(require_session)])
+def monitor_status(ctx: AppContext = Depends(get_ctx)):
+    return ctx.monitor.status()
+
+
+@router.post("/api/v1/monitor/test/{channel}", dependencies=[Depends(require_session), Depends(browser_write)])
+def monitor_test(channel: str, ctx: AppContext = Depends(get_ctx)):
+    return ctx.monitor.request_test(channel)
+
+
+@router.get("/api/v1/settings/notifications", dependencies=[Depends(require_session)])
+def get_notify_settings(ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.get_notify_public()
+
+
+@router.put("/api/v1/settings/notifications", dependencies=[Depends(require_session), Depends(browser_write)])
+def put_notify_settings(body: NotifySettingsUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_notify(
+        enabled=body.enabled,
+        serverchan_sendkey=body.serverchan_sendkey,
+        clear_serverchan=body.clear_serverchan,
+        telegram_bot_token=body.telegram_bot_token,
+        telegram_chat_id=body.telegram_chat_id,
+        clear_telegram=body.clear_telegram,
+        daily_limit=body.daily_limit,
+        events=body.events,
+    )
+
+
+@router.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])
+def get_monitor_settings(ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.get_monitor_public()
+
+
+@router.put("/api/v1/settings/monitor", dependencies=[Depends(require_session), Depends(browser_write)])
+def put_monitor_settings(body: MonitorSettingsUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_monitor(
+        enabled=body.enabled,
+        report_deadline=body.report_deadline,
+        disk_used_pct=body.disk_used_pct,
+        min_free_mib=body.min_free_mib,
+        rules=body.rules,
+    )

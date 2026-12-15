@@ -1,122 +1,152 @@
-import os
+"""阶段 1 测试：主密钥加解密（AAD 防篡改）、持久化配置中心、热回调与旧版迁移。"""
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
-from backend.db import make_engine, metadata, system_settings
-from backend.main import create_app
-from backend.security import password_hash
-from backend.settings import SettingsStore, SettingsError
 
-ORIGIN = "http://testserver"
-HEAD = {"Origin": ORIGIN, "X-FinanceDesk": "1"}
-PW = "first-password-123"
-NEW = "changed-password-456"
+from backend.crypto import ConfigCrypto, CryptoError, generate_master_key, parse_master_key
+from backend.db import admin_users, app_settings, make_engine, mcp_tokens, metadata
+from backend.security import password_hash, verify_password
+from backend.settings import SettingsError, SettingsStore
 
 
 @pytest.fixture
-def engine(tmp_path, monkeypatch):
-    for key in ("ADMIN_PASSWORD_HASH", "ADMIN_USERNAME", "MCP_INTERNAL_TOKEN",
-                "MONITOR_ENABLED", "WEBDAV_BACKUP_ENABLED"):
-        monkeypatch.delenv(key, raising=False)
+def engine(tmp_path):
     e = make_engine(tmp_path / "settings.sqlite3")
     metadata.create_all(e)
     yield e
     e.dispose()
 
 
-def setup(store):
-    store.initialize("owner", PW, store.setup_code())
+def test_crypto_roundtrip_and_aad_binding():
+    raw_key = generate_master_key()
+    crypto = ConfigCrypto(parse_master_key(raw_key))
+    ct = crypto.encrypt("backup.webdav_password", "super-secret-value")
+    assert ct.startswith("enc:v1:")
+    assert "super-secret-value" not in ct
+    assert crypto.decrypt("backup.webdav_password", ct) == "super-secret-value"
+
+    # 跨配置键复用密文必须被 AAD 校验拒绝
+    with pytest.raises(CryptoError, match="decrypt_failed"):
+        crypto.decrypt("notify.serverchan_sendkey", ct)
+
+    # 错误主密钥解密必须失败
+    other = ConfigCrypto(parse_master_key(generate_master_key()))
+    with pytest.raises(CryptoError, match="decrypt_failed"):
+        other.decrypt("backup.webdav_password", ct)
+
+    # 非法主密钥格式校验
+    with pytest.raises(CryptoError, match="missing_master_key"):
+        parse_master_key("")
+    with pytest.raises(CryptoError, match="invalid_master_key"):
+        parse_master_key("too-short")
 
 
-def test_setup_requires_local_code_csrf_and_is_one_time(engine):
-    app = create_app(engine=engine, origin=ORIGIN)
-    store = SettingsStore(engine)
-    store.open_existing()
-    code = store.setup_code()
-    with TestClient(app) as c:
-        assert c.get("/api/v1/setup/status").json() == {"initialized": False}
-        assert c.get("/api/v1/settings/account").status_code == 401
-        body = {"username": "owner", "password": PW, "setup_code": code}
-        assert c.post("/api/v1/setup", json=body).status_code == 403
-        assert c.post("/api/v1/setup", headers=HEAD, json={**body, "setup_code": "0"*32}).status_code == 403
-        assert c.post("/api/v1/login", headers=HEAD, json={"username":"owner","password":PW}).status_code == 409
-        assert c.post("/api/v1/setup", headers=HEAD, json=body).status_code == 200
-        assert c.post("/api/v1/setup", headers=HEAD, json=body).status_code == 409
-        assert c.get("/api/v1/setup/status").json() == {"initialized": True}
-        assert c.post("/api/v1/login", headers=HEAD, json={"username":"owner","password":PW}).status_code == 200
-        assert c.get("/api/v1/settings/account").json()["username"] == "owner"
+def test_settings_persistence_encryption_and_callbacks(engine):
+    key = generate_master_key()
+    store = SettingsStore(engine, ConfigCrypto.from_raw(key))
+    events = []
+    store.subscribe(lambda section, snap: events.append((section, snap.general.site_name)))
+
+    assert store.is_initialized() is False
+    store.create_initial_admin("owner", "strong-pass-123", "Asia/Tokyo", "https://desk.example.com", "MyDesk")
+    assert store.is_initialized() is True
+    assert events[-1] == ("system", "MyDesk")
+
+    # 并发或二次初始化必须被拒绝
     with pytest.raises(SettingsError, match="already_initialized"):
-        store.setup_code()
-    assert store.key_path.stat().st_mode & 0o777 == 0o600
+        store.create_initial_admin("hacker", "strong-pass-456")
+
+    # 更新备份配置：密码与密钥应密文落库且公开视图脱敏
+    res = store.update_backup(
+        enabled=True,
+        webdav_url="https://dav.example.com/fd",
+        webdav_username="davuser",
+        webdav_password="dav-password-secret",
+        generate_key=True,
+        schedule_time="02:30",
+        keep=14,
+        timeout=45,
+    )
+    assert res["webdav_password_set"] is True
+    assert res["encryption_key_set"] is True
+    assert "generated_key" in res and len(res["generated_key"]) >= 40
+    assert "webdav_password" not in res
+    assert "encryption_key" not in res
+
+    # 数据库中必须为密文而非明文
     with engine.connect() as conn:
-        rows = list(conn.execute(select(system_settings)).mappings())
-        assert all(PW not in r["ciphertext"] and "owner" not in r["ciphertext"] for r in rows)
+        raw_pw = conn.execute(
+            select(app_settings.c.value).where(app_settings.c.key == "backup.webdav_password")
+        ).scalar_one()
+    assert raw_pw.startswith("enc:v1:")
+    assert "dav-password-secret" not in raw_pw
+
+    # 留空/未传敏感字段更新其它项时，旧密码应保留
+    res2 = store.update_backup(keep=30)
+    assert "generated_key" not in res2
+    assert store.snapshot().backup.webdav_password == "dav-password-secret"
+    assert store.snapshot().backup.keep == 30
+
+    # 用同一主密钥重建实例可完整恢复，用错误主密钥应直接报错
+    reloaded = SettingsStore(engine, ConfigCrypto.from_raw(key))
+    assert reloaded.snapshot().backup.webdav_password == "dav-password-secret"
+    assert reloaded.snapshot().general.web_origin == "https://desk.example.com"
+    with pytest.raises(CryptoError, match="master_key_mismatch"):
+        SettingsStore(engine, ConfigCrypto.from_raw(generate_master_key()))
 
 
-def test_change_admin_revokes_all_sessions_and_ignores_legacy_environment(engine, monkeypatch):
-    app = create_app(engine=engine, origin=ORIGIN, admin_hash=password_hash(PW))
-    with TestClient(app) as first:
-        assert first.post("/api/v1/login", headers=HEAD, json={"username":"admin","password":PW}).status_code == 200
-        other = TestClient(app)
-        assert other.post("/api/v1/login", headers=HEAD, json={"username":"admin","password":PW}).status_code == 200
-        body = {"username":"owner","current_password":PW,"new_password":NEW}
-        assert first.post("/api/v1/settings/account", json=body).status_code == 403
-        assert first.post("/api/v1/settings/account", headers=HEAD, json={**body,"current_password":"wrong"}).status_code == 403
-        assert first.post("/api/v1/settings/account", headers=HEAD, json=body).status_code == 200
-        assert first.get("/api/v1/session").status_code == 401
-        assert other.get("/api/v1/session").status_code == 401
-        other.close()
-    monkeypatch.setenv("ADMIN_PASSWORD_HASH", password_hash(PW))
-    monkeypatch.setenv("ADMIN_USERNAME", "admin")
-    with TestClient(create_app(engine=engine, origin=ORIGIN)) as c:
-        assert c.post("/api/v1/login", headers=HEAD, json={"username":"admin","password":PW}).status_code == 401
-        assert c.post("/api/v1/login", headers=HEAD, json={"username":"owner","password":NEW}).status_code == 200
+def test_concurrent_initial_setup_only_one_wins(engine):
+    store = SettingsStore(engine, ConfigCrypto.from_raw(generate_master_key()))
 
-
-def test_concurrent_setup_only_one_winner(engine):
-    store = SettingsStore(engine)
-    store.bootstrap()
-    code = store.setup_code()
     def attempt(i):
         try:
-            store.initialize("admin"+str(i), PW, code)
+            store.create_initial_admin(f"user{i}", "strong-password-999")
             return "ok"
         except SettingsError as exc:
             return exc.code
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        assert sorted(pool.map(attempt, range(2))) == ["already_initialized", "ok"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(attempt, range(4)))
+    assert results.count("ok") == 1
+    assert results.count("already_initialized") == 3
 
 
-def test_missing_or_wrong_key_does_not_reset_existing_credentials(engine):
-    store = SettingsStore(engine)
-    store.bootstrap()
-    setup(store)
-    key = store.key_path.read_bytes()
-    store.key_path.unlink()
-    with pytest.raises(SettingsError, match="settings_key_missing"):
-        SettingsStore(engine).bootstrap()
-    assert not store.key_path.exists()
-    store.key_path.write_bytes(b"x"*32)
-    store.key_path.chmod(0o600)
-    with pytest.raises(SettingsError, match="settings_decryption_failed"):
-        SettingsStore(engine).bootstrap()
-    store.key_path.write_bytes(key)
-    restored = SettingsStore(engine)
-    restored.bootstrap()
-    assert restored.read("admin")["username"] == "owner"
+def test_legacy_env_bootstrap_is_idempotent(engine):
+    store = SettingsStore(engine, ConfigCrypto.from_raw(generate_master_key()))
+    env = {
+        "ADMIN_USERNAME": "legacyadmin",
+        "ADMIN_PASSWORD_HASH": password_hash("legacy-secret-123"),
+        "WEB_ORIGIN": "https://legacy.example.com",
+        "WEBDAV_BACKUP_ENABLED": "1",
+        "WEBDAV_URL": "https://dav.example.com/legacy",
+        "WEBDAV_USERNAME": "u",
+        "WEBDAV_PASSWORD": "p",
+        "WEBDAV_BACKUP_KEY": generate_master_key(),
+        "WEBDAV_BACKUP_TIME": "04:15",
+        "WEBDAV_KEEP": "7",
+        "MONITOR_ENABLED": "1",
+        "MONITOR_REPORT_DEADLINE": "22:00",
+        "NOTIFY_ENABLED": "1",
+        "NOTIFY_SERVERCHAN_SENDKEY": "SCT1234567890abcdef",
+        "NOTIFY_DAILY_LIMIT": "8",
+        "MCP_BEARER_TOKEN": "legacy-bearer-" + "x" * 32,
+    }
+    assert store.bootstrap_from_legacy_env(env) is True
+    assert store.is_initialized() is True
+    admin = store.get_admin()
+    assert admin["username"] == "legacyadmin"
+    assert verify_password("legacy-secret-123", admin["password_hash"])
+    snap = store.snapshot()
+    assert snap.general.web_origin == "https://legacy.example.com"
+    assert snap.backup.enabled is True and snap.backup.keep == 7
+    assert snap.monitor.report_deadline == "22:00"
+    assert snap.notify.enabled is True and snap.notify.daily_limit == 8
 
-
-def test_settings_revision_and_authenticated_encryption(engine):
-    store = SettingsStore(engine)
-    store.bootstrap()
-    with engine.begin() as conn:
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
-        store.write(conn, "backup", {"password":"private-first"})
-        store.write(conn, "backup", {"password":"private-second"})
-    assert store.read("backup") == {"password":"private-second"}
     with engine.connect() as conn:
-        row = conn.execute(select(system_settings).where(system_settings.c.name=="backup")).mappings().one()
-        assert row["revision"] == 2 and "private" not in row["ciphertext"]
+        toks = list(conn.execute(select(mcp_tokens)).mappings())
+    assert len(toks) == 1 and toks[0]["name"] == "Legacy Env Token"
+
+    # 修改数据库配置后再次触发引导，不应覆盖数据库配置
+    store.update_general(site_name="CustomDesk")
+    assert store.bootstrap_from_legacy_env(env) is False
+    assert store.snapshot().general.site_name == "CustomDesk"

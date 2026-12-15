@@ -9,7 +9,7 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FINANCEDESK_DB=/data/financedesk.sqlite3 FINANCEDESK_STATIC=/app/frontend/dist
 WORKDIR /app
 COPY backend/requirements.txt backend/requirements.lock.txt /tmp/
-RUN pip install --disable-pip-version-check --no-cache-dir --no-compile --only-binary=:all: -r /tmp/requirements.txt -r /tmp/requirements.lock.txt && pip check && useradd --uid 10001 --no-log-init --create-home --shell /usr/sbin/nologin financedesk && mkdir -p /data /backups && chown -R 10001:10001 /data /backups
+RUN pip install --disable-pip-version-check --no-cache-dir --no-compile --only-binary=:all: -r /tmp/requirements.txt -r /tmp/requirements.lock.txt && pip check && useradd --uid 10001 --no-log-init --create-home --shell /usr/sbin/nologin financedesk && mkdir -p /data /backups /run/bridge && chown -R 10001:10001 /data /backups /run/bridge
 COPY backend/ backend/
 COPY mcp_server/ mcp_server/
 COPY migrations/ migrations/

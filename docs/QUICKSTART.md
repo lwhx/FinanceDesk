@@ -2,32 +2,48 @@
 
 当前为 0.1.0 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
 
-## 1. 部署预构建镜像
+## 1. 本地或 VPS 启动
 
-下载 docker-compose.yml 即可，不需要克隆源码或生成密码哈希。默认项目 financedesk、服务 app、命名卷 archive/backups。可选 .env 仅用于 FINANCEDESK_IMAGE、WEB_ORIGIN、WEB_PORT 部署参数。
+正式部署直接拉取预构建镜像，无需下载源码或本地构建（本地源码开发可使用 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`）：
 
 ```sh
-docker compose pull
-docker compose up -d --wait
-docker compose ps
+cp .env.example .env
+docker run --rm ghcr.io/lwhx/financedesk:latest python -m backend.cli keygen
+```
+将生成的 32 字节 Base64URL 密钥填入 `.env` 中的 `FINANCEDESK_MASTER_KEY`（纯内存用于加密数据库中的敏感业务凭据，不落盘 `/data`）。
+
+```sh
+chmod 600 .env
+docker compose pull app mcp
+docker compose up -d --no-build --wait
 docker compose exec app python -m backend.cli setup-code
 ```
 
-首次打开页面输入服务器授权码、管理员账号、至少十字符密码。初始化成功后授权码永久失效。后台修改管理员账号或密码会注销所有会话。
+首次打开浏览器访问 `http://localhost:8080` 将自动进入 **FinanceDesk 初始化设置** 向导，输入上方 CLI 输出的一次性初始化授权码并创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭且授权码立即失效。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。详见 [配置中心与首次安装指南](SETTINGS.md)。
 
-默认监听 VPS 127.0.0.1:8080。使用 SSH 隧道 `ssh -L 8080:127.0.0.1:8080 user@vps` 后在本机打开 http://localhost:8080；若使用公网 HTTPS 反向代理，设置 WEB_ORIGIN 为准确的 HTTPS 地址并代理到宿主机 127.0.0.1:8080。禁止代理 /internal/ 路径。监听地址和访问源属于部署安全边界，不通过浏览器动态修改。
+默认 Web 仅监听 `127.0.0.1:8080`，MCP 仅监听 `127.0.0.1:8081`。`mcp` 容器仅只读挂载专用桥接密钥卷，不挂载数据库卷也不接触 `FINANCEDESK_MASTER_KEY`。
 
-源码开发时先执行 `docker build -t financedesk:local .`，再使用 `FINANCEDESK_IMAGE=financedesk:local docker compose up -d --wait`。
+- **宿主机目录挂载**：默认 Compose 使用持久化命名卷 `archive` 与 `backups`（便于旧版升级无缝延续数据）。若改为宿主机目录 `./data:/data` 与 `./backups:/backups`，请先执行 `mkdir -p ./data ./backups && chown -R 10001:10001 ./data ./backups`，确保非 root 容器用户（UID `10001`）可写。
+- **反向代理与 HTTP 提示**：Nginx/Caddy 反代 Web 时建议透传 `Host`（如 Nginx `proxy_set_header Host $host;`），或在 `.env` 中启用 `TRUST_PROXY_HEADERS=1` 以采信 `X-Forwarded-Host` / `X-Forwarded-Proto`；**禁止代理 `/internal/` 路径给公网**。系统允许在局域网或内网隧道下使用纯 HTTP 访问（网页会给出明文传输提示且 Cookie 不设 `Secure`），公网访问请务必使用 HTTPS。
+
+从旧版升级时，在 `.env` 中补充 `FINANCEDESK_MASTER_KEY` 后直接启动，系统将在首次迁移至 `0006` 时自动把旧环境变量中的管理员哈希、WebDAV、通知、监控与旧 MCP Bearer 令牌一次性导入 SQLite 加密配置中心，升级完成后即可清理旧环境变量。
 
 ## 2. 试用
 
-登录系统管理，先导入 examples/calendar.demo.json，再导入 examples/report.demo.json。示例只用于独立测试环境，不要导入生产库。生产需维护已核实的交易日历。相同日报应返回 duplicate，不增加版本；未登录访问 /api/v1/reports 应返回 401。
+登录系统管理，先导入 examples/calendar.demo.json，再导入 examples/report.demo.json。这两个文件只用于测试，不是真实市场数据，不应在生产库导入。生产交易日历需要用户维护已核实的开闭市日期。缺失日历拒绝投递，不把工作日默认为交易日。
+重复导入相同样稿应返回 duplicate，版本仍为 1。通过历史报告和日期筛选检查归档，尝试未登录访问 /api/v1/reports，应返回 401。
 
 ## 3. MCP
 
-系统管理 → MCP 服务管理：启用 MCP，填写公网 HTTPS /mcp 地址或本地测试地址；创建命名 Token、选择有效期，验证管理员密码后复制仅显示一次的 Token。服务与 Web 共用 8000 容器端口，独立鉴权。仅开放 publish_daily_report(report)，不开放数据读取或交易。
+服务入口 `/mcp`，仅开放 `publish_daily_report(report)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销与启停均即时生效）；动态令牌鉴权尚**不是 ChatGPT OAuth、令牌续期或 Dot 定时任务无人值守兼容性的证明**。
+可用 MCP Inspector 或兼容客户端测试，HTTP 请求携带 `Authorization: Bearer <网页生成的 fdm_... 令牌>`。独立 `mcp` 容器仅通过桥接密钥与 `app` 通信，无数据库读取权限。
 
-已有反向代理可为 MCP 设置独立域名，将精确 /mcp 路径转发至 127.0.0.1:8080/mcp，保留 Host 头并验证 TLS。网页配置的外部 URL 及 WEB_ORIGIN 决定 Host 允许列表。不要把 /internal/ 代理给公网。Token 测试只核验本地鉴权；实际 MCP Inspector、ChatGPT/Dot 外部协议与定时投递仍需验证。静态 Bearer 不是 OAuth，也不代表已经通过 ChatGPT 无人值守授权。详细旧部署迁移见 SETTINGS.md。
+只有明确需要外网测试时，才启用可选 Caddy：
+- 配置真实 MCP_DOMAIN 和 DNS，MCP_ALLOWED_HOSTS 增加真实域名（含必要端口）。
+- docker compose --profile public-mcp up -d
+- HTTPS MCP 域名只代理 /mcp，不开放 Web 或内部 API。
+- 公开前审核授权与限流；当前仅静态令牌验证，不建议当作已通过生产 ChatGPT 接入。
+- 首先验证 Dot 在实际 20:30 定时任务的授权、审批、续期及重试，确认成功前保持原有日报交付。
 
 ## 4. 日报协议
 
@@ -63,7 +79,7 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 ## 10. 系统健康与异常通知
 
-网页可启用本地监控，可选 Server酱（Turbo/³）、Telegram 通知。支持日报缺失、交易日历、MCP 最近投递、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
+Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通知。支持日报缺失、交易日历、MCP 最近投递、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
 
 ## 11. 开发与测试
 

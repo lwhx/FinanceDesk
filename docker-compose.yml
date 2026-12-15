@@ -4,19 +4,68 @@ services:
     image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
     restart: unless-stopped
     environment:
-      # Deployment trust boundary; for a public reverse proxy use its HTTPS origin.
-      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:8080}
-    ports:
-      - "127.0.0.1:${WEB_PORT:-8080}:8000"
+      # 唯一必需密钥：用于加密 SQLite 中的敏感业务配置（不落盘 /data），使用 python -m backend.cli keygen 生成
+      FINANCEDESK_MASTER_KEY: ${FINANCEDESK_MASTER_KEY:?Set FINANCEDESK_MASTER_KEY}
+      # 可选：自定义首次初始化授权码（>=16位）；未设置时默认通过 CLI `python -m backend.cli setup-code` 获取一次性授权码
+      FINANCEDESK_SETUP_TOKEN: ${FINANCEDESK_SETUP_TOKEN:-}
+      # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导与限流采信 X-Forwarded-*
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
     volumes:
+      # 保持 archive / backups 卷名以确保旧版升级无缝延续数据；
+      # 如需宿主机目录挂载，可改为 ./data:/data 与 ./backups:/backups（需确保目录属主为 10001:10001）
       - archive:/data
       - backups:/backups
+      - mcp_bridge:/run/bridge
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8000"
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  mcp:
+    image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
+    restart: unless-stopped
+    command: ["uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
+    environment:
+      BACKEND_URL: http://app:8000
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*,mcp:8001}
+    volumes:
+      # 仅只读挂载容器间桥接密钥，不挂载数据库卷且不接触主密钥
+      - mcp_bridge:/run/bridge:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8081}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('POST','/mcp',body=b'{}',headers={'Content-Type':'application/json'}); r=c.getresponse(); assert r.status in (401,503); c.close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["public-mcp"]
+    restart: unless-stopped
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:-mcp.example.invalid}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - mcp
+
 volumes:
   archive:
   backups:
+  mcp_bridge:
+  caddy_data:
+  caddy_config:

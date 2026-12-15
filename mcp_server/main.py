@@ -1,58 +1,214 @@
-"""Standalone write-only MCP server. Static bearer is a local integration proof,
-not an OAuth implementation or a verified ChatGPT connector configuration."""
+"""独立只写 MCP 服务：支持由 app 配置中心动态鉴权与吊销，同时兼容旧静态 Bearer 测试模式。"""
+import contextvars
+import hashlib
 import os
 import secrets
+
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
-from backend.schemas import DailyReport
+
 from backend.main import LimitBody
+from backend.mcp_tokens import read_mcp_bridge_token
+from backend.schemas import DailyReport
 
-token=os.environ.get("MCP_BEARER_TOKEN","")
-internal=os.environ.get("MCP_INTERNAL_TOKEN","")
-backend=os.environ.get("BACKEND_URL","http://app:8000")
-if min(len(token),len(internal))<32 or secrets.compare_digest(token,internal):
-    raise RuntimeError("Configure distinct MCP tokens (at least 32 characters)")
-allowed=[h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS",
-    "localhost:*,127.0.0.1:*,mcp:8001").split(",") if h.strip()]
-security=TransportSecuritySettings(enable_dns_rebinding_protection=True,
-    allowed_hosts=allowed,allowed_origins=[])
-mcp=FastMCP("FinanceDesk",stateless_http=True,json_response=True,transport_security=security)
+_current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "financedesk_mcp_token_meta", default=None
+)
 
-@mcp.tool()
-async def publish_daily_report(report: DailyReport) -> dict:
-    """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
-    try:
-        async with httpx.AsyncClient(timeout=30,follow_redirects=False,trust_env=False) as client:
-            res=await client.post(backend+"/internal/v1/reports/publish",
-                json=report.model_dump(mode="json"),headers={"Authorization":"Bearer "+internal})
-        if res.status_code==200:
-            result=res.json()
-            if (not isinstance(result,dict) or type(result.get("success")) is not bool
-                    or result.get("trade_date")!=report.trade_date.isoformat()
-                    or result.get("status") not in ("created","duplicate","updated","rejected","conflict","error")
-                    or result["success"]!=(result["status"] in ("created","duplicate","updated"))
-                    or (result["success"] and (type(result.get("version")) is not int or result["version"]<1))):
-                return {"success":False,"status":"error","error_code":"backend_invalid_response","retryable":True}
-            return {k:result.get(k) for k in ("success","status","trade_date","version",
-                                             "report_url","error_code","retryable")}
-        return {"success":False,"status":"error" if res.status_code>=500 else "rejected",
-                "error_code":"backend_unavailable" if res.status_code>=500 else "backend_rejected",
-                "retryable":res.status_code>=500}
-    except (httpx.RequestError,ValueError):
-        return {"success":False,"status":"error","error_code":"transport_error","retryable":True}
 
-class BearerOnly:
-    def __init__(self,app):
-        self.app=app
-    async def __call__(self,scope,receive,send):
-        if scope["type"]=="http":
-            headers=dict(scope["headers"])
-            auth=headers.get(b"authorization",b"")
-            if not secrets.compare_digest(auth,("Bearer "+token).encode()):
-                return await JSONResponse({"error":"unauthorized"},status_code=401,
-                    headers={"WWW-Authenticate":"Bearer"})(scope,receive,send)
-        await self.app(scope,receive,send)
+def create_mcp_app(
+    *,
+    backend_url: str | None = None,
+    static_bearer: str | None = None,
+    internal_token: str | None = None,
+    bridge_file: str | None = None,
+    allowed_hosts: list[str] | None = None,
+):
+    backend = (backend_url or os.environ.get("BACKEND_URL", "http://app:8000")).rstrip("/")
+    legacy_bearer = (
+        static_bearer if static_bearer is not None else os.environ.get("MCP_BEARER_TOKEN", "")
+    ).strip()
+    explicit_internal = (
+        internal_token if internal_token is not None else os.environ.get("MCP_INTERNAL_TOKEN", "")
+    ).strip()
+    if legacy_bearer:
+        if len(legacy_bearer) < 32:
+            raise RuntimeError("MCP_BEARER_TOKEN must be at least 32 characters")
+        if explicit_internal and secrets.compare_digest(legacy_bearer, explicit_internal):
+            raise RuntimeError("Configure distinct MCP tokens (at least 32 characters)")
+    if explicit_internal and len(explicit_internal) < 32:
+        raise RuntimeError("MCP_INTERNAL_TOKEN must be at least 32 characters")
 
-app=BearerOnly(LimitBody(mcp.streamable_http_app()))
+    def get_internal_token() -> str:
+        if explicit_internal:
+            return explicit_internal
+        return read_mcp_bridge_token(bridge_file)
+
+    hosts = allowed_hosts or [
+        h.strip()
+        for h in os.environ.get("MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*,mcp:8001").split(",")
+        if h.strip()
+    ]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=[],
+    )
+    mcp = FastMCP("FinanceDesk", stateless_http=True, json_response=True, transport_security=security)
+
+    @mcp.tool()
+    async def publish_daily_report(report: DailyReport) -> dict:
+        """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
+        bridge = get_internal_token()
+        if not bridge:
+            return {
+                "success": False,
+                "status": "error",
+                "error_code": "bridge_token_missing",
+                "retryable": True,
+            }
+        req_headers = {"Authorization": "Bearer " + bridge}
+        meta = _current_token_meta.get()
+        if meta and meta.get("token_id") is not None:
+            req_headers["X-MCP-Token-Id"] = str(meta["token_id"])
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+                res = await client.post(
+                    backend + "/internal/v1/reports/publish",
+                    json=report.model_dump(mode="json"),
+                    headers=req_headers,
+                )
+            if res.status_code == 200:
+                result = res.json()
+                if (
+                    not isinstance(result, dict)
+                    or type(result.get("success")) is not bool
+                    or result.get("trade_date") != report.trade_date.isoformat()
+                    or result.get("status")
+                    not in ("created", "duplicate", "updated", "rejected", "conflict", "error")
+                    or result["success"] != (result["status"] in ("created", "duplicate", "updated"))
+                    or (result["success"] and (type(result.get("version")) is not int or result["version"] < 1))
+                ):
+                    return {
+                        "success": False,
+                        "status": "error",
+                        "error_code": "backend_invalid_response",
+                        "retryable": True,
+                    }
+                return {
+                    k: result.get(k)
+                    for k in (
+                        "success",
+                        "status",
+                        "trade_date",
+                        "version",
+                        "report_url",
+                        "error_code",
+                        "retryable",
+                    )
+                }
+            return {
+                "success": False,
+                "status": "error" if res.status_code >= 500 else "rejected",
+                "error_code": "backend_unavailable" if res.status_code >= 500 else "backend_rejected",
+                "retryable": res.status_code >= 500,
+            }
+        except (httpx.RequestError, ValueError):
+            return {
+                "success": False,
+                "status": "error",
+                "error_code": "transport_error",
+                "retryable": True,
+            }
+
+    class DynamicBearerAuth:
+        def __init__(self, inner_app):
+            self.app = inner_app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+
+            headers = dict(scope["headers"])
+            auth = headers.get(b"authorization", b"")
+            if not auth.startswith(b"Bearer ") or len(auth) > 512:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            raw_token = auth[7:].decode("latin-1", errors="ignore").strip()
+            if not raw_token:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            # 1) 兼容旧版静态 Bearer 环境变量模式
+            if legacy_bearer:
+                if secrets.compare_digest(raw_token.encode(), legacy_bearer.encode()):
+                    ctx_token = _current_token_meta.set(None)
+                    try:
+                        return await self.app(scope, receive, send)
+                    finally:
+                        _current_token_meta.reset(ctx_token)
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            # 2) 动态鉴权模式：向 app 后端发送令牌 SHA-256 哈希实时校验（绝不传递明文令牌）
+            bridge = get_internal_token()
+            if not bridge:
+                return await JSONResponse({"error": "mcp_bridge_unavailable"}, status_code=503)(
+                    scope, receive, send
+                )
+            digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+            try:
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False) as client:
+                    res = await client.post(
+                        backend + "/internal/v1/mcp/authorize",
+                        json={"token_hash": digest},
+                        headers={"Authorization": "Bearer " + bridge},
+                    )
+            except httpx.RequestError:
+                return await JSONResponse({"error": "backend_unavailable"}, status_code=503)(
+                    scope, receive, send
+                )
+
+            if res.status_code == 503:
+                return await JSONResponse({"error": "mcp_disabled"}, status_code=503)(scope, receive, send)
+            if res.status_code != 200:
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+
+            try:
+                meta = res.json()
+            except ValueError:
+                return await JSONResponse({"error": "backend_invalid_response"}, status_code=503)(
+                    scope, receive, send
+                )
+            ctx_token = _current_token_meta.set(
+                {"token_id": meta.get("token_id"), "token_name": meta.get("token_name")}
+            )
+            try:
+                return await self.app(scope, receive, send)
+            finally:
+                _current_token_meta.reset(ctx_token)
+
+    return DynamicBearerAuth(LimitBody(mcp.streamable_http_app()))
+
+
+def __getattr__(name: str):
+    """延迟创建默认 ASGI 实例，避免仅导入 create_mcp_app 时提前绑定环境变量。"""
+    if name == "app":
+        return create_mcp_app()
+    raise AttributeError(name)

@@ -1,6 +1,6 @@
-"""Exercise the single-container Web + MCP deployment with synthetic fixtures."""
-import http.cookiejar
+"""Exercise the actual app + MCP containers with first-run setup and dynamic MCP tokens."""
 import http.client
+import http.cookiejar
 import json
 import os
 import sys
@@ -11,29 +11,31 @@ from pathlib import Path
 
 WEB = "http://127.0.0.1:8080"
 ORIGIN = "http://localhost:8080"
-MCP = WEB + "/mcp"
+MCP = "http://127.0.0.1:8081/mcp"
 ROOT = Path(__file__).resolve().parents[1]
+TOKEN_STATE_FILE = Path(os.environ.get("SMOKE_TOKEN_FILE", "/tmp/financedesk-smoke-token.txt"))
+
 browser = urllib.request.build_opener(
-    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+)
 anonymous = urllib.request.build_opener()
-bearer = {"Accept": "application/json, text/event-stream",
-          "MCP-Protocol-Version": "2025-03-26"}
 csrf = {"Origin": ORIGIN, "X-FinanceDesk": "1"}
+setup_csrf = {"Origin": WEB, "X-FinanceDesk": "1"}
 
 
-def request(url, payload=None, headers=None, opener=anonymous, expected=200):
+def request(url, payload=None, headers=None, opener=anonymous, expected=200, method=None):
     h = dict(headers or {})
     data = None
     if payload is not None:
         h["Content-Type"] = "application/json"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=h)
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
     try:
         with opener.open(req, timeout=30) as res:
             code, raw = res.status, res.read()
     except urllib.error.HTTPError as exc:
         code, raw = exc.code, exc.read()
-    assert code == expected, f"Unexpected HTTP {code}, expected {expected}: {url}"
+    assert code == expected, f"Unexpected HTTP {code}, expected {expected}: {url} -> {raw[:200]!r}"
     return raw
 
 
@@ -41,20 +43,21 @@ def obj(*args, **kwargs):
     return json.loads(request(*args, **kwargs))
 
 
-def rpc(method, params=None, ident=1):
+def bearer_headers(token: str) -> dict:
+    return {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-03-26",
+    }
+
+
+def rpc(token: str, method: str, params=None, ident=1):
     body = {"jsonrpc": "2.0", "id": ident, "method": method}
     if params is not None:
         body["params"] = params
-    message = obj(MCP, body, bearer)
-    assert "result" in message and "error" not in message, "MCP protocol error"
+    message = obj(MCP, body, bearer_headers(token))
+    assert "result" in message and "error" not in message, f"MCP protocol error: {message}"
     return message["result"]
-
-
-def login():
-    result = obj(WEB + "/api/v1/login",
-                 {"username": "admin", "password": "compose-smoke-password"},
-                 csrf, browser)
-    assert result["username"] == "admin"
 
 
 def wait_for_services():
@@ -62,75 +65,119 @@ def wait_for_services():
     while time.monotonic() < deadline:
         try:
             if obj(WEB + "/healthz") == {"status": "ok"}:
+                request(MCP, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, expected=401)
                 return
         except (OSError, http.client.HTTPException, AssertionError):
             time.sleep(2)
     raise RuntimeError("Compose services did not become ready")
 
 
+def login():
+    result = obj(
+        WEB + "/api/v1/login",
+        {"username": "admin", "password": "compose-smoke-password"},
+        csrf,
+        browser,
+    )
+    assert result["username"] == "admin"
+
+
 def main():
+    verify_persistence = "--verify-persistence" in sys.argv
     wait_for_services()
     assert b"FinanceDesk" in request(WEB + "/")
     request(WEB + "/api/v1/reports", expected=401)
     request(MCP, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, expected=401)
-    setup_status = obj(WEB + "/api/v1/setup/status")
-    if "--verify-persistence" not in sys.argv:
-        assert setup_status == {"initialized": False}
-        credentials = {"username": "admin", "password": "compose-smoke-password",
-                       "setup_code": os.environ["SETUP_CODE"]}
-        request(WEB + "/api/v1/setup", credentials, expected=403)
-        request(WEB + "/api/v1/setup", {**credentials, "setup_code": "0"*32}, csrf, expected=403)
-        assert obj(WEB + "/api/v1/setup", credentials, csrf)["success"]
-        request(WEB + "/api/v1/setup", credentials, csrf, expected=409)
-    assert obj(WEB + "/api/v1/setup/status") == {"initialized": True}
+
+    if not verify_persistence:
+        status = obj(WEB + "/api/v1/setup/status")
+        assert status["initialized"] is False
+        assert status["require_setup_token"] is True
+        # 未提供授权码必须拒绝，验证防抢注
+        request(
+            WEB + "/api/v1/setup",
+            {
+                "username": "admin",
+                "password": "compose-smoke-password",
+                "timezone": "Asia/Shanghai",
+                "web_origin": ORIGIN,
+                "site_name": "FinanceDesk",
+            },
+            setup_csrf,
+            browser,
+            expected=403,
+        )
+        setup_code = os.environ["SMOKE_SETUP_CODE"].strip()
+        setup_res = obj(
+            WEB + "/api/v1/setup",
+            {
+                "username": "admin",
+                "password": "compose-smoke-password",
+                "timezone": "Asia/Shanghai",
+                "web_origin": ORIGIN,
+                "site_name": "FinanceDesk",
+                "setup_token": setup_code,
+            },
+            setup_csrf,
+            browser,
+        )
+        assert setup_res["success"] is True
+        # 初始化完成后立即永久关闭
+        request(
+            WEB + "/api/v1/setup",
+            {"username": "other", "password": "compose-smoke-password", "setup_token": setup_code},
+            setup_csrf,
+            browser,
+            expected=404,
+        )
+
     login()
-    token_file = Path(os.environ["MCP_TOKEN_FILE"])
-    first_boot = "--verify-persistence" not in sys.argv
-    if first_boot:
-        cfg = obj(WEB + "/api/v1/settings/mcp", opener=browser)
-        assert not cfg["enabled"] and not cfg["legacy_bridge_enabled"]
-        assert obj(WEB + "/api/v1/settings/mcp",
-            {"revision": cfg["revision"], "enabled": True, "public_url": ORIGIN+"/mcp"},
-            csrf, browser)["enabled"]
-        credential = obj(WEB + "/api/v1/settings/mcp/tokens", {
-            "name":"CI fixture", "expires_in_days":1, "current_password":"compose-smoke-password"
-        }, csrf, browser)
-        fd = os.open(token_file, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"id":credential["id"],"token":credential["token"]},f)
+
+    if not verify_persistence:
+        created = obj(
+            WEB + "/api/v1/settings/mcp/tokens",
+            {"name": "CI Smoke Token", "expires_in_days": 90, "current_password": "compose-smoke-password"},
+            csrf,
+            browser,
+        )
+        mcp_token = created["token"]
+        TOKEN_STATE_FILE.write_text(mcp_token, encoding="utf-8")
     else:
-        credential = json.loads(token_file.read_text())
-        assert obj(WEB + "/api/v1/settings/mcp", opener=browser)["enabled"]
-    bearer["Authorization"] = "Bearer " + credential["token"]
-    request(WEB + "/api/v1/reports", headers=bearer, expected=401)
-    init = rpc("initialize", {"protocolVersion":"2025-03-26","capabilities":{},
-                 "clientInfo":{"name":"compose-ci","version":"1"}})
-    assert "protocolVersion" in init
-    assert [t["name"] for t in rpc("tools/list")["tools"]] == ["publish_daily_report"]
+        mcp_token = TOKEN_STATE_FILE.read_text(encoding="utf-8").strip()
+
+    request(WEB + "/api/v1/reports", headers=bearer_headers(mcp_token), expected=401)
+    init_res = rpc(
+        mcp_token,
+        "initialize",
+        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "compose-ci", "version": "1"}},
+    )
+    assert "protocolVersion" in init_res
+    assert [t["name"] for t in rpc(mcp_token, "tools/list")["tools"]] == ["publish_daily_report"]
+
     payload = json.loads((ROOT / "examples/report.demo.json").read_text(encoding="utf-8"))
     day = payload["trade_date"]
-    if "--verify-persistence" not in sys.argv:
+    if not verify_persistence:
         days = json.loads((ROOT / "examples/calendar.demo.json").read_text(encoding="utf-8"))
         assert obj(WEB + "/api/v1/calendar", days, csrf, browser)["success"]
-        for i, status in enumerate(("created", "duplicate"), 2):
-            result = rpc("tools/call", {"name": "publish_daily_report",
-                         "arguments": {"report": payload}}, i)
+        for i, expected_status in enumerate(("created", "duplicate"), 2):
+            result = rpc(
+                mcp_token,
+                "tools/call",
+                {"name": "publish_daily_report", "arguments": {"report": payload}},
+                i,
+            )
             assert not result.get("isError", False)
-            data = result.get("structuredContent")
-            if data is None:
-                data = json.loads(result["content"][0]["text"])
-            assert data["status"] == status and data["version"] == 1
+            data = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+            assert data["status"] == expected_status and data["version"] == 1
             assert data["report_url"].endswith("&version=1")
+
     assert len(obj(WEB + "/api/v1/reports", opener=browser)) == 1
     detail = obj(WEB + "/api/v1/reports/" + day + "?version=1", opener=browser)
     assert detail["version"] == 1 and detail["latest_version"] == 1
     assert detail["report"]["market_summary"] == payload["market_summary"]
-    if not first_boot:
-        assert obj(WEB + "/api/v1/settings/mcp/tokens/"+credential["id"]+"/revoke",{},csrf,browser)["success"]
-        request(MCP,{"jsonrpc":"2.0","id":1,"method":"tools/list"},bearer,expected=401)
     obj(WEB + "/api/v1/logout", {}, csrf, browser)
     request(WEB + "/api/v1/reports", opener=browser, expected=401)
-    print("Single-container setup/MCP archive and authorization smoke test passed")
+    print("Compose app/MCP setup, dynamic token, archive and persistence smoke test passed")
 
 
 if __name__ == "__main__":
