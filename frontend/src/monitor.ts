@@ -24,5 +24,5 @@ export const errors:Record<string,string>={notification_not_configured:'通道�
  provider_transport_error:'网络连接或响应异常。',provider_invalid_response:'平台响应格式异常。',
  interrupted:'进程中断，发送结果未知。',queue_expired:'队列超过24小时，已停止发送。'}
 export function errorLabel(code:string){return errors[code]||code}
-export function stamp(value:number|null){return value===null?'—':new Date(value*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}
+export function stamp(value:number|null,tz='Asia/Shanghai'){return value===null?'—':new Date(value*1000).toLocaleString('zh-CN',{timeZone:tz||'Asia/Shanghai',hour12:false})}
 export function bytes(value:number|undefined){if(value===undefined)return '—';return value>=1073741824?(value/1073741824).toFixed(2)+' GiB':(value/1048576).toFixed(1)+' MiB'}

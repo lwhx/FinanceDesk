@@ -170,6 +170,21 @@ def validate_hhmm(value: str, error_code: str = "invalid_time") -> str:
     return text
 
 
+def webdav_host_key(url: str) -> tuple[str, str, int | None] | None:
+    """提取 WebDAV 地址的主机标识（scheme, hostname, port），用于防止跨域名复用旧密码。"""
+    text = (url or "").strip()
+    if not text:
+        return None
+    parsed = urlsplit(text)
+    if not parsed.scheme or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    return (parsed.scheme.lower(), parsed.hostname.lower(), port)
+
+
 def validate_webdav_url(value: str) -> str:
     if not isinstance(value, str):
         raise SettingsError("invalid_webdav_url")
@@ -651,6 +666,11 @@ class SettingsStore:
                 raise SettingsError("invalid_webdav_password")
             new_password = webdav_password
         else:
+            # 防止修改目标域名/端口后静默将旧密码发送给新主机
+            old_host = webdav_host_key(current.webdav_url)
+            new_host = webdav_host_key(new_url)
+            if current.webdav_password and new_host is not None and old_host is not None and new_host != old_host:
+                raise SettingsError("webdav_password_required_for_new_host")
             new_password = current.webdav_password
 
         generated_key = None

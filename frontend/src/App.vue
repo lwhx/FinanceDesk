@@ -22,7 +22,7 @@ const dark=ref(localStorage.getItem('financedesk-theme')==='dark')
 function theme(){dark.value=!dark.value;localStorage.setItem('financedesk-theme',dark.value?'dark':'light')}
 const username=ref('admin'),password=ref(''), logged=ref(false),checking=ref(true),busy=ref(false)
 const needsSetup=ref(false),requireSetupToken=ref(false),detectedOrigin=ref('')
-const siteName=ref('FinanceDesk'),systemTab=ref('general')
+const siteName=ref('FinanceDesk'),siteTimezone=ref('Asia/Shanghai'),systemTab=ref('general')
 const error=ref(''),notice=ref(''), menu=ref('home'),mobileNav=ref(false)
 const reports=ref<ReportIndex[]>([]), selectedDate=ref(''), version=ref(''), detail=ref<ReportEnvelope|null>(null)
 const search=ref(''),results=ref<Stock[]>([]),stockEntries=ref<StockEntry[]>([]),activeStock=ref<Stock|null>(null)
@@ -111,8 +111,9 @@ function onSetupCompleted(payload:{username:string;site_name:string}){
   document.title=siteName.value
   notice.value='初始化已完成，请使用新创建的管理员账号登录。'
 }
-function onSiteUpdated(payload:{site_name:string}){
+function onSiteUpdated(payload:{site_name:string;timezone?:string}){
   siteName.value=payload.site_name||'FinanceDesk'
+  if(payload.timezone)siteTimezone.value=payload.timezone
   document.title=siteName.value
 }
 function onForceRelogin(msg:string){
@@ -186,8 +187,9 @@ onMounted(async()=>{
       detectedOrigin.value=st.detected_origin||window.location.origin
       return
     }
-    const sess=await api<{username:string;site_name?:string}>('/session')
+    const sess=await api<{username:string;site_name?:string;timezone?:string}>('/session')
     if(sess.site_name){siteName.value=sess.site_name;document.title=sess.site_name}
+    if(sess.timezone)siteTimezone.value=sess.timezone
     advanceApiSession();logged.value=true;await loadLinkedReport()
   }
   catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
@@ -230,7 +232,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
           <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新最新版本</n-button>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
-          <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}} 北京时间</span>
+          <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:siteTimezone})}} ({{siteTimezone}})</span>
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
         </div>
         <template v-if="menu==='home'">

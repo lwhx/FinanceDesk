@@ -214,7 +214,7 @@ onMounted(() => void load())
         <thead><tr><th>入队时间</th><th>通道</th><th>类型</th><th>状态</th><th>尝试次数</th><th>错误</th></tr></thead>
         <tbody>
           <tr v-for="r in monitorData.notifications" :key="r.id">
-            <td>{{ stamp(r.created_at) }}</td>
+            <td>{{ stamp(r.created_at, monitorData.timezone) }}</td>
             <td>{{ channelLabels[r.channel] || r.channel }}</td>
             <td>{{ r.kind === 'test' ? '手动测试' : '异常摘要' }}</td>
             <td><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ stateLabels[r.status] || r.status }}</n-tag></td>

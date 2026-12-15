@@ -85,3 +85,72 @@ def test_webdav_settings_hot_reload_and_test_connection(engine, monkeypatch, tmp
         off = c.put("/api/v1/settings/backup", headers=HEAD, json={"enabled": False})
         assert off.status_code == 200
         assert c.get("/api/v1/backups").json()["configured"] is False
+
+        # 安全回归：更换 WebDAV 主机但不重新提供密码，必须拒绝，禁止将旧密码发给新主机
+        steal_test = c.post(
+            "/api/v1/settings/backup/test",
+            headers=HEAD,
+            json={"webdav_url": "https://attacker.example.com/steal"},
+        )
+        assert steal_test.status_code == 422
+        assert steal_test.json()["detail"] == "webdav_password_required_for_new_host"
+
+        steal_save = c.put(
+            "/api/v1/settings/backup",
+            headers=HEAD,
+            json={"webdav_url": "https://attacker.example.com/steal"},
+        )
+        assert steal_save.status_code == 422
+        assert steal_save.json()["detail"] == "webdav_password_required_for_new_host"
+
+        # 同一主机下更改子路径允许复用原密码
+        same_host = c.put(
+            "/api/v1/settings/backup",
+            headers=HEAD,
+            json={"webdav_url": "https://dav.example.com/fd-v2"},
+        )
+        assert same_host.status_code == 200
+
+        # 暂存清理端点可安全删除明文暂存副本
+        staging_dir = tmp_path / "staging"
+        staging_dir.mkdir(exist_ok=True)
+        dummy = staging_dir / "financedesk-v1-20260105T030000Z-abcdef123456abcdef123456-restored-20260105-030100.sqlite3"
+        dummy.write_bytes(b"dummy")
+        monkeypatch.setenv("FINANCEDESK_BACKUPS_DIR", str(tmp_path))
+        clr = c.post("/api/v1/backups/staging/clear", headers=HEAD, json={})
+        assert clr.status_code == 200 and clr.json()["removed"] == 1
+        assert not dummy.exists()
+
+
+def test_webdav_cli_loads_config_from_database(tmp_path, monkeypatch):
+    from backend.webdav_backup import load_cli_config
+    db_file = tmp_path / "cli_dav.sqlite3"
+    key = generate_master_key()
+    e = make_engine(db_file)
+    metadata.create_all(e)
+    try:
+        app = create_app(engine=e, origin=ORIGIN, master_key=key)
+        with TestClient(app) as c:
+            assert c.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+            assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+            assert c.put(
+                "/api/v1/settings/backup",
+                headers=HEAD,
+                json={
+                    "enabled": True,
+                    "webdav_url": "https://dav.example.com/from-db",
+                    "webdav_username": "dbuser",
+                    "webdav_password": "dbpassword",
+                    "generate_key": True,
+                },
+            ).status_code == 200
+    finally:
+        e.dispose()
+
+    monkeypatch.delenv("WEBDAV_URL", raising=False)
+    monkeypatch.setenv("FINANCEDESK_DB", str(db_file))
+    monkeypatch.setenv("FINANCEDESK_MASTER_KEY", key)
+    cfg = load_cli_config()
+    assert cfg.url == "https://dav.example.com/from-db/"
+    assert cfg.username == "dbuser"
+    assert cfg.password == "dbpassword"

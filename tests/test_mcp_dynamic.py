@@ -118,3 +118,15 @@ def test_dynamic_mcp_bridge_tokens_revoke_and_disable(engine, tmp_path, monkeypa
         # 吊销 Token 后立即返回 401
         assert web.post(f"/api/v1/settings/mcp/tokens/{token_id}/revoke", headers=HEAD, json={}).status_code == 200
         assert mcp_client.post("/mcp", headers=headers, json=_rpc("tools/list", req_id=5)).status_code == 401
+
+        # 验证内部 422 校验失败日志也能记录来源 token_id / token_name
+        bad_res = web.post(
+            "/internal/v1/reports/publish",
+            json={"trade_date": "bad-date"},
+            headers={"Authorization": "Bearer " + bridge_file.read_text().strip(), "X-MCP-Token-Id": str(token_id)},
+        )
+        assert bad_res.status_code == 422
+        logs_after = web.get("/api/v1/publish-logs").json()
+        assert logs_after[0]["error_code"] == "validation_failed"
+        assert logs_after[0]["token_id"] == token_id
+        assert logs_after[0]["token_name"] == "Dot 定时投递"

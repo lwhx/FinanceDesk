@@ -452,6 +452,25 @@ def list_remote_backups(config, transport=None):
         return dav.list_backups()
 
 
+def load_cli_config():
+    """CLI 加载配置：显式设置 WEBDAV_URL 时走环境变量（适用于离线灾备），否则从配置中心解密读取。"""
+    if os.environ.get("WEBDAV_URL", "").strip():
+        return BackupConfig.from_env()
+    if os.environ.get("FINANCEDESK_MASTER_KEY", "").strip() and db_path().is_file():
+        from .crypto import ConfigCrypto, CryptoError, master_key_from_env
+        from .settings import SettingsStore
+        engine = make_engine()
+        try:
+            crypto = ConfigCrypto(master_key_from_env())
+            store = SettingsStore(engine, crypto)
+            return BackupConfig.from_settings(store.snapshot().backup)
+        except CryptoError:
+            raise BackupError("invalid_webdav_config") from None
+        finally:
+            engine.dispose()
+    return BackupConfig.from_env()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -466,7 +485,7 @@ def main():
         print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())
         return
     try:
-        config = BackupConfig.from_env()
+        config = load_cli_config()
         if args.command == "list":
             with WebDAV(config) as dav:
                 for name in dav.list_backups():

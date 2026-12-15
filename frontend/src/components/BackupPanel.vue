@@ -77,6 +77,7 @@ const errorLabels: Record<string, string> = {
   invalid_backup_time: '备份时间必须为 HH:MM（如 03:00）',
   incomplete_backup_config: '启用自动备份前须填写完整的 HTTPS 地址、账号、密码和加密密钥',
   invalid_webdav_config: '请先填写完整的 WebDAV HTTPS 地址、账号和密码',
+  webdav_password_required_for_new_host: '更换 WebDAV 服务器地址或端口时，必须重新输入密码（禁止跨主机复用旧密码）',
   list_transport_failed: '无法连接到 WebDAV 服务器，请检查网络与地址',
   list_http_401: 'WebDAV 认证失败（401），请检查账号密码',
   list_http_403: 'WebDAV 拒绝访问（403），请检查目录权限',
@@ -218,6 +219,18 @@ async function stageRestore(filename: string) {
     error.value = fmtErr(e, '下载或校验备份失败')
   } finally {
     stagingFile.value = ''
+  }
+}
+
+async function clearStaging() {
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await api<{ success: boolean; removed: number }>('/backups/staging/clear', {})
+    stagedResult.value = null
+    notice.value = res.removed > 0 ? `已清理 ${res.removed} 个暂存明文数据库文件。` : '暂存目录当前无待清理文件。'
+  } catch (e) {
+    error.value = fmtErr(e, '清理暂存文件失败')
   }
 }
 
@@ -368,7 +381,10 @@ onBeforeUnmount(() => {
 
   <n-card title="远端备份与恢复校验" class="panel">
     <template #header-extra>
-      <n-button size="small" :loading="loadingRemote" @click="loadRemote">读取远端列表</n-button>
+      <div class="backup-actions">
+        <n-button size="small" :loading="loadingRemote" @click="loadRemote">读取远端列表</n-button>
+        <n-button size="small" @click="clearStaging">清理暂存副本</n-button>
+      </div>
     </template>
     <p class="muted small">点击校验将把远端密文下载并解密至安全暂存目录，完成完整性与外键验证，绝不热覆盖正在运行中的数据库。</p>
     <n-alert v-if="stagedResult" type="info" class="panel">

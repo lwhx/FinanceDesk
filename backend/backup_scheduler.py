@@ -79,6 +79,11 @@ class BackupManager:
         with self.guard:
             return self.enabled, self.config, self.config_error, self.tz_name, self.tz
 
+    def snapshot_runtime(self):
+        """线程安全地向监控模块提供只读运行期状态快照。"""
+        with self.guard:
+            return self.enabled, self.config, self.tz
+
     def start(self):
         # 接入配置中心时常驻后台线程，确保网页动态启用备份后无需重启容器
         if (self.settings_store is not None or self.config is not None) and self.thread is None:

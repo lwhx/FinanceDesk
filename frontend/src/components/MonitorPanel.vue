@@ -130,7 +130,7 @@ onBeforeUnmount(() => {
         <div><span>磁盘已用</span><strong>{{ data.disk?.used_pct == null ? '—' : data.disk.used_pct + '%' }}</strong><small>阈值 {{ data.disk_used_threshold_pct }}%</small></div>
         <div><span>磁盘可用</span><strong>{{ bytes(data.disk?.free_bytes) }}</strong><small>最低阈值 {{ data.min_free_mib }} MiB</small></div>
         <div><span>最近日报交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>已归档记录，不代表数据完整</small></div>
-        <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check) }}</strong><small>日报截止 {{ data.report_deadline }}</small></div>
+        <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>日报截止 {{ data.report_deadline }}</small></div>
       </div>
       <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。正常时不发送成功通知；应用或服务器完全宕机时须依赖外部监控。</p>
     </template>
@@ -195,10 +195,10 @@ onBeforeUnmount(() => {
           <tbody>
             <tr v-for="r in incidents" :key="r.id">
               <td>{{ r.message }}</td>
-              <td>{{ stamp(r.first_seen) }}</td>
-              <td>{{ stamp(r.last_seen) }}</td>
+              <td>{{ stamp(r.first_seen, data.timezone) }}</td>
+              <td>{{ stamp(r.last_seen, data.timezone) }}</td>
               <td><n-tag size="small" :type="r.state === 'active' ? 'warning' : r.state === 'resolved' ? 'success' : 'default'">{{ state(r.state) }}</n-tag></td>
-              <td>{{ stamp(r.finished_at) }}</td>
+              <td>{{ stamp(r.finished_at, data.timezone) }}</td>
             </tr>
           </tbody>
         </table>
@@ -212,12 +212,12 @@ onBeforeUnmount(() => {
           <thead><tr><th>入队时间</th><th>通道</th><th>类型</th><th>状态</th><th>尝试</th><th>错误 / 下次重试</th></tr></thead>
           <tbody>
             <tr v-for="r in data.notifications" :key="r.id">
-              <td>{{ stamp(r.created_at) }}</td>
+              <td>{{ stamp(r.created_at, data.timezone) }}</td>
               <td>{{ channelLabels[r.channel] || r.channel }}</td>
               <td>{{ r.kind === 'test' ? '手动测试' : '异常摘要' }}</td>
               <td><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ state(r.status) }}</n-tag></td>
               <td>{{ r.attempts }}</td>
-              <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}<div v-if="r.status === 'pending'" class="muted small">不早于 {{ stamp(r.next_attempt) }}</div></td>
+              <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}<div v-if="r.status === 'pending'" class="muted small">不早于 {{ stamp(r.next_attempt, data.timezone) }}</div></td>
             </tr>
           </tbody>
         </table>

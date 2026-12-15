@@ -137,10 +137,14 @@ def make_checks(conn,now,config,backup,disk,active):
         check("disk_probe","disk_probe","archive","resolved","磁盘容量检测失败")
     else:
         check("disk_probe","disk_probe","archive","active","磁盘容量检测失败")
-    if not backup.enabled:
+    if hasattr(backup, "snapshot_runtime"):
+        backup_enabled, backup_cfg, backup_tz = backup.snapshot_runtime()
+    else:
+        backup_enabled, backup_cfg, backup_tz = backup.enabled, backup.config, (now.tzinfo or SH)
+    if not backup_enabled:
         for kind in ("backup_config","backup_failed","backup_overdue","backup_retention"):
             check(kind,kind,"webdav","expired","备份未启用")
-    elif backup.config is None:
+    elif backup_cfg is None:
         check("backup_config","backup_config","webdav","active","WebDAV 自动备份配置无效")
         for kind in ("backup_failed","backup_overdue","backup_retention"):
             check(kind,kind,"webdav",None,"备份配置未知")
@@ -152,9 +156,11 @@ def make_checks(conn,now,config,backup,disk,active):
               "最近一次已结束的 WebDAV 备份失败")
         check("backup_retention","backup_retention","webdav","active" if latest and latest["status"]=="success" and latest["warning_code"] else
               "resolved" if latest and latest["status"]=="success" else None,"WebDAV 备份已验证，但远端保留策略执行异常")
-        due=datetime.combine(today,backup.config.at,tzinfo=SH)
-        if now<due+timedelta(hours=1):
-            due-=timedelta(days=1)
+        due_tz = backup_tz or now.tzinfo or SH
+        due_now = now.astimezone(due_tz)
+        due = datetime.combine(due_now.date(), backup_cfg.at, tzinfo=due_tz)
+        if due_now < due + timedelta(hours=1):
+            due -= timedelta(days=1)
         success=conn.execute(select(func.max(backup_runs.c.finished_at)).where(
             backup_runs.c.status=="success")).scalar_one()
         # Give the scheduled job one hour, including the configured retry windows.

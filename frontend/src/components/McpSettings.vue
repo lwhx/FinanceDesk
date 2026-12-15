@@ -39,6 +39,16 @@ const testing = ref(false)
 const revokingId = ref<number | null>(null)
 const error = ref('')
 const notice = ref('')
+const errorLabels: Record<string, string> = {
+  invalid_public_url: '访问地址必须为合法的 http:// 或 https:// URL',
+  invalid_token_name: '令牌名称不能为空且不超过 100 个字符',
+  token_not_found: '目标令牌不存在',
+  mcp_unreachable: '无法连接到独立 MCP 容器，请确认 mcp 服务已启动且在同一 Docker 网络',
+}
+function fmtErr(e: unknown, fallback: string) {
+  const raw = e instanceof Error ? e.message : fallback
+  return errorLabels[raw] || raw
+}
 
 async function load() {
   error.value = ''
@@ -52,7 +62,7 @@ async function load() {
     tokens.value = toks
     logs.value = allLogs.filter(x => x.source === 'mcp')
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载 MCP 配置失败'
+    error.value = fmtErr(e, '加载 MCP 配置失败')
   }
 }
 
@@ -67,7 +77,7 @@ async function saveConfig() {
     })
     notice.value = 'MCP 服务配置已保存并立即生效。'
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    error.value = fmtErr(e, '保存失败')
   } finally {
     saving.value = false
   }
@@ -90,7 +100,7 @@ async function createNewToken() {
     tokens.value = [res.meta, ...tokens.value]
     notice.value = '已创建新 MCP Token。明文仅展示这一次，请立即复制保存。'
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '创建令牌失败'
+    error.value = fmtErr(e, '创建令牌失败')
   } finally {
     creating.value = false
   }
@@ -106,7 +116,7 @@ async function revoke(id: number, name: string) {
     notice.value = `令牌「${name}」已吊销并立即生效。`
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '吊销失败'
+    error.value = fmtErr(e, '吊销失败')
   } finally {
     revokingId.value = null
   }
@@ -120,7 +130,7 @@ async function testConnection() {
     const res = await api<{ ok: boolean; note: string }>('/settings/mcp/test', {})
     notice.value = res.note || 'MCP 容器连接测试通过。'
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'MCP 容器连接测试失败'
+    error.value = fmtErr(e, 'MCP 容器连接测试失败')
   } finally {
     testing.value = false
   }

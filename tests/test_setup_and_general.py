@@ -148,3 +148,29 @@ def test_general_settings_dynamic_origin_and_admin_credential_rotation(engine):
         assert u_res.status_code == 200
         assert c.get("/api/v1/session").status_code == 401
         assert c.post("/api/v1/login", headers=new_head, json={"username": "boss", "password": "password-two-456"}).status_code == 200
+
+
+def test_setup_ignores_untrusted_proxy_headers_by_default(engine, monkeypatch):
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    with TestClient(app) as c:
+        st = c.get(
+            "/api/v1/setup/status",
+            headers={"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example", "X-Forwarded-Proto": "https"},
+        ).json()
+        assert st["detected_origin"] == "http://testserver"
+
+        spoof = c.post(
+            "/api/v1/setup",
+            headers={"Origin": "https://evil.example", "X-Forwarded-Host": "evil.example", "X-FinanceDesk": "1"},
+            json={"username": "admin", "password": "strong-password-1"},
+        )
+        assert spoof.status_code == 403
+
+        # 仅在显式 TRUST_PROXY_HEADERS=1 时才采信反代头
+        monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+        st2 = c.get(
+            "/api/v1/setup/status",
+            headers={"X-Forwarded-Host": "desk.example.com", "X-Forwarded-Proto": "https"},
+        ).json()
+        assert st2["detected_origin"] == "https://desk.example.com"

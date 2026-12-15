@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import secrets
@@ -6,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request, Response, HTTPException, Depends, Query
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,7 +22,7 @@ from . import __version__
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
 from .schemas import DailyReport, SH
 from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env, parse_master_key
-from .settings import (SettingsStore, SettingsError, validate_origin)
+from .settings import (BackupSettings, SettingsStore, SettingsError, validate_origin, webdav_host_key)
 from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trade,
                         list_trades, portfolio, snapshot_history)
 from .archive import publish
@@ -143,13 +145,30 @@ class CalendarDay(BaseModel):
     is_open: bool
 
 
+def _trust_proxy_headers() -> bool:
+    return os.environ.get("TRUST_PROXY_HEADERS", "0").strip() == "1"
+
+
+def _trusted_host(request: Request) -> str:
+    if _trust_proxy_headers():
+        forwarded = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.headers.get("host", "").split(",")[0].strip()
+
+
+def _trusted_scheme(request: Request) -> str:
+    if _trust_proxy_headers():
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        if forwarded in ("http", "https"):
+            return forwarded
+    return request.url.scheme.lower()
+
+
 def _request_origin(request: Request) -> str:
-    """推导浏览器当前访问的规范 Origin，用于首次安装向导预填与同源校验。"""
-    explicit = request.headers.get("origin", "").strip().rstrip("/")
-    if explicit:
-        return explicit
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip().lower()
-    host = request.headers.get("x-forwarded-host", request.headers.get("host", "")).split(",")[0].strip()
+    """基于可信 Host 与协议推导规范 Origin，避免信任客户端伪造的 Origin/代理头。"""
+    proto = _trusted_scheme(request)
+    host = _trusted_host(request)
     if proto in ("http", "https") and host:
         return f"{proto}://{host}"
     return "http://localhost:8080"
@@ -254,9 +273,16 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
         if request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
                 request.headers.get("authorization","").encode(),("Bearer "+resolved_internal_token).encode()):
             try:
+                raw_tid = request.headers.get("x-mcp-token-id", "").strip()
+                tid = int(raw_tid) if raw_tid.isdigit() else None
+                tname = None
                 with engine.begin() as conn:
+                    if tid is not None:
+                        from .db import mcp_tokens as mcp_tokens_tbl
+                        tname = conn.execute(select(mcp_tokens_tbl.c.name).where(mcp_tokens_tbl.c.id == tid)).scalar_one_or_none()
                     conn.execute(insert(logs).values(saved_at=datetime.now(SH).isoformat(),
-                        trade_date="unknown",status="rejected",error_code="validation_failed",source="mcp"))
+                        trade_date="unknown",status="rejected",error_code="validation_failed",source="mcp",
+                        token_id=tid,token_name=tname))
             except OperationalError:
                 pass
         # Never echo input (reports can contain private holdings).
@@ -274,12 +300,12 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
         req_origin = request.headers.get("origin", "").strip().rstrip("/")
         if not req_origin:
             raise HTTPException(403, "csrf_rejected")
-        # 允许首次初始化时从当前浏览器所在域名/端口提交（不局限于默认 localhost:8080）
+        # 允许首次初始化时从当前浏览器所在可信 Host 提交（仅 TRUST_PROXY_HEADERS=1 时采信 X-Forwarded-Host）
         try:
             parsed_origin = urlsplit(req_origin)
         except ValueError:
             raise HTTPException(403, "csrf_rejected") from None
-        host_header = request.headers.get("x-forwarded-host", request.headers.get("host", "")).split(",")[0].strip()
+        host_header = _trusted_host(request)
         if parsed_origin.scheme not in ("http", "https") or not parsed_origin.netloc or (host_header and parsed_origin.netloc != host_header):
             raise HTTPException(403, "csrf_rejected")
 
@@ -602,18 +628,33 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
             raise HTTPException(409, code)
         return {"success":True,"status":"queued"}
 
+    def _staging_root() -> Path:
+        root = Path(os.environ.get("FINANCEDESK_BACKUPS_DIR", "/backups")).resolve() / "staging"
+        if not root.parent.exists():
+            root = Path(engine.url.database).resolve().parent / "staging"
+        return root
+
     def _effective_webdav_config(override: BackupTestInput | None = None, require_key: bool = True) -> BackupConfig:
         saved = settings_store.snapshot().backup
         url = (override.webdav_url if override and override.webdav_url is not None else saved.webdav_url).strip()
         user = (override.webdav_username if override and override.webdav_username is not None else saved.webdav_username).strip()
-        pw = override.webdav_password if override and override.webdav_password is not None else saved.webdav_password
+        if override and override.webdav_password is not None:
+            pw = override.webdav_password
+        else:
+            # 严禁将已保存的密码发送至不同的目标主机/端口，防止凭据外泄
+            old_host = webdav_host_key(saved.webdav_url)
+            new_host = webdav_host_key(url)
+            if saved.webdav_password and new_host is not None and old_host is not None and new_host != old_host:
+                raise BackupError("webdav_password_required_for_new_host")
+            pw = saved.webdav_password
         timeout = override.timeout if override and override.timeout is not None else saved.timeout
-        key_str = saved.encryption_key or ("" if require_key else "A" * 43 + "=")
-        if not require_key and not saved.encryption_key:
+        if saved.encryption_key:
+            key_str = saved.encryption_key
+        elif require_key:
+            key_str = ""
+        else:
             # 仅测试 WebDAV 连通性时允许尚未生成加密密钥，使用临时占位 32 字节密钥构造 WebDAV 客户端
-            import base64
             key_str = base64.urlsafe_b64encode(b"\x00" * 32).decode("ascii")
-        from .settings import BackupSettings
         probe = BackupSettings(
             enabled=True,
             webdav_url=url,
@@ -652,7 +693,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
             cfg = _effective_webdav_config(body, require_key=False)
             return test_webdav_connection(cfg)
         except BackupError as exc:
-            raise HTTPException(422 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+            status = 422 if exc.code in ("invalid_webdav_config", "webdav_password_required_for_new_host") else 502
+            raise HTTPException(status, exc.code) from None
 
     @app.get("/api/v1/backups/remote", dependencies=[Depends(require_session)])
     def backup_remote_list():
@@ -668,24 +710,44 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None,
             raise HTTPException(422, "invalid_backup_name")
         try:
             cfg = _effective_webdav_config(require_key=True)
-            staging_root = Path(os.environ.get("FINANCEDESK_BACKUPS_DIR", "/backups")).resolve() / "staging"
-            if not staging_root.parent.exists():
-                staging_root = Path(engine.url.database).resolve().parent / "staging"
-            ts = datetime.now(SH).strftime("%Y%m%d-%H%M%S")
+            staging_root = _staging_root()
+            try:
+                tz = ZoneInfo(settings_store.snapshot().general.timezone)
+            except Exception:
+                tz = SH
+            ts = datetime.now(tz).strftime("%Y%m%d-%H%M%S")
             stem = body.filename.removesuffix(".sqlite3.enc")
             target = staging_root / f"{stem}-restored-{ts}.sqlite3"
             restore_to_file(cfg, body.filename, target)
+            # 仅保留本次最新暂存副本，避免在磁盘堆积多份明文 SQLite 档案
+            removed = 0
+            if staging_root.is_dir():
+                for old in staging_root.glob("*-restored-*.sqlite3"):
+                    if old.resolve() != target.resolve():
+                        old.unlink(missing_ok=True)
+                        removed += 1
             return {
                 "success": True,
                 "filename": body.filename,
                 "staged_path": str(target),
-                "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换 /data/financedesk.sqlite3 并重启完成恢复。",
+                "cleaned_previous": removed,
+                "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换 /data/financedesk.sqlite3 并重启完成恢复；恢复完毕建议清理暂存文件。",
             }
         except BackupError as exc:
             status = 409 if exc.code in ("invalid_webdav_config", "restore_target_exists_or_live") else 502
             if exc.code in ("backup_authentication_failed", "invalid_backup_format", "database_integrity_failed", "unsupported_backup_schema"):
                 status = 422
             raise HTTPException(status, exc.code) from None
+
+    @app.post("/api/v1/backups/staging/clear", dependencies=[Depends(require_session), Depends(browser_write)])
+    def backup_staging_clear():
+        staging_root = _staging_root()
+        removed = 0
+        if staging_root.is_dir():
+            for f in staging_root.glob("*-restored-*.sqlite3"):
+                f.unlink(missing_ok=True)
+                removed += 1
+        return {"success": True, "removed": removed}
 
     @app.exception_handler(LedgerError)
     async def ledger_error(request, exc):
