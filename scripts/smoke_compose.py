@@ -20,6 +20,7 @@ browser = urllib.request.build_opener(
 )
 anonymous = urllib.request.build_opener()
 csrf = {"Origin": ORIGIN, "X-FinanceDesk": "1"}
+setup_csrf = {"Origin": WEB, "X-FinanceDesk": "1"}
 
 
 def request(url, payload=None, headers=None, opener=anonymous, expected=200, method=None):
@@ -100,7 +101,7 @@ def main():
                 "web_origin": ORIGIN,
                 "site_name": "FinanceDesk",
             },
-            csrf,
+            setup_csrf,
             browser,
         )
         assert setup_res["success"] is True
@@ -108,7 +109,7 @@ def main():
         request(
             WEB + "/api/v1/setup",
             {"username": "other", "password": "compose-smoke-password"},
-            csrf,
+            setup_csrf,
             browser,
             expected=404,
         )

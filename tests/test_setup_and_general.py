@@ -35,8 +35,13 @@ def test_first_time_setup_without_token_and_permanent_lock(engine):
         # 未初始化时登录应提示 setup_required
         assert c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "x"}).status_code == 409
 
-        # 无 X-FinanceDesk 头部应被 CSRF 拦截
+        # 无 X-FinanceDesk 头部或 Origin 与 Host 不一致均应被 CSRF 拦截
         assert c.post("/api/v1/setup", json={"username": "admin", "password": "strong-password-1"}).status_code == 403
+        assert c.post(
+            "/api/v1/setup",
+            headers={"Origin": "http://localhost:8080", "X-FinanceDesk": "1"},
+            json={"username": "admin", "password": "strong-password-1"},
+        ).status_code == 403
 
         # 正常完成初始化
         res = c.post(
