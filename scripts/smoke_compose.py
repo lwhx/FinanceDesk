@@ -79,6 +79,16 @@ def main():
     request(WEB + "/api/v1/reports", headers=bearer, expected=401)
     request(MCP, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, expected=401)
     assert [t["name"] for t in rpc("tools/list")["tools"]] == ["publish_daily_report"]
+    setup_status = obj(WEB + "/api/v1/setup/status")
+    if "--verify-persistence" not in sys.argv:
+        assert setup_status == {"initialized": False}
+        credentials = {"username": "admin", "password": "compose-smoke-password",
+                       "setup_code": os.environ["SETUP_CODE"]}
+        request(WEB + "/api/v1/setup", credentials, expected=403)
+        request(WEB + "/api/v1/setup", {**credentials, "setup_code": "0"*32}, csrf, expected=403)
+        assert obj(WEB + "/api/v1/setup", credentials, csrf)["success"]
+        request(WEB + "/api/v1/setup", credentials, csrf, expected=409)
+    assert obj(WEB + "/api/v1/setup/status") == {"initialized": True}
     login()
     payload = json.loads((ROOT / "examples/report.demo.json").read_text(encoding="utf-8"))
     day = payload["trade_date"]

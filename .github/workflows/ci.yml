@@ -57,14 +57,20 @@ jobs:
           export FINANCEDESK_IMAGE=financedesk-ci
           export WEB_ORIGIN=http://localhost:8080 WEB_PORT=8080 MCP_PORT=8081
           export ADMIN_USERNAME=admin
-          export ADMIN_PASSWORD_HASH="$(docker run --rm financedesk-ci python -c 'from backend.security import password_hash; print(password_hash("compose-smoke-password"))')"
+          export ADMIN_PASSWORD_HASH=""
           export MCP_INTERNAL_TOKEN="$(openssl rand -hex 32)" MCP_BEARER_TOKEN="$(openssl rand -hex 32)"
           export MONITOR_ENABLED=0 NOTIFY_ENABLED=0 WEBDAV_BACKUP_ENABLED=0
-          echo "::add-mask::$ADMIN_PASSWORD_HASH"
           echo "::add-mask::$MCP_INTERNAL_TOKEN"
           echo "::add-mask::$MCP_BEARER_TOKEN"
           trap 'docker compose -p financedesk-ci logs --no-color; docker compose -p financedesk-ci down -v --remove-orphans' EXIT
           docker compose -p financedesk-ci up -d --no-build --wait --wait-timeout 90
+          export SETUP_CODE="$(docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code)"
+          echo "::add-mask::$SETUP_CODE"
           python3 scripts/smoke_compose.py
+          unset SETUP_CODE
           docker compose -p financedesk-ci restart app mcp
           python3 scripts/smoke_compose.py --verify-persistence
+          if docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code; then
+            echo "Setup code must be inaccessible after initialization."
+            exit 1
+          fi

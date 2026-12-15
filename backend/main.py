@@ -130,7 +130,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
         # Log only authenticated internal validation failures; never store body or unknown user fields.
-        if internal_token and settings.initialized() and request.url.path=="/internal/v1/reports/publish" and secrets.compare_digest(
+        if request.url.path=="/internal/v1/reports/publish" and internal_token and settings.initialized() and secrets.compare_digest(
                 request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
             try:
                 with engine.begin() as conn:
@@ -149,7 +149,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
 
     def require_session(request: Request):
         token = request.cookies.get(COOKIE, "")
-        if len(token) > 200 or not token:
+        if len(token) > 200 or not token or not settings.initialized():
             raise HTTPException(401, "login_required")
         with engine.connect() as conn:
             valid = conn.execute(select(sessions.c.expires_at).where(

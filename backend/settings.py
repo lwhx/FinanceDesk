@@ -134,8 +134,9 @@ class SettingsStore:
                 if rows:
                     raise SettingsError("settings_installation_missing", 503)
                 self.write(conn, "installation", {"nonce": secrets.token_hex(32)})
+                conn.execute(delete(sessions))
             if self.read("admin", conn) is None and legacy_hash:
-                if not valid_hash(legacy_hash) or not re.fullmatch(r"[\w.@-]{1,100}", legacy_username):
+                if not valid_hash(legacy_hash) or not 1 <= len(legacy_username) <= 100:
                     raise SettingsError("invalid_legacy_admin", 503)
                 self.write(conn, "admin", {"username": legacy_username, "password_hash": legacy_hash})
                 conn.execute(delete(sessions))
