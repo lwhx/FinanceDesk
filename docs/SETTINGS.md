@@ -1,24 +1,29 @@
-# 配置中心重构（第一阶段）
+# 网页配置中心、安装及旧部署迁移
 
-当前阶段实现数据库持久化配置中心、管理员初始化及账号管理。WebDAV、通知和监控网页配置已接入；MCP 网页配置将在后续阶段接入；此阶段仍使用原有双容器部署，不要按最终单容器目标部署。
+## 新安装（单容器）
+默认 Compose 仅需镜像、端口、数据卷，WEB_ORIGIN 是可选部署参数。启动 `docker compose up -d --wait` 后执行 `docker compose exec app python -m backend.cli setup-code`，在首次安装页面输入服务器授权码及管理员账号密码。授权码在初始化成功后永久失效，初始状态不开放匿名管理员注册，也不接受 MCP 投递。密码至少10字符，账号密码由网页管理；保存后注销所有会话。
 
-## 新安装
-配置正确的 WEB_ORIGIN（HTTPS 公网域名或 localhost SSH 隧道）。保留旧版 Compose 的 MCP 双令牌，ADMIN_PASSWORD_HASH 可留空。启动后执行：
+WEB_ORIGIN 必须准确匹配实际浏览器访问源，公网需 HTTPS；不可随意从 Host/转发头信任未知域名。此部署安全参数保留在 Compose 或可选 .env。财经交易日历与报表时区固定 Asia/Shanghai，不能随意改变交易日口径。
 
-```sh
-docker compose exec app python -m backend.cli setup-code
-```
+## 旧部署升级（重要）
+如果已部署旧版双容器且业务配置都在 .env，**不要直接用新 Compose 替换并启动**，否则旧环境配置无法自动导入。
 
-打开管理后台，输入授权码、账号和至少十字符的密码。授权码只允许服务器操作者通过 CLI 取得，初始化成功后永久失效。不要分享授权码，不要将其写入日志或 Compose。初始化前登录及内部日报投递被拒绝。
+1. 暂停 Dot、停止旧 app/mcp，保存原 Compose、.env、SQLite 一致性备份和旧镜像。保留原项目名 financedesk 与 archive/backups 卷。
+2. 使用新版本附带的 docker-compose.legacy.yml 和原 .env 启动新镜像一次（仅为迁移；不要长期使用）。例如 `docker compose -p financedesk --env-file .env -f docker-compose.legacy.yml pull app mcp`，再 `docker compose -p financedesk --env-file .env -f docker-compose.legacy.yml up -d --wait app mcp`。如旧部署原来在 Compose 内填写明文环境变量，应先将对应值安全转入迁移环境文件。确保 FINANCEDESK_IMAGE 指向新镜像且旧凭据正确。
+3. 迁移新增 0006_settings、0007_mcp_tokens，首次自动导入旧管理员、WebDAV、监控、通知、MCP bearer。登录核对网页设置及数据，独立保存配置主密钥和备份加密密钥。数据库配置一旦创建，后续环境变量不覆盖。
+4. 将 MCP 外部地址调整为新 app 的 /mcp，关闭旧双容器兼容入口，迁移或重新创建 Token。停止旧 app/mcp，切换到新 docker-compose.yml（原项目名及数据卷不变），在新部署只保留必要的 WEB_ORIGIN/WEB_PORT/FINANCEDESK_IMAGE，`docker compose up -d --wait --remove-orphans`。已有反代需将原 8081 MCP 目标改为 app 的 8080/mcp。不要执行 down -v。
+5. 验证登录、历史日报、备份、通知、MCP 实际调用后再恢复 Dot 定时任务。旧环境文件含敏感信息，离线加密保存用于必要恢复，不能继续提交或暴露。
 
-## 升级已有安装
-先备份旧数据库与 Compose。Alembic 0006_settings 非破坏性新增 system_settings。第一次启动时，如果数据库中没有管理员且提供了合法 ADMIN_PASSWORD_HASH，则导入旧账号和密码哈希并注销旧会话。后续数据库管理员优先，不再用环境变量覆盖。旧 MCP 令牌及服务暂不改变。网页「系统管理 → 管理员与基础设置」修改账号或密码，须验证当前密码，保存后所有会话失效。
+没有旧部署的用户不使用 docker-compose.legacy.yml。已创建新配置库后旧环境变量不会重复迁移。旧内部桥接独立可吊销，旧静态 bearer 如未曾注入 app 则不能自动导入；迁移完成应关闭桥接并重新生成新 Token。
 
-## 密钥和恢复
-配置值使用 AES-256-GCM 加密，记录名与修订号作为关联数据；每次写入随机 nonce。配置主密钥存放在数据库旁的 `financedesk.sqlite3.settings-key`（0600）。SQLite 快照不包含该文件。务必独立保存一份主密钥的加密离线备份，限制权限，不要上传到 GitHub 或聊天。跨服务器恢复时必须将匹配的主密钥一并恢复到数据卷并赋予容器 UID 10001 读取权限。缺失或错误密钥时应用拒绝启动，不能通过删除密钥重置已有账号。仅有数据库备份不再足以恢复完整配置。WebDAV 备份密钥与配置主密钥是不同密钥。
+## 安全与备份
+配置值 AES-256-GCM 加密，记录名与修订号作为关联数据；每次写入随机 nonce。配置主密钥在数据库旁 `financedesk.sqlite3.settings-key`（0600），SQLite 快照不包含该文件。务必独立保存加密离线副本；跨服务器恢复时将匹配密钥恢复到数据卷并赋予 UID 10001 权限。缺失或错误密钥时拒绝启动，不会自动重置账号。WebDAV 备份密钥是不同密钥。恢复旧数据库应重新创建 MCP Token，已恢复的 Token 与旧桥接凭据全部吊销，旧登录会话和未完成通知不复用。
 
-业务日历、报表时区保持 Asia/Shanghai；WEB_ORIGIN 是部署安全边界，暂时仍由环境变量设定，不允许不受信任的 Host 头决定 CSRF 信任范围。
+## 网页设置
+- 系统管理 → 管理员与基础设置：账号、密码；访问源与业务时区只读显示。
+- 系统管理 → MCP 服务管理：启停、HTTPS /mcp 地址、Token 名称/有效期/复制/吊销/本地鉴权测试。Token 只在创建时显示，存储 SHA-256 哈希。已进入执行的请求可能在吊销后完成。接口仅允许日报投递，不开放持仓或通知。静态 Bearer 不等于 OAuth，实际 Dot 定时授权待验证。
+- 系统管理 → WebDAV 备份设置：HTTPS 专用目录、账号、密码、时间、保留、超时、连接测试、立即备份、记录。密钥自动生成或首次导入，管理员密码复核后可查看；已有有效密钥不直接轮换。排队/运行中拒绝切换配置。
+- 系统健康 → 监控与通知：监控开关、阈值、截止时间、通道凭据、每日上限、事件选择、测试通知及记录。修改接收者或事件范围时相关旧通知过期。密码与接收者不回显。
+- 数据库恢复仍采用离线维护流程，禁止通过网页直接覆盖运行中的库；详见 WEBDAV_BACKUP.md。
 
-## 监控与消息通知
-
-在系统健康页直接配置监控开关、日报截止时间、磁盘阈值、每通道每日请求上限、Server酱和 Telegram 凭据以及需要发送的异常类型。旧环境变量仅第一次导入，后续持久化设置优先；密码、Token、接收者 ID 不回显。配置即时生效，不重启容器。监控发送期间拒绝配置切换；接收者、通道启用状态或事件范围改变时，相关旧消息标记过期，避免发给新接收者。测试消息仍由原有耐久队列处理，平台接受不代表手机收到。保留独立的真实通道验收。
+以上业务设置保存后即时生效，无需编辑 Compose 或重启。真实 WebDAV、通知供应商、反代及 ChatGPT Dot 仍需部署验收。

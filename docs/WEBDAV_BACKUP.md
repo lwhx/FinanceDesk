@@ -35,10 +35,10 @@ docker compose exec app python -m backend.webdav_backup restore \
   --output /backups/restored.sqlite3
 ```
 
-程序先下载密文，校验 GCM 认证标签，检查受支持的 Alembic 版本、对应表及字段、日报最新版本指针、SQLite 完整性及外键，清除历史登录会话，并将旧备份中尚未发送或发送中的通知标记为过期，避免恢复后自动重发，再生成权限受限的独立恢复文件。目标必须不存在。认证失败、密文损坏或错误数据库不会产生可用恢复文件。历史加密密钥需要与目标备份匹配。
+程序先下载密文，校验 GCM 认证标签，检查受支持的 Alembic 版本、对应表及字段、日报最新版本指针、SQLite 完整性及外键，清除历史登录会话、吊销恢复库中的所有 MCP Token（包括旧桥接凭据），并将旧备份中尚未发送或发送中的通知标记为过期，避免恢复后自动重发，再生成权限受限的独立恢复文件。目标必须不存在。认证失败、密文损坏或错误数据库不会产生可用恢复文件。历史加密密钥需要与目标备份匹配。
 
 正常 CLI 命令优先使用网页已保存配置。若新服务器尚无配置数据库，或使用历史独立密钥恢复，可显式使用 `python -m backend.webdav_backup --from-env restore ...`，由管理员在维护容器中提供旧版 WEBDAV_URL、WEBDAV_USERNAME、WEBDAV_PASSWORD、WEBDAV_BACKUP_KEY 等变量。恢复 0006_settings 及更新版本数据库还必须保留匹配的独立配置主密钥，见 [配置中心](SETTINGS.md)。
 
-实际恢复生产库需要维护窗口：先暂停 Dot 投递并停止 app/mcp，保存当前数据库及 WAL/SHM 一致性备份，确认恢复文件版本不高于目标程序。再使用明确挂载相同 archive、backups 卷的维护容器，在 app 停止期间复制恢复文件到 /data/financedesk.sqlite3，并移走旧 WAL/SHM 文件；确保所有者 UID 10001、权限 600。重新启动 app 后 Alembic 执行必要迁移，检查报告日期、版本、持仓及备份状态，再恢复 Dot 投递。不要在运行中覆盖 SQLite 文件。保留原库直至验证通过。
+实际恢复生产库需要维护窗口：先暂停 Dot 投递并停止 app（旧双容器也停止 mcp），保存当前数据库及 WAL/SHM 一致性备份，确认恢复文件版本不高于目标程序。再使用明确挂载相同 archive、backups 卷的维护容器，在 app 停止期间复制恢复文件到 /data/financedesk.sqlite3，并移走旧 WAL/SHM 文件；确保所有者 UID 10001、权限 600。重新启动 app 后 Alembic 执行必要迁移，检查报告日期、版本、持仓及备份状态，再恢复 Dot 投递。不要在运行中覆盖 SQLite 文件。保留原库直至验证通过。
 
 当前版本不提供网页直接恢复或覆盖数据库的按钮，以避免误操作；已支持可选的本地监控通知，整机宕机仍需独立外部监测。自动备份不能代替恢复演练。WebDAV 端点与真实账户必须上线前实测，CI 使用模拟 WebDAV 服务。

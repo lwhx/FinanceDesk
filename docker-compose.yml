@@ -1,79 +1,22 @@
 name: financedesk
 services:
   app:
-    build: .
-    image: ${FINANCEDESK_IMAGE:-financedesk:local}
+    image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
     restart: unless-stopped
     environment:
+      # Deployment trust boundary; for a public reverse proxy use its HTTPS origin.
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:8080}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
-      MCP_INTERNAL_TOKEN: ${MCP_INTERNAL_TOKEN:?Set MCP_INTERNAL_TOKEN}
-      WEBDAV_BACKUP_ENABLED: ${WEBDAV_BACKUP_ENABLED:-0}
-      WEBDAV_URL: ${WEBDAV_URL:-}
-      WEBDAV_USERNAME: ${WEBDAV_USERNAME:-}
-      WEBDAV_PASSWORD: ${WEBDAV_PASSWORD:-}
-      WEBDAV_BACKUP_KEY: ${WEBDAV_BACKUP_KEY:-}
-      WEBDAV_BACKUP_TIME: ${WEBDAV_BACKUP_TIME:-03:00}
-      WEBDAV_KEEP: ${WEBDAV_KEEP:-0}
-      WEBDAV_TIMEOUT: ${WEBDAV_TIMEOUT:-60}
-      MONITOR_ENABLED: ${MONITOR_ENABLED:-1}
-      MONITOR_REPORT_DEADLINE: ${MONITOR_REPORT_DEADLINE:-21:30}
-      MONITOR_DISK_USED_PCT: ${MONITOR_DISK_USED_PCT:-90}
-      MONITOR_MIN_FREE_MIB: ${MONITOR_MIN_FREE_MIB:-512}
-      NOTIFY_ENABLED: ${NOTIFY_ENABLED:-0}
-      NOTIFY_SERVERCHAN_SENDKEY: ${NOTIFY_SERVERCHAN_SENDKEY:-}
-      NOTIFY_TELEGRAM_BOT_TOKEN: ${NOTIFY_TELEGRAM_BOT_TOKEN:-}
-      NOTIFY_TELEGRAM_CHAT_ID: ${NOTIFY_TELEGRAM_CHAT_ID:-}
-      NOTIFY_DAILY_LIMIT: ${NOTIFY_DAILY_LIMIT:-5}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8000"
     volumes:
       - archive:/data
       - backups:/backups
-    ports:
-      - "127.0.0.1:${WEB_PORT:-8080}:8000"
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
-  mcp:
-    image: ${FINANCEDESK_IMAGE:-financedesk:local}
-    restart: unless-stopped
-    command: ["uvicorn","mcp_server.main:app","--host","0.0.0.0","--port","8001","--no-access-log"]
-    environment:
-      BACKEND_URL: http://app:8000
-      MCP_BEARER_TOKEN: ${MCP_BEARER_TOKEN:?Set MCP_BEARER_TOKEN}
-      MCP_INTERNAL_TOKEN: ${MCP_INTERNAL_TOKEN:?Set MCP_INTERNAL_TOKEN}
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-localhost:*,127.0.0.1:*,mcp:8001}
-    depends_on:
-      app:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${MCP_PORT:-8081}:8001"
-    healthcheck:
-      test: ["CMD","python","-c","import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('POST','/mcp',body=b'{}',headers={'Content-Type':'application/json'}); r=c.getresponse(); assert r.status == 401; c.close()"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
-  caddy:
-    image: caddy:2-alpine
-    profiles: ["public-mcp"]
-    restart: unless-stopped
-    environment:
-      MCP_DOMAIN: ${MCP_DOMAIN:-mcp.example.invalid}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - mcp
 volumes:
   archive:
   backups:
-  caddy_data:
-  caddy_config:

@@ -2,7 +2,7 @@
 
 ## 发布条件
 
-三种发布方式共用 FinanceDesk Release 工作流，均先执行完整 CI（Python 测试、前端构建、迁移备份、Compose 双容器 MCP 投递/权限/重启持久化）。main 更新直接由发布工作流复用 CI，不重复启动独立 CI push 任务；feat 分支和 PR 仍独立测试，不向 GHCR 发布。
+三种发布方式共用 FinanceDesk Release 工作流，均先执行完整 CI（Python 测试、前端构建、迁移备份、Compose 单容器首次初始化、MCP 投递/权限/重启持久化）。main 更新直接由发布工作流复用 CI，不重复启动独立 CI push 任务；feat 分支和 PR 仍独立测试，不向 GHCR 发布。
 
 | 触发方式 | 镜像标签 | GitHub Release |
 | --- | --- | --- |
@@ -19,62 +19,27 @@
 
 前端依赖通过 CI 实际生成的 frontend/package-lock.json 固定，CI 与 Docker 使用 npm ci；前端构建阶段在构建宿主平台运行，静态产物供两个目标架构共用。Python 运行依赖固定在 backend/requirements.lock.txt，测试依赖见 backend/requirements-dev.txt，基础镜像固定为 CI 已使用的摘要。锁文件不是带哈希的供应链证明；更新依赖或基础镜像需重新运行 CI 及多架构验证。
 
-## 使用 main 最新镜像（latest 发布成功后）
+## 首次部署
 
-从 main 获取 docker-compose.yml、.env.example、deploy/Caddyfile（可选公网 MCP 代理）。按 QUICKSTART.md 配置账号与令牌，设置：
-
-```dotenv
-FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
-```
+从 main 下载 docker-compose.yml（正式 Release 时可使用附带的部署压缩包）。默认 FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest，生产建议使用已核验的固定版本或摘要。私有包需先 docker login ghcr.io。
 
 ```sh
-docker pull ghcr.io/lwhx/financedesk:latest
-docker run --rm -it ghcr.io/lwhx/financedesk:latest python -m backend.cli hash-password
-docker compose pull app mcp
-docker compose up -d --no-build --wait
+docker compose pull
+docker compose up -d --wait
+docker compose exec app python -m backend.cli setup-code
 ```
 
-首次安装先配置密码哈希与两个不同令牌，再启动。已有部署升级前备份并保留旧摘要。latest 可变，不自动更新 VPS 已运行容器，生产建议固定正式版本或摘要。
+在浏览器输入一次性安装授权码，创建账号密码。MCP、WebDAV、通知与监控在管理后台配置，均不需要重启容器。公网 HTTPS 反代仅需在 Compose 可选环境变量 WEB_ORIGIN 配置准确的访问源；默认本机回环地址。参见 QUICKSTART.md 与 SETTINGS.md。
 
-## VPS 首次安装（正式版本发布成功后）
-
-1. 从 GitHub Releases 下载对应版本的 financedesk-deploy.tar.gz 和 .sha256。将它们放入新建的专用目录，执行：
-
-```sh
-sha256sum -c financedesk-deploy.tar.gz.sha256
-tar -xzf financedesk-deploy.tar.gz
-cp .env.example .env
-chmod 600 .env
-```
-
-2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下列为首个预定版本的示例，须等对应 Release 实际创建后才能使用：
-
-```sh
-docker pull ghcr.io/lwhx/financedesk:v0.1.0
-docker run --rm -it ghcr.io/lwhx/financedesk:v0.1.0 python -m backend.cli hash-password
-openssl rand -hex 32
-openssl rand -hex 32
-```
-
-把输出的密码哈希及两个不同的随机令牌分别填入 .env 的 ADMIN_PASSWORD_HASH、MCP_INTERNAL_TOKEN、MCP_BEARER_TOKEN。设置 FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.1.0（生产可选用 Release 标明的完整 digest 固定镜像），以及准确的 WEB_ORIGIN。实际密码和令牌不进入仓库、报告或聊天。
-
-3. 使用预构建镜像运行，不在 VPS 上编译：
-
-```sh
-docker compose pull app mcp
-docker compose up -d --no-build --wait
-docker compose ps
-```
-
-默认 Web 和 MCP 均仅绑定回环地址，数据库使用持久化 named volume archive。Web 建议 SSH 隧道、内网或 HTTPS 反向代理；绝不能将 /internal/ 暴露给公网。公网 MCP 需单独配置 HTTPS、域名与 MCP_ALLOWED_HOSTS，静态令牌连接尚不代表 ChatGPT OAuth 或 Dot 无人值守投递已验证。详见 QUICKSTART.md。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
+正式版本可下载 financedesk-deploy.tar.gz 及 .sha256，通过 `sha256sum -c financedesk-deploy.tar.gz.sha256` 验证后解包；根据 Release 确认镜像摘要或版本并设置 FINANCEDESK_IMAGE。不要在生产库导入演示数据。
 
 ## 升级
 
-保留同一 Compose 项目名、原 .env 及数据卷，先读新版本发布说明，检查新旧数据库兼容性：
+保留同一 Compose 项目名、原 .env 及数据卷，先读新版本发布说明，检查新旧数据库兼容性；旧双容器迁移先按 SETTINGS.md 的顺序导入环境配置：
 
 1. 在旧版本运行期间使用 WebDAV 已验证备份或本地一致性备份；把本地备份安全保存到异机，并保留旧镜像引用与配置。确认可恢复，而不仅是备份命令返回成功。
-2. 暂停 Dot 的投递。进入维护窗口，停止 app、mcp。备份配置文件；只更新经过审核的 Compose 配置、deploy 文件和 FINANCEDESK_IMAGE，不覆盖现有 .env。版本间若有新增环境变量，逐项合并。
-3. `docker compose pull app mcp`，然后 `docker compose up -d --no-build --wait`。app 启动时执行 Alembic 迁移，确认健康检查、登录、历史报告、MCP 测试均正常后恢复 Dot 投递。
+2. 暂停 Dot 的投递。进入维护窗口，停止当前 app（旧双容器部署也停止 mcp）。备份配置文件；只更新经过审核的 Compose 配置、deploy 文件和 FINANCEDESK_IMAGE，不覆盖现有 .env。备份独立配置主密钥；切勿删除或重新创建 archive 卷。
+3. `docker compose pull app`，然后 `docker compose up -d --no-build --wait`。app 启动时执行 Alembic 迁移，确认健康检查、登录、历史报告、MCP 测试均正常后恢复 Dot 投递。
 4. 不执行 `docker compose down -v`，不删除 archive 卷，不将新版本数据库直接交给旧镜像。迁移不可逆时，回滚须先停止服务，用升级前已验证备份离线恢复数据库，再恢复旧配置与镜像；保留失败后的数据库副本，必要时人工核对升级后新增数据。具体恢复见 WEBDAV_BACKUP.md。
 
 ## 上线验收
