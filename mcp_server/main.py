@@ -46,16 +46,18 @@ def create_mcp_app(
             return explicit_internal
         return read_mcp_bridge_token(bridge_file)
 
-    hosts = allowed_hosts or [
-        h.strip()
-        for h in os.environ.get("MCP_ALLOWED_HOSTS", "localhost:*,127.0.0.1:*,mcp:8001").split(",")
-        if h.strip()
-    ]
-    security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=hosts,
-        allowed_origins=[],
-    )
+    if allowed_hosts is not None:
+        hosts = [h.strip() for h in allowed_hosts if h.strip()]
+    else:
+        hosts = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if hosts and "*" not in hosts:
+        security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=hosts,
+            allowed_origins=[],
+        )
+    else:
+        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     mcp = FastMCP("FinanceDesk", stateless_http=True, json_response=True, transport_security=security)
 
     @mcp.tool()

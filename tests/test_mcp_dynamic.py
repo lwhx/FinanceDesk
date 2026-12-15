@@ -178,3 +178,46 @@ def test_mcp_token_limit_expiry_and_pagination(engine, monkeypatch):
         page2 = c.get("/api/v1/settings/mcp/tokens?limit=2&offset=2").json()
         assert len(page1) == 2 and len(page2) == 1
         assert page2[0]["expired"] is True
+
+
+def test_mcp_host_whitelist_is_opt_in(engine, tmp_path, monkeypatch):
+    bridge_dir = tmp_path / "bridge_host"
+    bridge_dir.mkdir()
+    bridge_file = bridge_dir / "mcp.key"
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key(), bridge_key_path=str(bridge_file))
+
+    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
+    open_mcp = mcp_main.create_mcp_app(backend_url="http://app", static_bearer="", internal_token="", bridge_file=str(bridge_file))
+    strict_mcp = mcp_main.create_mcp_app(
+        backend_url="http://app",
+        static_bearer="",
+        internal_token="",
+        bridge_file=str(bridge_file),
+        allowed_hosts=["mcp.allowed.example"],
+    )
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(mcp_main.httpx, "AsyncClient", lambda **kw: real_async_client(**{**kw, "transport": httpx.ASGITransport(app=app)}))
+
+    with TestClient(app) as web, TestClient(open_mcp) as open_client, TestClient(strict_mcp) as strict_client:
+        code = app.state.settings_store.get_setup_code()
+        assert web.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
+        assert web.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+        tok = web.post(
+            "/api/v1/settings/mcp/tokens",
+            headers=HEAD,
+            json={"name": "LAN Client", "current_password": "strong-password-1"},
+        ).json()["token"]
+        base_headers = {
+            "Authorization": "Bearer " + tok,
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-03-26",
+        }
+        # 默认未配置白名单时，局域网 IP 和自定义反代域名均可正常访问
+        assert open_client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:58766"}, json=_rpc("tools/list")).status_code == 200
+        assert open_client.post("/mcp", headers={**base_headers, "Host": "mcp.custom.example"}, json=_rpc("tools/list")).status_code == 200
+
+        # 显式配置白名单时，非白名单 Host 被拒绝，白名单 Host 正常通过
+        assert strict_client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:58766"}, json=_rpc("tools/list")).status_code == 421
+        assert strict_client.post("/mcp", headers={**base_headers, "Host": "mcp.allowed.example"}, json=_rpc("tools/list")).status_code == 200

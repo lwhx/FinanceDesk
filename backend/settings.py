@@ -306,7 +306,7 @@ def validate_events_list(value: Any) -> list[str]:
 class GeneralSettings:
     site_name: str = "FinanceDesk"
     timezone: str = "Asia/Shanghai"
-    web_origin: str = "http://localhost:8080"
+    web_origin: str = "http://localhost:18765"
     env_migrated: bool = False
 
 
@@ -365,7 +365,7 @@ def detect_legacy_env(env=None) -> list[str]:
 class SettingsStore:
     """SQLite 持久化配置中心，带内存快照缓存与变更回调。"""
 
-    def __init__(self, engine, crypto: ConfigCrypto, default_origin: str = "http://localhost:8080"):
+    def __init__(self, engine, crypto: ConfigCrypto, default_origin: str = "http://localhost:18765"):
         self.engine = engine
         self.crypto = crypto
         self.default_origin = validate_origin(default_origin)

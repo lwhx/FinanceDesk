@@ -51,18 +51,85 @@ jobs:
       - name: Report runtime image size
         run: |
           docker image inspect financedesk-ci --format 'Runtime image bytes={{.Size}}'
-      - name: Compose app, MCP, authorization and persistence
+      - name: Compose app, MCP, host bind mounts, rebuild persistence and volume migration
         shell: bash
         run: |
+          set -euo pipefail
           export FINANCEDESK_IMAGE=financedesk-ci
-          export WEB_PORT=8080 MCP_PORT=8081
+          export WEB_PORT=18765 MCP_PORT=18766
           export FINANCEDESK_MASTER_KEY="$(docker run --rm financedesk-ci python -m backend.cli keygen)"
           export SMOKE_TOKEN_FILE="$RUNNER_TEMP/smoke-mcp-token.txt"
           echo "::add-mask::$FINANCEDESK_MASTER_KEY"
-          trap 'docker compose -p financedesk-ci logs --no-color; docker compose -p financedesk-ci down -v --remove-orphans' EXIT
-          docker compose -p financedesk-ci up -d --no-build --wait --wait-timeout 90
-          export SMOKE_SETUP_CODE="$(docker compose -p financedesk-ci exec -T app python -m backend.cli setup-code)"
+
+          SMOKE_DIR="$RUNNER_TEMP/compose-smoke"
+          MIG_DIR="$RUNNER_TEMP/migrate-smoke"
+          mkdir -p "$SMOKE_DIR" "$MIG_DIR"
+          cp docker-compose.yml "$SMOKE_DIR/"
+          cp -r deploy "$SMOKE_DIR/"
+
+          cleanup() {
+            docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci logs --no-color || true
+            docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci down --remove-orphans || true
+            docker volume rm fdmig_archive fdmig_backups fdmig_mcp_bridge >/dev/null 2>&1 || true
+            sudo rm -rf "$SMOKE_DIR" "$MIG_DIR"
+          }
+          trap cleanup EXIT
+
+          # 1. 初始化宿主机目录（10001:10001, 0700）并验证重复执行幂等性，再启动双容器
+          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
+          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci up -d --no-build --wait --wait-timeout 90
+
+          # 2. 校验宿主机数据、桥接密钥与只读安全边界
+          sudo test -f "$SMOKE_DIR/data/financedesk.sqlite3"
+          test "$(sudo stat -c '%u:%g' "$SMOKE_DIR/data/financedesk.sqlite3")" = "10001:10001"
+          sudo test -f "$SMOKE_DIR/mcp_bridge/mcp.key"
+          test "$(sudo stat -c '%u:%g:%a' "$SMOKE_DIR/mcp_bridge/mcp.key")" = "10001:10001:600"
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci exec -T mcp sh -ec '! touch /run/bridge/.ro-probe 2>/dev/null && ! test -e /data/financedesk.sqlite3'
+
+          # 3. 校验本地备份写入宿主机 ./backups 目录
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci exec -T app python -m backend.cli backup --output /backups/ci-smoke-backup.sqlite3
+          sudo test -f "$SMOKE_DIR/backups/ci-smoke-backup.sqlite3"
+          test "$(sudo stat -c '%u:%g:%a' "$SMOKE_DIR/backups/ci-smoke-backup.sqlite3")" = "10001:10001:600"
+
+          # 4. 首次安全初始化、动态 MCP Token 投递、重启及删除重建持久化验证
+          export SMOKE_SETUP_CODE="$(docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci exec -T app python -m backend.cli setup-code)"
           echo "::add-mask::$SMOKE_SETUP_CODE"
           python3 scripts/smoke_compose.py
-          docker compose -p financedesk-ci restart app mcp
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci restart app mcp
           python3 scripts/smoke_compose.py --verify-persistence
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci down --remove-orphans
+          docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci up -d --no-build --wait --wait-timeout 90
+          python3 scripts/smoke_compose.py --verify-persistence
+
+          # 5. 验证旧命名卷向宿主机目录的安全迁移与防覆盖保护
+          docker volume create fdmig_archive >/dev/null
+          docker volume create fdmig_backups >/dev/null
+          docker volume create fdmig_mcp_bridge >/dev/null
+          docker run --rm --user 0:0 \
+            -v fdmig_archive:/data \
+            -v fdmig_backups:/backups \
+            -v fdmig_mcp_bridge:/bridge \
+            financedesk-ci sh -ec '
+              python -c "import sqlite3; c=sqlite3.connect(\"/data/financedesk.sqlite3\"); c.execute(\"PRAGMA journal_mode=WAL\"); c.execute(\"CREATE TABLE t(x INT)\"); c.execute(\"INSERT INTO t VALUES (42)\"); c.commit(); c.close()"
+              echo "old-backup" > /backups/old.txt
+              echo "old-bridge" > /bridge/mcp.key
+              chown -R 10001:10001 /data /backups /bridge
+            '
+          # 空 data 目录遇到旧命名卷时 init_dirs.sh 应主动提醒并拒绝静默空库
+          if bash scripts/init_dirs.sh --dir "$MIG_DIR" --project fdmig; then
+            echo "Expected init_dirs.sh to refuse silent empty data when legacy volume exists" >&2
+            exit 1
+          fi
+          bash scripts/migrate_volumes.sh --project fdmig --dir "$MIG_DIR" --image financedesk-ci
+          sudo test -f "$MIG_DIR/data/financedesk.sqlite3"
+          sudo test -f "$MIG_DIR/backups/old.txt"
+          test "$(sudo find "$MIG_DIR/backups" -maxdepth 1 -name 'pre-volume-migration-*.sqlite3' | wc -l)" -eq 1
+          test "$(sudo stat -c '%u:%g' "$MIG_DIR/data/financedesk.sqlite3")" = "10001:10001"
+          # 旧命名卷不得被自动删除
+          docker volume inspect fdmig_archive >/dev/null
+          # 重复执行迁移脚本必须拒绝覆盖已有目标数据
+          if bash scripts/migrate_volumes.sh --project fdmig --dir "$MIG_DIR" --image financedesk-ci; then
+            echo "Expected migrate_volumes.sh to refuse overwriting non-empty target" >&2
+            exit 1
+          fi

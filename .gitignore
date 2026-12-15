@@ -5,7 +5,13 @@ __pycache__/
 node_modules/
 frontend/dist/
 .env
+.env.*
+!.env.example
 data/
 backups/
+mcp_bridge/
 *.sqlite*
 *.db
+*.bak
+*.enc
+*.key

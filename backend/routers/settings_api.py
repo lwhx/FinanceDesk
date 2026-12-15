@@ -329,7 +329,7 @@ def backup_stage_restore(body: StageRestoreInput, ctx: AppContext = Depends(get_
             "filename": body.filename,
             "staged_path": str(target),
             "cleaned_previous": removed,
-            "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换 /data/financedesk.sqlite3 并重启完成恢复；恢复完毕建议清理暂存文件。",
+            "note": "已解密并通过 SQLite 完整性、外键及版本校验。请停止容器后将该文件替换宿主机 ./data/financedesk.sqlite3（对应容器 /data/financedesk.sqlite3，保持属主 10001:10001、权限 600）并重启完成恢复；恢复完毕建议清理暂存文件。",
         }
     except BackupError as exc:
         status = 409 if exc.code in ("invalid_webdav_config", "restore_target_exists_or_live") else 502
