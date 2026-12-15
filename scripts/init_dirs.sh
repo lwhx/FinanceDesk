@@ -47,11 +47,12 @@ fi
 
 set_owner() {
   local dir="$1"
-  chmod 700 "$dir"
   if [[ "$(id -u)" -eq 0 ]]; then
     chown "${APP_UID}:${APP_GID}" "$dir"
+    chmod 700 "$dir"
   elif command -v sudo >/dev/null 2>&1; then
     sudo chown "${APP_UID}:${APP_GID}" "$dir"
+    sudo chmod 700 "$dir"
   else
     echo "ERROR: 当前非 root 且未安装 sudo，请手动以 root 执行：" >&2
     echo "  chown ${APP_UID}:${APP_GID} ${TARGET_DIR}/data ${TARGET_DIR}/backups ${TARGET_DIR}/mcp_bridge && chmod 700 ${TARGET_DIR}/data ${TARGET_DIR}/backups ${TARGET_DIR}/mcp_bridge" >&2

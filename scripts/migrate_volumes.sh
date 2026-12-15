@@ -83,21 +83,28 @@ fi
 mkdir -p "${TARGET_ABS}/data" "${TARGET_ABS}/backups" "${TARGET_ABS}/mcp_bridge"
 
 # 4. 迁移前先对旧 archive 卷中的 SQLite 执行一致性备份与完整性校验
+# 注意：WAL 模式 SQLite 不能在只读目录直接创建 -shm，先完整复制（含 -wal/-shm）到容器内 /tmp 再执行 Online Backup
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 PRE_BACKUP_NAME="pre-volume-migration-${TS}.sqlite3"
 docker run --rm --user 0:0 \
   -v "${VOL_ARCHIVE}:/src_data:ro" \
   -v "${TARGET_ABS}/backups:/dst_backups" \
   "$IMAGE" python -c "
-import os, sqlite3
+import os, shutil, sqlite3, tempfile
 from pathlib import Path
-src = Path('/src_data/financedesk.sqlite3')
+src_dir = Path('/src_data')
+src = src_dir / 'financedesk.sqlite3'
 if src.is_file():
     dst = Path('/dst_backups/${PRE_BACKUP_NAME}')
-    with sqlite3.connect(src.as_uri() + '?mode=ro', uri=True, timeout=10) as s, sqlite3.connect(dst, timeout=10) as d:
-        s.backup(d)
-        if d.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-            raise SystemExit('pre-migration backup integrity check failed')
+    with tempfile.TemporaryDirectory(prefix='fd-prebak-') as tmp:
+        for f in src_dir.glob('financedesk.sqlite3*'):
+            if f.is_file():
+                shutil.copy2(f, Path(tmp) / f.name)
+        tmp_db = Path(tmp) / 'financedesk.sqlite3'
+        with sqlite3.connect(tmp_db, timeout=10) as s, sqlite3.connect(dst, timeout=10) as d:
+            s.backup(d)
+            if d.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise SystemExit('pre-migration backup integrity check failed')
     os.chown(dst, 10001, 10001)
     os.chmod(dst, 0o600)
     print('Pre-migration SQLite backup verified:', dst)
@@ -134,19 +141,28 @@ docker run --rm --user 0:0 \
   -v "${TARGET_ABS}/mcp_bridge:/d3" \
   "$IMAGE" sh -ec 'chown 10001:10001 /d1 /d2 /d3 && chmod 700 /d1 /d2 /d3'
 
-# 6. 校验迁移后的数据库完整性
+# 6. 校验迁移后的数据库完整性（复制到容器 /tmp 后校验，兼容 WAL 模式且不改动目标目录）
 docker run --rm --user 10001:10001 \
   -v "${TARGET_ABS}/data:/data:ro" \
   "$IMAGE" python -c "
-import sqlite3
+import shutil, sqlite3, tempfile
 from pathlib import Path
-db = Path('/data/financedesk.sqlite3')
+data_dir = Path('/data')
+db = data_dir / 'financedesk.sqlite3'
 if db.is_file():
-    with sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=10) as c:
-        assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+    with tempfile.TemporaryDirectory(prefix='fd-verify-') as tmp:
+        for f in data_dir.glob('financedesk.sqlite3*'):
+            if f.is_file():
+                shutil.copy2(f, Path(tmp) / f.name)
+        with sqlite3.connect(Path(tmp) / 'financedesk.sqlite3', timeout=10) as c:
+            assert c.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     print('Migrated database integrity_check: ok')
 "
 
+EXISTING_VOLS="$VOL_ARCHIVE"
+[[ "$HAS_BACKUPS_VOL" -eq 1 ]] && EXISTING_VOLS="${EXISTING_VOLS} ${VOL_BACKUPS}"
+[[ "$HAS_BRIDGE_VOL" -eq 1 ]] && EXISTING_VOLS="${EXISTING_VOLS} ${VOL_BRIDGE}"
+
 echo "迁移完成！旧命名卷已完整保留，未被删除。"
 echo "保留原 .env 与 FINANCEDESK_MASTER_KEY，执行 'docker compose up -d' 验证全部数据正常后，再按需手工清理旧卷："
-echo "  docker volume rm ${VOL_ARCHIVE} ${VOL_BACKUPS} ${VOL_BRIDGE}"
+echo "  docker volume rm ${EXISTING_VOLS}"

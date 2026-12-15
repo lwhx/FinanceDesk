@@ -75,7 +75,8 @@ jobs:
           }
           trap cleanup EXIT
 
-          # 1. 初始化宿主机目录（10001:10001, 0700）并启动双容器
+          # 1. 初始化宿主机目录（10001:10001, 0700）并验证重复执行幂等性，再启动双容器
+          bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
           bash scripts/init_dirs.sh --dir "$SMOKE_DIR" --project financedesk-ci --skip-legacy-check
           docker compose -f "$SMOKE_DIR/docker-compose.yml" -p financedesk-ci up -d --no-build --wait --wait-timeout 90
 
@@ -110,7 +111,7 @@ jobs:
             -v fdmig_backups:/backups \
             -v fdmig_mcp_bridge:/bridge \
             financedesk-ci sh -ec '
-              python -c "import sqlite3; c=sqlite3.connect(\"/data/financedesk.sqlite3\"); c.execute(\"CREATE TABLE t(x INT)\"); c.execute(\"INSERT INTO t VALUES (42)\"); c.commit(); c.close()"
+              python -c "import sqlite3; c=sqlite3.connect(\"/data/financedesk.sqlite3\"); c.execute(\"PRAGMA journal_mode=WAL\"); c.execute(\"CREATE TABLE t(x INT)\"); c.execute(\"INSERT INTO t VALUES (42)\"); c.commit(); c.close()"
               echo "old-backup" > /backups/old.txt
               echo "old-bridge" > /bridge/mcp.key
               chown -R 10001:10001 /data /backups /bridge
