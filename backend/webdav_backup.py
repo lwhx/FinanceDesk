@@ -35,6 +35,7 @@ SCHEMA_REVISIONS = (
     ("0004_backtests", ("backtest_datasets","backtest_runs")),
     ("0005_monitoring", ("monitor_incidents","notification_batches","notification_attempts")),
     ("0006_settings", ("system_settings",)),
+    ("0007_mcp_tokens", ("mcp_tokens",)),
 )
 
 
@@ -420,13 +421,17 @@ def restore_to_file(config, name, output, transport=None):
             with conn:
                 conn.execute("DELETE FROM sessions")
                 # Restored notification queues are history, not authorization to resend.
-                if revision in ("0005_monitoring", "0006_settings"):
+                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?
                         WHERE status IN ('pending','sending')""", (ts,))
                     conn.execute("""UPDATE notification_attempts SET status='unknown',
                         error_code='restored_queue' WHERE status='sending'""")
+                if revision == "0007_mcp_tokens":
+                    # Restoring an older DB must never resurrect revoked bearer credentials.
+                    conn.execute("UPDATE mcp_tokens SET revoked_at=? WHERE revoked_at IS NULL",
+                                 (int(time.time()),))
             conn.execute("PRAGMA journal_mode=DELETE")
             check_database(conn)
         except sqlite3.Error:

@@ -15,6 +15,7 @@ from sqlalchemy import and_, select, insert, delete, desc, func, tuple_, case
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 from starlette.staticfiles import StaticFiles
+from starlette.routing import Route
 
 from . import __version__
 from .db import make_engine, reports, versions, stock_refs, calendar, sessions, logs
@@ -24,6 +25,8 @@ from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trad
 from .archive import publish
 from .security import token_hash, LoginLimiter
 from .settings import SettingsStore, SettingsError
+from .mcp_settings import MCPSettings, MCPInput, TokenInput, TokenCheck
+from .mcp_gateway import MCPGateway
 from .webdav_settings import (WebdavInput, initialize_webdav, runtime_state,
                               public_settings, save_settings, test_connection, export_key)
 from .backup_scheduler import BackupManager
@@ -112,6 +115,10 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     secret_limiter = LoginLimiter()
     initialize_monitor(settings)
     monitor = Monitor(engine, backup_manager, configured_state=monitor_state(settings.read("monitor")))
+    mcp_access = MCPSettings(settings, origin, internal_token)
+    gateway = MCPGateway(mcp_access, engine, origin)
+    token_limiter = LoginLimiter()
+    mcp_test_limiter = LoginLimiter()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -120,7 +127,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         backup_manager.start()
         monitor.start()
         try:
-            yield
+            async with gateway.manager.run():
+                yield
         finally:
             monitor.stop()
             backup_manager.stop()
@@ -132,7 +140,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.middleware("http")
     async def headers(request, call_next):
         res = await call_next(request)
-        if request.url.path.startswith(("/api/", "/internal/")):
+        if request.url.path.startswith(("/api/", "/internal/", "/mcp")):
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
@@ -142,8 +150,8 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
         # Log only authenticated internal validation failures; never store body or unknown user fields.
-        if request.url.path=="/internal/v1/reports/publish" and internal_token and settings.initialized() and secrets.compare_digest(
-                request.headers.get("authorization","").encode(),("Bearer "+internal_token).encode()):
+        if request.url.path=="/internal/v1/reports/publish" and mcp_access.legacy_authorized(
+                request.headers.get("authorization","")):
             try:
                 with engine.begin() as conn:
                     conn.execute(insert(logs).values(saved_at=datetime.now(SH).isoformat(),
@@ -171,8 +179,7 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
         return token
 
     def require_internal(request: Request):
-        if not internal_token or not settings.initialized() or not secrets.compare_digest(request.headers.get("authorization", "").encode(),
-                                      ("Bearer " + internal_token).encode()):
+        if not mcp_access.legacy_authorized(request.headers.get("authorization", "")):
             raise HTTPException(401, "unauthorized")
 
     @app.get("/healthz")
@@ -461,6 +468,34 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
             raise HTTPException(422,"invalid_backtest_id")
         return run_detail(engine,identity)
 
+    @app.get("/api/v1/settings/mcp", dependencies=[Depends(require_session)])
+    def mcp_settings():
+        return mcp_access.public()
+
+    @app.post("/api/v1/settings/mcp", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_mcp_settings(body: MCPInput):
+        return mcp_access.save(body)
+
+    @app.get("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session)])
+    def mcp_token_list():
+        return mcp_access.list_tokens()
+
+    @app.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session),Depends(browser_write)])
+    def create_mcp_token(body: TokenInput):
+        if not token_limiter.allow():
+            raise HTTPException(429,"too_many_attempts")
+        return mcp_access.create(body)
+
+    @app.post("/api/v1/settings/mcp/tokens/{identity}/revoke", dependencies=[Depends(require_session),Depends(browser_write)])
+    def revoke_mcp_token(identity: str):
+        return mcp_access.revoke(identity)
+
+    @app.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session),Depends(browser_write)])
+    def test_mcp_token(body: TokenCheck):
+        if not mcp_test_limiter.allow():
+            raise HTTPException(429,"too_many_attempts")
+        return mcp_access.test_token(body.token)
+
     @app.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])
     def monitor_settings():
         return public_monitor_settings(settings)
@@ -477,13 +512,15 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     def monitor_test(channel: str):
         return monitor.request_test(channel)
 
+    # Register the exact ASGI path before the frontend catch-all, without a redirect.
+    app.router.routes.append(Route("/mcp", gateway))
     dist=Path(os.environ.get("FINANCEDESK_STATIC","frontend/dist")).resolve()
     if (dist/"index.html").is_file():
         if (dist/"assets").is_dir():
             app.mount("/assets",StaticFiles(directory=dist/"assets"),name="assets")
         @app.get("/{path:path}")
         def frontend(path:str):
-            if path.split("/")[0] in ("api","internal","healthz"):
+            if path.split("/")[0] in ("api","internal","healthz","mcp"):
                 raise HTTPException(404)
             return FileResponse(dist/"index.html", headers={"Cache-Control":"no-cache"})
     return app
