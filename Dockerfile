@@ -17,4 +17,4 @@ COPY alembic.ini ./
 COPY --from=web /build/dist frontend/dist
 USER 10001:10001
 EXPOSE 8000 8001
-CMD ["sh","-c","alembic upgrade head && exec uvicorn backend.main:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log"]
+CMD ["sh","-ec","for d in /data /backups /run/bridge; do if [ ! -w \"$d\" ]; then echo \"ERROR: $d is not writable by uid $(id -u):$(id -g). Run scripts/init_dirs.sh or chown 10001:10001 ./data ./backups ./mcp_bridge on the host.\" >&2; exit 1; fi; done; alembic upgrade head && exec uvicorn backend.main:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log"]
