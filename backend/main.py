@@ -16,6 +16,7 @@ from . import __version__
 from .backup_scheduler import BackupManager
 from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env, parse_master_key
 from .db import logs, make_engine, mcp_tokens, reports
+from .mcp_gateway import build_mcp_gateway
 from .mcp_tokens import resolve_app_bridge_token
 from .monitoring import Monitor
 from .portfolio import LedgerError
@@ -66,6 +67,7 @@ def create_app(
     master_key=None,
     setup_token=None,
     bridge_key_path=None,
+    mcp_allowed_hosts=None,
 ):
     engine = engine or make_engine()
     explicit_legacy_admin = admin_hash is not None
@@ -134,6 +136,8 @@ def create_app(
         credential_limiter=LoginLimiter(),
     )
 
+    mcp_gateway_app, mcp_session_manager = build_mcp_gateway(ctx, allowed_hosts=mcp_allowed_hosts)
+
     @asynccontextmanager
     async def lifespan(app):
         with engine.connect() as conn:
@@ -141,7 +145,8 @@ def create_app(
         backup_manager.start()
         monitor.start()
         try:
-            yield
+            async with mcp_session_manager.run():
+                yield
         finally:
             monitor.stop()
             backup_manager.stop()
@@ -216,6 +221,20 @@ def create_app(
     app.include_router(settings_api.router)
     app.include_router(research_api.router)
 
+    class McpDispatchMiddleware:
+        """将 /mcp 与 /mcp/ 请求直接路由至独立鉴权 MCP 网关，避免 307 重定向。"""
+
+        def __init__(self, inner, gateway):
+            self.inner = inner
+            self.gateway = gateway
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/"):
+                return await self.gateway(scope, receive, send)
+            return await self.inner(scope, receive, send)
+
+    app.add_middleware(McpDispatchMiddleware, gateway=mcp_gateway_app)
+
     dist = Path(os.environ.get("FINANCEDESK_STATIC", "frontend/dist")).resolve()
     if (dist / "index.html").is_file():
         if (dist / "assets").is_dir():
@@ -223,7 +242,7 @@ def create_app(
 
         @app.get("/{path:path}")
         def frontend(path: str):
-            if path.split("/")[0] in ("api", "internal", "healthz"):
+            if path.split("/")[0] in ("api", "internal", "healthz", "mcp"):
                 raise HTTPException(404)
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 

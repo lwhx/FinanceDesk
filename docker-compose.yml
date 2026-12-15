@@ -10,39 +10,17 @@ services:
       FINANCEDESK_SETUP_TOKEN: ${FINANCEDESK_SETUP_TOKEN:-}
       # 可选：位于 Nginx/Caddy 等可信反向代理之后时设为 1，使初始化向导与限流采信 X-Forwarded-*
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-0}
+      # 可选：留空则 /mcp 仅靠 Bearer Token 鉴权（支持局域网与任意反代域名）；如需按 Host 收紧可填写逗号分隔白名单
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
     volumes:
       # 宿主机相对路径挂载（相对本 docker-compose.yml 所在目录），首次启动前请执行 scripts/init_dirs.sh 设置 10001:10001 属主
       - ./data:/data
       - ./backups:/backups
-      - ./mcp_bridge:/run/bridge
     ports:
       - "127.0.0.1:${WEB_PORT:-18765}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
-
-  mcp:
-    image: ${FINANCEDESK_IMAGE:-ghcr.io/lwhx/financedesk:latest}
-    restart: unless-stopped
-    command: ["uvicorn", "mcp_server.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
-    environment:
-      BACKEND_URL: http://app:8000
-      # 可选：留空则仅靠 Bearer Token 鉴权（支持局域网与任意反代域名）；如需按 Host 收紧可填写逗号分隔白名单
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
-    volumes:
-      # 仅只读挂载容器间桥接密钥目录，不得访问数据库卷与主加密密钥
-      - ./mcp_bridge:/run/bridge:ro
-    depends_on:
-      app:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:${MCP_PORT:-18766}:8001"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('POST','/mcp',body=b'{}',headers={'Content-Type':'application/json'}); r=c.getresponse(); assert r.status in (401,503); c.close()"]
-      interval: 10s
       timeout: 5s
       retries: 5
       start_period: 20s

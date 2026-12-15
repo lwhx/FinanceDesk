@@ -2,7 +2,7 @@
 
 ## 发布条件
 
-三种发布方式共用 FinanceDesk Release 工作流，均先执行完整 CI（Python 测试、前端构建、迁移备份、Compose 双容器 MCP 投递/权限/重启持久化）。main 更新直接由发布工作流复用 CI，不重复启动独立 CI push 任务；feat 分支和 PR 仍独立测试，不向 GHCR 发布。
+三种发布方式共用 FinanceDesk Release 工作流，均先执行完整 CI（Python 测试、前端构建、迁移备份、Compose 单容器同端口 MCP 投递/权限/重启持久化）。main 更新直接由发布工作流复用 CI，不重复启动独立 CI push 任务；feat 分支和 PR 仍独立测试，不向 GHCR 发布。
 
 | 触发方式 | 镜像标签 | GitHub Release |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:latest
 docker pull ghcr.io/lwhx/financedesk:latest
 docker run --rm ghcr.io/lwhx/financedesk:latest python -m backend.cli keygen
 bash scripts/init_dirs.sh
-docker compose pull app mcp
+docker compose pull
 docker compose up -d --no-build --wait
 ```
 
@@ -61,24 +61,24 @@ docker run --rm ghcr.io/lwhx/financedesk:v0.1.0 python -m backend.cli keygen
 
 ```sh
 bash scripts/init_dirs.sh
-docker compose pull app mcp
+docker compose pull
 docker compose up -d --no-build --wait
 docker compose ps
 ```
 
-默认 Web 和 MCP 均仅绑定回环地址，数据库与备份持久化在部署目录的 `./data` 与 `./backups`（属主 `10001:10001`、权限 `0700`）。Web 建议 SSH 隧道、内网或 HTTPS 反向代理；绝不能将 `/internal/` 暴露给公网。公网 MCP 需单独配置 HTTPS 与域名（`MCP_ALLOWED_HOSTS` 默认留空，按需可选收紧），静态令牌连接尚不代表 ChatGPT OAuth 或 Dot 无人值守投递已验证。详见 `QUICKSTART.md`。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
+默认单容器仅绑定回环地址 `127.0.0.1:18765`（Web 与 `/mcp` 共用同一端口与同一域名），数据库与备份持久化在部署目录的 `./data` 与 `./backups`（属主 `10001:10001`、权限 `0700`）。公网访问建议通过自有 HTTPS 反向代理统一转发，并禁止暴露 `/internal/` 路径。详见 `QUICKSTART.md`。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
 
 ## 升级
 
 保留同一 Compose 项目名、原 `.env`（含 `FINANCEDESK_MASTER_KEY`）及历史数据，先读新版本发布说明，检查新旧数据库兼容性：
 
 1. 在旧版本运行期间使用 WebDAV 已验证备份或本地一致性备份；把本地备份安全保存到异机，并保留旧镜像引用与配置。确认可恢复，而不仅是备份命令返回成功。
-2. 暂停 Dot 的投递。进入维护窗口，停止 `app`、`mcp`。备份配置文件；只更新经过审核的 Compose 配置、脚本和 `FINANCEDESK_IMAGE`，不覆盖现有 `.env`。
-3. 若从旧版 Docker 命名卷（`financedesk_archive`、`financedesk_backups`、`financedesk_mcp_bridge`）升级到宿主机相对路径挂载，先执行迁移脚本（自动先做一致性备份、保留权限与旧卷、不覆盖已有目标数据）：
+2. 暂停 Dot 的投递。进入维护窗口，停止现有容器（`docker compose stop`）。备份配置文件；只更新经过审核的 Compose 配置、脚本和 `FINANCEDESK_IMAGE`，不覆盖现有 `.env`。
+3. 若从旧版 Docker 命名卷（`financedesk_archive`、`financedesk_backups`）升级到宿主机相对路径挂载，先执行迁移脚本（自动先做一致性备份、保留权限与旧卷、不覆盖已有目标数据）：
    ```sh
    bash scripts/migrate_volumes.sh --project financedesk
    ```
-4. `docker compose pull app mcp`，然后 `docker compose up -d --no-build --wait`。`app` 启动时执行 Alembic 迁移，确认健康检查、登录、历史报告、MCP 测试均正常后恢复 Dot 投递。确认无误后再按需手工清理旧命名卷。
+4. `docker compose pull`，然后 `docker compose up -d --no-build --wait --remove-orphans`（自动清理旧版已废弃的独立 `mcp` 容器）。`app` 启动时执行 Alembic 迁移，确认健康检查、登录、历史报告、MCP 网关状态均正常后恢复 Dot 投递。确认无误后再按需手工清理旧命名卷。
 5. 不删除 `./data` 目录或旧 `archive` 卷，不将新版本数据库直接交给旧镜像。迁移不可逆时，回滚须先停止服务，用升级前已验证备份离线恢复数据库，再恢复旧配置与镜像；保留失败后的数据库副本，必要时人工核对升级后新增数据。具体恢复见 `WEBDAV_BACKUP.md`。
 
 ## 上线验收

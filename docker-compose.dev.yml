@@ -4,5 +4,3 @@ services:
   app:
     build: .
     image: ${FINANCEDESK_IMAGE:-financedesk:local}
-  mcp:
-    image: ${FINANCEDESK_IMAGE:-financedesk:local}

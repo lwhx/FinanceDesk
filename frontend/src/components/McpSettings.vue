@@ -214,11 +214,11 @@ onMounted(() => void load())
           <n-input v-model:value="config.public_url" placeholder="https://mcp.example.com/mcp" />
           <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
         </div>
-        <small class="muted">MCP 运行在独立隔离容器中，仅暴露只写工具 <code>publish_daily_report</code>，无法访问数据库或私有持仓。</small>
+        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），采用独立 Bearer Token 鉴权、不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。</small>
       </div>
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存 MCP 设置</n-button>
-        <n-button size="small" :loading="testing" @click="testConnection">测试 MCP 容器连接</n-button>
+        <n-button size="small" :loading="testing" @click="testConnection">检测 MCP 网关状态</n-button>
         <n-button size="small" @click="load">刷新</n-button>
       </div>
     </form>

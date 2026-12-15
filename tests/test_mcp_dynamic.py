@@ -221,3 +221,65 @@ def test_mcp_host_whitelist_is_opt_in(engine, tmp_path, monkeypatch):
         # 显式配置白名单时，非白名单 Host 被拒绝，白名单 Host 正常通过
         assert strict_client.post("/mcp", headers={**base_headers, "Host": "192.168.1.50:58766"}, json=_rpc("tools/list")).status_code == 421
         assert strict_client.post("/mcp", headers={**base_headers, "Host": "mcp.allowed.example"}, json=_rpc("tools/list")).status_code == 200
+
+
+def test_single_container_inprocess_mcp_endpoint_isolation_and_publish(engine, monkeypatch):
+    """验证单容器同端口 /mcp 零重定向直连、Cookie 隔离、投递溯源、停用 503、吊销 401 与网关状态检测。"""
+    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
+    app = create_app(engine=engine, origin=ORIGIN, master_key=generate_master_key())
+    with TestClient(app) as client:
+        code = app.state.settings_store.get_setup_code()
+        assert client.post("/api/v1/setup", headers=HEAD, json={"username": "admin", "password": "strong-password-1", "setup_token": code}).status_code == 200
+        assert client.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "strong-password-1"}).status_code == 200
+
+        # 即使浏览器已登录携带会话 Cookie，访问 /mcp 不带 Bearer Token 也必须被 401 拒绝（不发生 307 重定向）
+        no_bearer = client.post("/mcp", json=_rpc("tools/list"), follow_redirects=False)
+        assert no_bearer.status_code == 401
+
+        created = client.post(
+            "/api/v1/settings/mcp/tokens",
+            headers=HEAD,
+            json={"name": "Single Container Dot", "expires_in_days": 90, "current_password": "strong-password-1"},
+        )
+        assert created.status_code == 200
+        tok = created.json()["token"]
+        tid = created.json()["meta"]["id"]
+
+        # 网关状态接口直接返回就绪状态与有效令牌数
+        test_res = client.post("/api/v1/settings/mcp/test", headers=HEAD, json={})
+        assert test_res.status_code == 200
+        assert test_res.json()["ok"] is True
+        assert test_res.json()["active_tokens"] == 1
+
+        mcp_headers = {
+            "Authorization": "Bearer " + tok,
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-03-26",
+            "Host": "192.168.1.99:18765",
+        }
+        # 同端口 /mcp 与 /mcp/ 均可直接访问（无 307）
+        tlist = client.post("/mcp", headers=mcp_headers, json=_rpc("tools/list"), follow_redirects=False)
+        assert tlist.status_code == 200
+        assert [t["name"] for t in tlist.json()["result"]["tools"]] == ["publish_daily_report"]
+
+        pub = client.post(
+            "/mcp",
+            headers=mcp_headers,
+            json=_rpc("tools/call", {"name": "publish_daily_report", "arguments": {"report": report().model_dump(mode="json")}}, 2),
+            follow_redirects=False,
+        )
+        assert pub.status_code == 200
+        data = pub.json()["result"]
+        structured = data.get("structuredContent") or json.loads(data["content"][0]["text"])
+        assert structured["success"] is True and structured["version"] == 1
+
+        logs = client.get("/api/v1/publish-logs").json()
+        assert logs[0]["source"] == "mcp" and logs[0]["token_id"] == tid and logs[0]["token_name"] == "Single Container Dot"
+
+        # 停用 MCP 后立即 503，重新启用恢复，吊销后立即 401
+        assert client.put("/api/v1/settings/mcp", headers=HEAD, json={"enabled": False}).status_code == 200
+        assert client.post("/mcp", headers=mcp_headers, json=_rpc("tools/list", req_id=3), follow_redirects=False).status_code == 503
+        assert client.put("/api/v1/settings/mcp", headers=HEAD, json={"enabled": True}).status_code == 200
+        assert client.post(f"/api/v1/settings/mcp/tokens/{tid}/revoke", headers=HEAD, json={}).status_code == 200
+        assert client.post("/mcp", headers=mcp_headers, json=_rpc("tools/list", req_id=4), follow_redirects=False).status_code == 401
