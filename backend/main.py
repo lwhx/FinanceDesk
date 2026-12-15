@@ -24,6 +24,8 @@ from .portfolio import (TradeInput, VoidInput, LedgerError, add_trade, void_trad
 from .archive import publish
 from .security import token_hash, LoginLimiter
 from .settings import SettingsStore, SettingsError
+from .webdav_settings import (WebdavInput, initialize_webdav, runtime_state,
+                              public_settings, save_settings, test_connection, export_key)
 from .backup_scheduler import BackupManager
 from .monitoring import Monitor
 from .observations import verify_observations
@@ -73,6 +75,10 @@ class AdminChange(BaseModel):
     new_password: str = Field(min_length=10, max_length=500)
 
 
+class CurrentPassword(BaseModel):
+    current_password: str = Field(max_length=500)
+
+
 class CalendarDay(BaseModel):
     trade_date: date
     is_open: bool
@@ -98,7 +104,10 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
     admin_limiter = LoginLimiter()
     secure = origin.startswith("https://")
 
-    backup_manager = BackupManager(engine)
+    initialize_webdav(settings)
+    backup_manager = BackupManager(engine, configured_state=runtime_state(settings.read("webdav")))
+    backup_test_limiter = LoginLimiter()
+    secret_limiter = LoginLimiter()
     monitor = Monitor(engine, backup_manager)
 
     @asynccontextmanager
@@ -341,6 +350,26 @@ def create_app(engine=None, origin=None, admin_hash=None, internal_token=None):
                 conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
                              set_={"is_open":stmt.excluded.is_open}))
         return {"success":True,"count":len(days)}
+
+    @app.get("/api/v1/settings/webdav", dependencies=[Depends(require_session)])
+    def webdav_settings():
+        return public_settings(settings)
+
+    @app.post("/api/v1/settings/webdav", dependencies=[Depends(require_session),Depends(browser_write)])
+    def update_webdav(body: WebdavInput):
+        return save_settings(settings, backup_manager, body)
+
+    @app.post("/api/v1/settings/webdav/test", dependencies=[Depends(require_session),Depends(browser_write)])
+    def webdav_test():
+        if not backup_test_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        return test_connection(settings)
+
+    @app.post("/api/v1/settings/webdav/key", dependencies=[Depends(require_session),Depends(browser_write)])
+    def webdav_key(body: CurrentPassword):
+        if not secret_limiter.allow():
+            raise HTTPException(429, "too_many_attempts")
+        return export_key(settings, body.current_password)
 
     @app.get("/api/v1/backups", dependencies=[Depends(require_session)])
     def backup_status():

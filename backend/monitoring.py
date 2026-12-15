@@ -196,12 +196,13 @@ class Monitor:
             disk=disk_info(self.directory)
         except OSError:
             disk=None
+        backup = self.backup.snapshot_config() if hasattr(self.backup, "snapshot_config") else self.backup
         with self.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
             active=[dict(x) for x in conn.execute(select(incidents).where(incidents.c.state=="active")).mappings()]
             by_key={r["incident_key"]:r for r in active}
             new=[]
-            for key,(kind,subject,state,message) in make_checks(conn,now,self.config,self.backup,disk,active).items():
+            for key,(kind,subject,state,message) in make_checks(conn,now,self.config,backup,disk,active).items():
                 existing=by_key.get(key)
                 if state=="active":
                     if existing:

@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from threading import Event, Lock, Thread
+from types import SimpleNamespace
 
 from filelock import FileLock, Timeout
 from sqlalchemy import and_, insert, select, update
@@ -16,7 +17,7 @@ RETRY_SECONDS = 900
 
 
 class BackupManager:
-    def __init__(self, engine, config=None):
+    def __init__(self, engine, config=None, configured_state=None):
         self.engine = engine
         self.source = Path(engine.url.database).resolve()
         self.file_lock = FileLock(str(self.source)+".backup.lock", timeout=0)
@@ -28,6 +29,8 @@ class BackupManager:
                 self.config = BackupConfig.from_env()
             except BackupError as exc:
                 self.config_error = exc.code
+        if configured_state is not None:
+            self.enabled, self.config, self.config_error = configured_state
         self.stop_event = Event()
         self.wake = Event()
         self.guard = Lock()
@@ -36,7 +39,7 @@ class BackupManager:
         self.thread = None
 
     def start(self):
-        if self.config is not None and self.thread is None:
+        if self.thread is None:
             self.thread = Thread(target=self.loop, name="webdav-backup", daemon=True)
             self.thread.start()
 
@@ -46,10 +49,27 @@ class BackupManager:
         if self.thread is not None:
             self.thread.join(timeout=3)
 
-    def request(self):
-        if not self.config or not self.thread or not self.thread.is_alive():
-            return False, "backup_not_configured"
+    def snapshot_config(self):
         with self.guard:
+            return SimpleNamespace(enabled=self.enabled, config=self.config,
+                                   config_error=self.config_error)
+
+    def reconfigure(self, save):
+        # Do not change the destination or encryption context of a queued/running job.
+        try:
+            with self.file_lock:
+                with self.guard:
+                    if self.queued or self.running:
+                        raise BackupError("backup_busy")
+                    self.enabled, self.config, self.config_error = save()
+        except Timeout:
+            raise BackupError("backup_busy") from None
+        self.wake.set()
+
+    def request(self):
+        with self.guard:
+            if not self.config or not self.thread or not self.thread.is_alive():
+                return False, "backup_not_configured"
             if self.queued or self.running:
                 return False, "backup_busy"
             self.queued = True
@@ -59,12 +79,13 @@ class BackupManager:
     def status(self):
         with self.guard:
             queued, running = self.queued, self.running
+            enabled, config, error = self.enabled, self.config, self.config_error
         with self.engine.connect() as conn:
             rows = [dict(row) for row in conn.execute(select(backup_runs).order_by(
                 backup_runs.c.id.desc()).limit(50)).mappings()]
-        return {"enabled":self.enabled,"configured":self.config is not None,
-                "config_error":self.config_error,"schedule":self.config.at.strftime("%H:%M") if self.config else None,
-                "timezone":"Asia/Shanghai","keep":self.config.keep if self.config else None,
+        return {"enabled":enabled,"configured":config is not None,
+                "config_error":error,"schedule":config.at.strftime("%H:%M") if config else None,
+                "timezone":"Asia/Shanghai","keep":config.keep if config else None,
                 "queued":queued,"running":running or any(r["status"]=="running" for r in rows),
                 "runs":rows}
 
@@ -78,10 +99,11 @@ class BackupManager:
             pass
 
     def due(self, now=None):
-        if self.config is None:
+        config = self.config
+        if config is None:
             return False
         now = now or datetime.now(SH)
-        if now.time() < self.config.at:
+        if now.time() < config.at:
             return False
         with self.engine.connect() as conn:
             rows = list(conn.execute(select(backup_runs).where(
@@ -96,23 +118,26 @@ class BackupManager:
     def run_once(self, trigger):
         if trigger not in ("manual", "scheduled"):
             raise ValueError("invalid trigger")
-        if not self.config:
-            return {"status":"failed","error_code":"backup_not_configured"}
         try:
             with self.file_lock:
-                if trigger == "scheduled" and not self.due():
-                    return {"status":"skipped"}
                 with self.guard:
+                    if not self.config:
+                        return {"status":"failed","error_code":"backup_not_configured"}
+                    if trigger == "scheduled" and (self.queued or not self.due()):
+                        return {"status":"skipped"}
+                    if trigger == "manual":
+                        self.queued = False
                     self.running = True
+                    config = self.config
                 try:
-                    return self._execute(trigger)
+                    return self._execute(trigger, config)
                 finally:
                     with self.guard:
                         self.running = False
         except Timeout:
             return {"status":"busy","error_code":"backup_busy"}
 
-    def _execute(self, trigger):
+    def _execute(self, trigger, config):
         started = int(time.time())
         today = datetime.now(SH).date().isoformat()
         with self.engine.begin() as conn:
@@ -121,7 +146,7 @@ class BackupManager:
             names = set(conn.execute(select(backup_runs.c.filename).where(
                 backup_runs.c.status=="success",backup_runs.c.filename.is_not(None))).scalars())
         try:
-            info = backup_to_webdav(self.source,self.config,names)
+            info = backup_to_webdav(self.source,config,names)
             result = {"status":"success",**info}
         except BackupError as exc:
             result = {"status":"failed","error_code":exc.code}
@@ -139,7 +164,6 @@ class BackupManager:
                 self.recover_interrupted()
                 with self.guard:
                     manual = self.queued
-                    self.queued = False
                 if manual:
                     self.run_once("manual")
                 elif self.due():

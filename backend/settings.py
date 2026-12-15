@@ -104,6 +104,13 @@ class SettingsStore:
                 return self.read(name, connection)
         return self._decode(self._row(conn, name))
 
+    def versioned(self, name, conn=None):
+        if conn is None:
+            with self.engine.connect() as connection:
+                return self.versioned(name, connection)
+        row = self._row(conn, name)
+        return self._decode(row), row["revision"] if row else 0
+
     def write(self, conn, name, value):
         """Call only in a BEGIN IMMEDIATE transaction; no public arbitrary-key API."""
         if not re.fullmatch(r"[a-z_]{1,64}", name) or not isinstance(value, dict):
@@ -184,6 +191,11 @@ class SettingsStore:
             conn.execute(delete(sessions).where(sessions.c.expires_at <= now))
             conn.execute(insert(sessions).values(token_hash=token_hash(token), expires_at=now+86400))
             return token, admin["username"]
+
+    def verify_admin_password(self, password):
+        admin = self.read("admin")
+        if not admin or not verify_password(password, admin["password_hash"]):
+            raise SettingsError("invalid_current_password", 403)
 
     def change_admin(self, token, current_password, username, new_password):
         validate_credentials(username, new_password)

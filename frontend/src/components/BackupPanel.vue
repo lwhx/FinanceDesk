@@ -2,6 +2,7 @@
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NButton, NTag, NAlert } from 'naive-ui'
 import { api } from '../api'
+import BackupSettings from './BackupSettings.vue'
 
 interface Run {
   id:number; backup_day:string; trigger:string; started_at:number; finished_at:number|null
@@ -32,15 +33,16 @@ async function run(){
 }
 function stamp(s:number|null){return s?new Date(s*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'}
 function size(n:number|null){if(n===null)return '—';return n>=1048576?(n/1048576).toFixed(2)+' MiB':(n/1024).toFixed(1)+' KiB'}
-onMounted(()=>{void refresh();timer=setInterval(()=>{if(status.value?.configured||queued.value)void refresh()},10000)})
+onMounted(()=>{void refresh();timer=setInterval(()=>{void refresh()},10000)})
 onBeforeUnmount(()=>{disposed=true;if(timer!==undefined)clearInterval(timer)})
 </script>
 <template>
+  <BackupSettings @saved="refresh"/>
   <n-card title="WebDAV 自动备份" class="panel">
     <template #header-extra><n-tag size="small" :type="status?.configured?'success':'default'">{{status?.configured?'已启用':status?.enabled?'配置异常':'未启用'}}</n-tag></template>
     <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert>
-    <p v-if="status?.config_error" class="muted">配置错误：{{status.config_error}}。请检查服务器环境变量，不会显示账号密码或密钥。</p>
-    <p v-if="status&&!status.enabled" class="muted">在服务器 .env 中设置 WEBDAV_BACKUP_ENABLED=1、HTTPS 地址、账号密码及独立加密密钥，重建 app 容器后启用。</p>
+    <p v-if="status?.config_error" class="muted">配置错误：{{status.config_error}}。请在上方修改备份设置。</p>
+    <p v-if="status&&!status.enabled" class="muted">在上方填写 WebDAV 设置并启用自动备份，无需重启容器。</p>
     <div class="backup-details" v-if="status?.configured">
       <div><span>自动执行</span><strong>每日 {{status.schedule}}（北京时间）</strong></div>
       <div><span>远端保留</span><strong>{{status.keep?('最近 '+status.keep+' 份已验证备份'):'不自动删除'}}</strong></div>
