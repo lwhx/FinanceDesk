@@ -20,9 +20,9 @@ docker compose up -d --no-build --wait
 docker compose exec app python -m backend.cli setup-code
 ```
 
-首次打开浏览器访问 `http://localhost:8080` 将自动进入 **FinanceDesk 初始化设置** 向导，输入上方 CLI 输出的一次性初始化授权码并创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭且授权码立即失效。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。详见 [配置中心与首次安装指南](SETTINGS.md)。
+首次打开浏览器访问 `http://localhost:18765` 将自动进入 **FinanceDesk 初始化设置** 向导，输入上方 CLI 输出的一次性初始化授权码并创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭且授权码立即失效。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。详见 [配置中心与首次安装指南](SETTINGS.md)。
 
-默认 Web 仅监听 `127.0.0.1:8080`，MCP 仅监听 `127.0.0.1:8081`。`mcp` 容器仅以只读方式挂载 `./mcp_bridge:/run/bridge:ro`，不挂载数据库目录也不接触 `FINANCEDESK_MASTER_KEY`。
+默认 Web 仅监听 `127.0.0.1:18765`，MCP 仅监听 `127.0.0.1:18766`（可通过 `.env` 中的 `WEB_PORT` / `MCP_PORT` 调整）。`mcp` 容器仅以只读方式挂载 `./mcp_bridge:/run/bridge:ro`，不挂载数据库目录也不接触 `FINANCEDESK_MASTER_KEY`。
 
 - **宿主机相对路径持久化**：默认将数据存放在 `docker-compose.yml` 同级目录的 `./data`（SQLite 数据库）、`./backups`（本地备份与暂存恢复文件）与 `./mcp_bridge`（容器间桥接密钥），无需额外环境变量，方便直接打包迁移整机目录。容器以非 root 用户 `10001:10001` 运行，`scripts/init_dirs.sh` 会自动创建目录并设为 `10001:10001` 与最小权限 `0700`（切勿使用 `chmod 777`）。
 - **旧版 Docker 命名卷迁移**：若此前使用旧版命名卷（`financedesk_archive`、`financedesk_backups`、`financedesk_mcp_bridge`），升级 Compose 前请先停止服务，再执行迁移脚本（自动先做 SQLite 一致性备份、无损复制并保留旧卷，拒绝覆盖已有目标数据）：

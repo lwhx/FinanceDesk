@@ -11,6 +11,8 @@ def test_compose_uses_host_relative_bind_mounts_and_keeps_caddy_volumes():
     assert "- ./backups:/backups" in text
     assert "- ./mcp_bridge:/run/bridge" in text
     assert "- ./mcp_bridge:/run/bridge:ro" in text
+    assert "${WEB_PORT:-18765}:8000" in text
+    assert "${MCP_PORT:-18766}:8001" in text
     # 确保不再使用旧命名卷挂载或声明
     assert "- archive:/data" not in text
     assert "- backups:/backups" not in text

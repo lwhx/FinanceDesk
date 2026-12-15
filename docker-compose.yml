@@ -16,7 +16,7 @@ services:
       - ./backups:/backups
       - ./mcp_bridge:/run/bridge
     ports:
-      - "127.0.0.1:${WEB_PORT:-8080}:8000"
+      - "127.0.0.1:${WEB_PORT:-18765}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
       interval: 15s
@@ -39,7 +39,7 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${MCP_PORT:-8081}:8001"
+      - "127.0.0.1:${MCP_PORT:-18766}:8001"
     healthcheck:
       test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('POST','/mcp',body=b'{}',headers={'Content-Type':'application/json'}); r=c.getresponse(); assert r.status in (401,503); c.close()"]
       interval: 10s
