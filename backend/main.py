@@ -185,7 +185,10 @@ def create_app(
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
-        res.headers["Referrer-Policy"] = "no-referrer"
+        # no-referrer also suppresses Origin on HTML form POSTs in Chromium.
+        # Only the consent page needs an origin, never its query string.
+        consent_form = request.method == "GET" and request.url.path == "/oauth/authorize"
+        res.headers["Referrer-Policy"] = "origin" if consent_form else "no-referrer"
         return res
 
     app.add_middleware(LimitBody)

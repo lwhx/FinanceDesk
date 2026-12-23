@@ -44,6 +44,7 @@ def configure(c, redirect=oauth.CALLBACK):
 def begin(c, **overrides):
     page = c.get("/oauth/authorize", params={**QUERY, **overrides})
     assert page.status_code == 200, page.text
+    assert page.headers["referrer-policy"] == "origin"
     assert "no-store" in page.headers["cache-control"]
     assert "HttpOnly" in page.headers["set-cookie"] and "Secure" in page.headers["set-cookie"]
     tx = re.search('name="tx" value="([^"]+)"', page.text)[1]
