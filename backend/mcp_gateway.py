@@ -10,6 +10,7 @@ from sqlalchemy import insert
 from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
+from . import oauth
 from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
@@ -129,7 +130,7 @@ def build_mcp_gateway(ctx):
                 return await JSONResponse(
                     {"error": "unauthorized"},
                     status_code=401,
-                    headers={"WWW-Authenticate": "Bearer"},
+                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
                 )(scope, receive, send)
 
             raw_token = auth[7:].decode("latin-1", errors="ignore").strip()
@@ -137,18 +138,20 @@ def build_mcp_gateway(ctx):
                 return await JSONResponse(
                     {"error": "unauthorized"},
                     status_code=401,
-                    headers={"WWW-Authenticate": "Bearer"},
+                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
                 )(scope, receive, send)
 
             digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
             state, info = authorize_token_hash(ctx.engine, ctx.settings_store, digest)
             if state == "disabled":
                 return await JSONResponse({"error": "mcp_disabled"}, status_code=503)(scope, receive, send)
+            if state != "ok" and oauth.valid_access(ctx, digest):
+                state, info = "ok", {"id": None, "name": "ChatGPT OAuth"}
             if state != "ok" or info is None:
                 return await JSONResponse(
                     {"error": "unauthorized"},
                     status_code=401,
-                    headers={"WWW-Authenticate": "Bearer"},
+                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
                 )(scope, receive, send)
 
             req_chunks = bytearray()

@@ -43,16 +43,16 @@ def _epoch_to_iso(value: Any) -> str | None:
     return datetime.fromtimestamp(int(value), tz=timezone.utc).isoformat()
 
 
-def create_pre_upgrade_backup(db_file: Path) -> Path | None:
+def create_pre_upgrade_backup(db_file: Path, target="0008") -> Path | None:
     """在跨架构升级前使用 SQLite Online Backup API 生成一致性备份。"""
     if not db_file.is_file() or db_file.stat().st_size == 0:
         return None
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_path = db_file.with_name(f"{db_file.name}.pre-0008-{ts}.bak")
+    backup_path = db_file.with_name(f"{db_file.name}.pre-{target}-{ts}.bak")
     counter = 0
     while backup_path.exists():
         counter += 1
-        backup_path = db_file.with_name(f"{db_file.name}.pre-0008-{ts}-{counter}.bak")
+        backup_path = db_file.with_name(f"{db_file.name}.pre-{target}-{ts}-{counter}.bak")
     fd = os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
     src = dst = None
@@ -84,10 +84,10 @@ def pre_migrate_normalize(engine) -> Path | None:
         if "alembic_version" not in tables:
             return None
         revs = [r[0] for r in conn.execute(sa.text("SELECT version_num FROM alembic_version")).fetchall()]
-        if not revs or revs == [UNIFIED_REVISION]:
+        if not revs or revs == ["0009_chatgpt_oauth"]:
             return None
 
-    backup_path = create_pre_upgrade_backup(db_file)
+    backup_path = create_pre_upgrade_backup(db_file, "0009" if revs == [UNIFIED_REVISION] else "0008")
     if LEGACY_FEATURE_REVISION in revs:
         # 功能分支旧库已创建部分 0006/0007 等价表；归一化到 0007_mcp_tokens 以便线性进入 0008 幂等升级，避免撞表
         with engine.begin() as conn:

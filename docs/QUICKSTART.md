@@ -1,6 +1,6 @@
 # FinanceDesk 基础版本启动与验收
 
-当前为 0.1.0 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
+当前为 0.2.0 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
 
 ## 1. 本地或 VPS 启动
 
@@ -22,7 +22,7 @@ docker compose exec app python -m backend.cli setup-code
 
 首次打开浏览器访问 `http://localhost:18765` 将自动进入 **FinanceDesk 初始化设置** 向导，输入上方 CLI 输出的一次性初始化授权码并创建管理员账号、密码、时区与访问地址；完成后安装入口自动永久关闭且授权码立即失效。后续所有业务设置（管理员改密、MCP 开关与动态 Token、WebDAV 加密备份、消息通知、监控阈值）均在「系统管理」与「系统健康」页面动态生效，无需修改 Compose 或重启容器。详见 [配置中心与首次安装指南](SETTINGS.md)。
 
-默认单容器监听 `127.0.0.1:18765`（可通过 `.env` 中的 `WEB_PORT` 调整），Web 管理界面与 `/mcp` 端点共用同一端口与同一域名。`/mcp` 路由采用独立 Bearer Token 鉴权，不读取浏览器会话 Cookie，仅暴露只写工具 `publish_daily_report`。
+默认单容器监听 `127.0.0.1:18765`（可通过 `.env` 中的 `WEB_PORT` 调整），Web 管理界面与 `/mcp` 端点共用同一端口与同一域名。`/mcp` 路由支持独立 Bearer Token 和 OAuth 访问令牌，不读取浏览器会话 Cookie，仅暴露只写工具 `publish_daily_report`。
 
 - **宿主机相对路径持久化**：默认将数据存放在 `docker-compose.yml` 同级目录的 `./data`（SQLite 数据库）与 `./backups`（本地备份与暂存恢复文件），无需额外环境变量，方便直接打包迁移整机目录。容器启动入口会自动将 `./data` 与 `./backups` 修正为 `10001:10001`（`0700`）并立即降权为非 root `10001:10001` 运行业务进程（切勿使用 `chmod 777`）；`scripts/init_dirs.sh` 可用于预先创建目录或检查是否遗留旧版命名卷。
 - **旧版 Docker 命名卷迁移**：若此前使用旧版命名卷（`financedesk_archive`、`financedesk_backups`），升级 Compose 前请先停止服务，再执行迁移脚本（自动先做 SQLite 一致性备份、无损复制并保留旧卷，拒绝覆盖已有目标数据）：
@@ -42,12 +42,12 @@ docker compose exec app python -m backend.cli setup-code
 
 ## 3. MCP
 
-服务入口 `/mcp`（与 Web 同域名同端口，例如 `https://desk.example.com/mcp`），仅开放只写工具 `publish_daily_report(report)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销、过期与启停均即时生效）；动态令牌鉴权尚**不是 ChatGPT OAuth、令牌续期或 Dot 定时任务无人值守兼容性的证明**。
+服务入口 `/mcp`（与 Web 同域名同端口，例如 `https://desk.example.com/mcp`），仅开放只写工具 `publish_daily_report(report)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销、过期与启停均即时生效）。也可单独启用 [ChatGPT Pro OAuth 与令牌续期](CHATGPT_OAUTH.md)。
 可用 MCP Inspector 或兼容客户端测试，HTTP 请求携带 `Authorization: Bearer <网页生成的 fdm_... 令牌>`。
 
 公网 HTTPS 反向代理注意事项：
 - 仅需一个域名反代至 `127.0.0.1:18765`，建议限制请求体最大 `4MB` 并屏蔽 `/internal/` 路径。
-- 公开前审核授权与限流；当前仅动态 Bearer 令牌验证，不建议当作已通过生产 ChatGPT OAuth 接入。
+- 公开前审核授权与限流；完成实际 ChatGPT 连接与跨小时续期验证。
 - 首先验证 Dot 在实际 20:30 定时任务的授权、审批、续期及重试，确认成功前保持原有日报交付。
 
 ## 4. 日报协议
@@ -92,4 +92,4 @@ Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通
 前端：cd frontend && npm ci && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、单向 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
-未完成：正式 OAuth/续期、字段级精确数据模型和合并、完整条件触发验证、Dot AI 周月报独立总结、多策略/组合回测与公司行为模型、生产库自动恢复与外部独立可用性监测（本地监控、WebDAV 自动备份及可选通知已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。
+未完成：生产环境 ChatGPT 续期与定时投递验收、字段级精确数据模型和合并、完整条件触发验证、Dot AI 周月报独立总结、多策略/组合回测与公司行为模型、生产库自动恢复与外部独立可用性监测（本地监控、WebDAV 自动备份及可选通知已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。

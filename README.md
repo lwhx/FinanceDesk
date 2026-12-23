@@ -2,11 +2,11 @@
 
 个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，网页不主动采集行情。
 
-> 当前状态：0.1.0 开发版，主要功能已有基础实现。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
+> 当前状态：0.2.0 开发版，主要功能已有基础实现。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
 
 ## 架构
 
-Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_daily_report`；VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、加密配置中心、独立交易账本和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单容器单端口合一部署（`/mcp` 采用独立 Bearer Token 鉴权，不读取 Web Cookie），Docker Compose。
+Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_daily_report`；VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、加密配置中心、独立交易账本和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单容器单端口合一部署（`/mcp` 支持独立 Bearer Token 和 OAuth 访问令牌，不读取 Web Cookie），Docker Compose。
 
 ## 已实现的基础功能
 
@@ -24,6 +24,7 @@ Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_da
 
 - [Docker 镜像发布状态](https://github.com/lwhx/FinanceDesk/actions/workflows/release.yml)：main 最新通过发布检查的镜像为 `ghcr.io/lwhx/financedesk:latest`（须首次发布成功后方可拉取），正式版本使用 `vX.Y.Z` 标签。
 
+- [ChatGPT Pro OAuth 配置与自动续期](docs/CHATGPT_OAUTH.md)
 - [源码部署与快速开始](docs/QUICKSTART.md)
 - [镜像发布、安装与升级](docs/RELEASE.md)
 - [配置中心与首次安装](docs/SETTINGS.md)
@@ -35,4 +36,4 @@ Dot 负责采集、核实、分析；MCP 仅提供单向投递工具 `publish_da
 - [监控与通知](docs/MONITORING.md)
 - [开发规范（规划范围，不代表全部已实现）](docs/DEVELOPMENT.md)
 
-MCP 当前采用静态 Bearer 集成验证；不等于已经通过 ChatGPT OAuth、令牌续期和 Dot 无人值守投递。部署前先使用独立测试环境确认真实 WebDAV、通知渠道与 Dot 连接。不得向仓库提交真实持仓、报告、数据库及部署密钥。
+v0.2.0 支持可选的 ChatGPT OAuth 授权码与刷新令牌，原有 Bearer Token 继续有效。实际 ChatGPT 续期和 Dot 无人值守投递需在部署环境验收。部署前先使用独立测试环境确认真实 WebDAV、通知渠道与 Dot 连接。不得向仓库提交真实持仓、报告、数据库及部署密钥。

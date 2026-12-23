@@ -19,8 +19,9 @@ from .db import logs, make_engine, mcp_tokens, reports
 from .mcp_gateway import build_mcp_gateway
 from .mcp_tokens import resolve_app_bridge_token
 from .monitoring import Monitor
+from .oauth import OAuthError
 from .portfolio import LedgerError
-from .routers import auth_setup, research_api, settings_api
+from .routers import auth_setup, oauth_api, research_api, settings_api
 from .routers.deps import AppContext
 from .schemas import SH
 from .security import LoginLimiter
@@ -180,7 +181,7 @@ def create_app(
     @app.middleware("http")
     async def headers(request, call_next):
         res = await call_next(request)
-        if request.url.path.startswith(("/api/", "/internal/", "/mcp")):
+        if request.url.path.startswith(("/api/", "/internal/", "/mcp", "/oauth/", "/.well-known/")):
             res.headers["Cache-Control"] = "no-store"
         res.headers["X-Content-Type-Options"] = "nosniff"
         res.headers["X-Frame-Options"] = "DENY"
@@ -231,6 +232,8 @@ def create_app(
             422,
         )
 
+    app.add_exception_handler(OAuthError, oauth_api.oauth_error)
+    app.include_router(oauth_api.router)
     app.include_router(auth_setup.router)
     app.include_router(settings_api.router)
     app.include_router(research_api.router)
@@ -242,7 +245,7 @@ def create_app(
 
         @app.get("/{path:path}")
         def frontend(path: str):
-            if path.split("/")[0] in ("api", "internal", "healthz", "mcp"):
+            if path.split("/")[0] in ("api", "internal", "healthz", "mcp", "oauth", ".well-known"):
                 raise HTTPException(404)
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
