@@ -105,7 +105,7 @@ def test_upgrade_existing_v1_archive(tmp_path):
         assert c.execute("PRAGMA foreign_key_check").fetchall()==[]
         assert c.execute("SELECT source FROM publish_logs").fetchone()[0]=="unknown"
         assert json.loads(c.execute("SELECT payload FROM report_versions").fetchone()[0])==payload
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0008_unify_config_center"
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0009_chatgpt_oauth"
         assert c.execute("SELECT count(*) FROM notification_batches").fetchone()[0]==0
         assert c.execute("SELECT count(*) FROM admin_users").fetchone()[0]==0
         assert c.execute("SELECT count(*) FROM app_settings").fetchone()[0]==0

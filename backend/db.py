@@ -172,6 +172,22 @@ mcp_tokens = Table("mcp_tokens", metadata,
 Index("ix_mcp_tokens_status", mcp_tokens.c.status, mcp_tokens.c.id)
 
 
+oauth_clients = Table("oauth_clients", metadata,
+    Column("client_id", String(64), primary_key=True),
+    Column("issuer", Text, nullable=False),
+    Column("redirect_uri", Text, nullable=False),
+    Column("secret_hash", String(64), nullable=False))
+
+oauth_credentials = Table("oauth_credentials", metadata,
+    Column("digest", String(64), primary_key=True),
+    Column("kind", String(12), nullable=False),
+    Column("family", String(64), nullable=False, index=True),
+    Column("expires", Integer, nullable=False, index=True),
+    Column("scope", String(64), nullable=False),
+    Column("challenge", String(43)),
+    Column("state", Text))
+
+
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
 

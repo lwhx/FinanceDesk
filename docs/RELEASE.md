@@ -11,7 +11,7 @@
 | Actions 手动运行（main，输入 latest） | latest | 不创建 |
 | Actions 手动运行（main，输入与源码一致的 vX.Y.Z） | 对应版本标签 | 验证通过后创建 Git Tag 和 Release |
 
-手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.1.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
+手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.2.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
 
 原有 Git Tag 推送方式仍可使用。CI 通过后构建 linux/amd64、linux/arm64 候选镜像，以独立 build-提交SHA-运行ID-尝试次数 标签推送 GHCR，验证 manifest，并分别运行 AMD64 和 QEMU ARM64 候选容器检查依赖、迁移和备份。只有全部成功后才提升同一摘要到目标标签。latest 串行发布，提升前检查 main 是否仍为该提交，过期运行跳过提升；固定版本拒绝覆盖不同摘要。正式 Release 附部署压缩包和 SHA-256 校验文件，不额外更新 latest。
 
@@ -51,11 +51,11 @@ chmod 600 .env
 2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下列为首个预定版本的示例，须等对应 Release 实际创建后才能使用：
 
 ```sh
-docker pull ghcr.io/lwhx/financedesk:v0.1.0
-docker run --rm ghcr.io/lwhx/financedesk:v0.1.0 python -m backend.cli keygen
+docker pull ghcr.io/lwhx/financedesk:v0.2.0
+docker run --rm ghcr.io/lwhx/financedesk:v0.2.0 python -m backend.cli keygen
 ```
 
-把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.1.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
+把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.2.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
 
 3. 初始化宿主机目录权限并使用预构建镜像运行，不在 VPS 上编译：
 
@@ -90,4 +90,4 @@ docker compose ps
 - 实际验证 Dot 在 20:30 的计划任务授权、审批、续期、错误重试及链接；验证前保留原日报交付。
 - 检查磁盘空间、服务重启持久化；使用独立监控检测整台 VPS 宕机。
 
-本程序不进行证券交易或自动查询行情。未完成的 OAuth、完整公司行为/组合回测、生产库自动恢复等边界参见 QUICKSTART.md。
+本程序不进行证券交易或自动查询行情。ChatGPT OAuth 部署验收、完整公司行为/组合回测、生产库自动恢复等边界参见 QUICKSTART.md。

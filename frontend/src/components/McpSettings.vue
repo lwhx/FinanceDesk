@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OAuthSettings from './OAuthSettings.vue'
 import { ref, onMounted } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
@@ -214,7 +215,7 @@ onMounted(() => void load())
           <n-input v-model:value="config.public_url" placeholder="https://desk.example.com/mcp" />
           <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
         </div>
-        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），采用独立 Bearer Token 鉴权、不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。</small>
+        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），支持独立 Bearer Token 和 OAuth 访问令牌，不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。</small>
       </div>
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存 MCP 设置</n-button>
@@ -223,6 +224,8 @@ onMounted(() => void load())
       </div>
     </form>
   </n-card>
+
+  <OAuthSettings :enabled="config.enabled" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
     <form class="create-grid" @submit.prevent="createNewToken">

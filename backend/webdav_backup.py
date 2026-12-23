@@ -37,6 +37,7 @@ SCHEMA_REVISIONS = (
     ("0006_settings", ("system_settings",)),
     ("0007_mcp_tokens", ("mcp_tokens",)),
     ("0008_unify_config_center", ("admin_users","app_settings","mcp_tokens")),
+    ("0009_chatgpt_oauth", ("oauth_clients","oauth_credentials")),
 )
 
 
@@ -163,7 +164,7 @@ def check_database(conn):
     for rev, required in SCHEMA_REVISIONS:
         for table in required:
             # 0008 迁移完成后已移除旧 system_settings 表
-            if table == "system_settings" and revision == "0008_unify_config_center":
+            if table == "system_settings" and rev_order.index(revision) >= rev_order.index("0008_unify_config_center"):
                 continue
             if table not in tables:
                 raise BackupError("not_financedesk_database")
@@ -427,8 +428,11 @@ def restore_to_file(config, name, output, transport=None):
             revision = check_database(conn)
             with conn:
                 conn.execute("DELETE FROM sessions")
+                if revision == "0009_chatgpt_oauth":
+                    conn.execute("DELETE FROM oauth_credentials")
+                    conn.execute("DELETE FROM oauth_clients")
                 # Restored notification queues are history, not authorization to resend.
-                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens", "0008_unify_config_center"):
+                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens", "0008_unify_config_center", "0009_chatgpt_oauth"):
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?

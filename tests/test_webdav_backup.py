@@ -237,3 +237,21 @@ def test_restored_notification_queue_cannot_resend(config,db,tmp_path):
         assert conn.execute("SELECT status,error_code FROM notification_attempts").fetchone()==("unknown","restored_queue")
     with engine.connect() as conn:
         assert conn.execute(select(notification_batches.c.status)).scalar_one()=="sending"
+
+
+def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path):
+    engine, path = db
+    with engine.begin() as conn:
+        conn.exec_driver_sql("UPDATE alembic_version SET version_num='0009_chatgpt_oauth'")
+        conn.exec_driver_sql("INSERT INTO oauth_clients VALUES ('fixture','issuer','redirect','hash')")
+        conn.exec_driver_sql("""INSERT INTO oauth_credentials (digest,kind,family,expires,scope)
+                               VALUES ('test','refresh','test',9999999999,'reports.write')""")
+    dav = FakeDAV()
+    name = backup_to_webdav(path, config, transport=dav.transport)["filename"]
+    restored = tmp_path / "oauth.sqlite3"
+    restore_to_file(config, name, restored, transport=dav.transport)
+    with sqlite3.connect(restored) as conn:
+        assert check_database(conn) == "0009_chatgpt_oauth"
+        assert conn.execute("SELECT count(*) FROM reports").fetchone()[0] == 1
+        for table in ("oauth_clients", "oauth_credentials"):
+            assert conn.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0

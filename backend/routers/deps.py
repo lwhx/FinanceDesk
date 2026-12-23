@@ -2,7 +2,7 @@
 import os
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -27,6 +27,7 @@ class AppContext:
     login_limiter: LoginLimiter
     setup_limiter: LoginLimiter
     credential_limiter: LoginLimiter
+    oauth_limiter: LoginLimiter = field(default_factory=lambda: LoginLimiter(limit=60, window_seconds=60))
 
     def current_origin(self) -> str:
         return self.force_origin or self.settings_store.snapshot().general.web_origin
