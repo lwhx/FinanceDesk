@@ -13,6 +13,7 @@ SCOPES = {
 
 REQUIRES = {
     "publish_daily_report": {DEFAULT_SCOPE},
+    "get_portfolio_analysis": {"portfolio.read", "trades.read"},
     "get_portfolio": {"portfolio.read"},
     "get_report_status": {"reports.read"},
     "get_daily_report": {"reports.read"},

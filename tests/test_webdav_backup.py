@@ -239,7 +239,7 @@ def test_restored_notification_queue_cannot_resend(config,db,tmp_path):
         assert conn.execute(select(notification_batches.c.status)).scalar_one()=="sending"
 
 
-@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports", "0011_market_sessions", "0012_mcp_portfolio", "0013_market_data"])
+@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports", "0011_market_sessions", "0012_mcp_portfolio", "0013_market_data", "0014_asset_types"])
 def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path, revision):
     engine, path = db
     with engine.begin() as conn:

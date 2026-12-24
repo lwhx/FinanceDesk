@@ -15,7 +15,7 @@ const emit=defineEmits<{stock:[market:string,code:string,name:string];journal:[]
 const today=beijingToday(),asOf=ref(today),useVersion=ref(false)
 const ledger=ref<Ledger|null>(null),history=ref<Snapshot[]>([]),error=ref(''),historyError=ref(''),busy=ref(false),historyBusy=ref(false)
 let sequence=0
-const metrics=computed(()=>[{key:'cost_cny',label:'剩余持仓成本'},{key:'market_value_cny',label:'持仓市值'},{key:'realized_pnl_cny',label:'已实现盈亏'},{key:'unrealized_pnl_cny',label:'浮动盈亏'},{key:'fees_cny',label:'累计录入交易费'},{key:'realized_return_pct',label:'已卖出成本收益率'}])
+const metrics=computed(()=>[{key:'total_pnl_cny',label:'累计总盈亏'},{key:'cost_cny',label:'剩余持仓成本'},{key:'market_value_cny',label:'持仓市值'},{key:'realized_pnl_cny',label:'已实现盈亏'},{key:'unrealized_pnl_cny',label:'浮动盈亏'},{key:'fees_cny',label:'累计录入交易费'},{key:'realized_return_pct',label:'已卖出成本收益率'}])
 async function load(){
   if(!asOf.value||asOf.value>today)return
   const seq=++sequence;busy.value=true;error.value='';ledger.value=null
@@ -62,9 +62,30 @@ onBeforeUnmount(()=>{sequence++;observer?.disconnect();chart?.dispose()})
       <n-alert v-if="!ledger.ledger_initialized" type="info" :show-icon="false">尚未建立该日期的本地账本，请先录入期初持仓或成交记录。未录入不代表空仓。</n-alert>
       <template v-else>
         <div class="ledger-metrics"><div v-for="m in metrics" :key="m.key"><span>{{m.label}}</span><strong :class="pnlClass(m.key.includes('pnl')?ledger.totals[m.key]:null)">{{amount(ledger.totals[m.key])}}{{m.key.endsWith('_pct')&&ledger.totals[m.key]!==null?'%':''}}</strong></div></div>
-        <p class="muted small">估值覆盖 {{ledger.valuation_coverage.priced}} / {{ledger.valuation_coverage.total}} 只 · {{ledger.report_version?'日报 V'+ledger.report_version:'该日无日报'}}。仅使用当日、已核实、明确未复权的收盘价；缺失或冲突时不计算全部市值及浮动盈亏。</p>
-        <div v-if="ledger.positions.length" class="table-scroll"><table><thead><tr><th>股票</th><th>数量</th><th>平均成本</th><th>收盘价</th><th>持仓成本</th><th>市值</th><th>浮动盈亏</th><th>已实现盈亏</th></tr></thead><tbody><tr v-for="p in ledger.positions" :key="p.market+p.code"><td><button class="text-link" @click="emit('stock',p.market,p.code,p.name)">{{p.name||p.code}}<br>{{p.market}}{{p.code}}</button></td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td><td>{{amount(p.close)}}<span v-if="p.price_status==='conflict'" class="muted small">（冲突）</span></td><td>{{amount(p.cost_cny)}}</td><td>{{amount(p.market_value_cny)}}</td><td :class="pnlClass(p.unrealized_pnl_cny)">{{amount(p.unrealized_pnl_cny)}}</td><td :class="pnlClass(p.realized_pnl_cny)">{{amount(p.realized_pnl_cny)}}</td></tr></tbody></table></div>
+        <p class="muted small">估值覆盖 {{ledger.valuation_coverage.priced}} / {{ledger.valuation_coverage.total}} 只 · {{ledger.report_version?'日报 V'+ledger.report_version:'该日无日报'}}。使用当日已核实的未复权收盘价（含补充日线）；缺失或冲突时不计算全部市值及浮动盈亏。</p>
+        <div v-if="ledger.positions.length" class="table-scroll"><table><thead><tr><th>证券</th><th>数量</th><th>平均成本</th><th>摊薄成本</th><th>持仓占比</th><th>收盘价</th><th>持仓成本</th><th>市值</th><th>浮动盈亏</th><th>已实现盈亏</th></tr></thead><tbody><tr v-for="p in ledger.positions" :key="p.market+p.code"><td><button class="text-link" @click="emit('stock',p.market,p.code,p.name)">{{p.name||p.code}}<br>{{p.market}}{{p.code}} · {{p.asset_type==='etf'?'ETF':'股票'}}</button></td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td><td>{{amount(p.net_unit_cost_cny)}}</td><td>{{p.weight_pct===null?'—':p.weight_pct+'%'}}</td><td>{{amount(p.close)}}<small v-if="p.price_source==='supplement'"> · 补录</small><span v-if="p.price_status==='conflict'" class="muted small">（冲突）</span></td><td>{{amount(p.cost_cny)}}</td><td>{{amount(p.market_value_cny)}}</td><td :class="pnlClass(p.unrealized_pnl_cny)">{{amount(p.unrealized_pnl_cny)}}</td><td :class="pnlClass(p.realized_pnl_cny)">{{amount(p.realized_pnl_cny)}}</td></tr></tbody></table></div>
         <div v-else class="empty">已录入记录显示无剩余持仓。</div>
+        <p class="muted small">摊薄成本按当前持仓周期扣除已实现盈亏，清仓后重新起算。负成本及零成本不单独推算收益率。</p>
+        <h3>集中度与行业分布</h3>
+        <template v-if="ledger.exposure.top_one_pct!==null">
+          <p>最大单一持仓 {{ledger.exposure.top_one_pct}}% · 前三大合计 {{ledger.exposure.top_three_pct}}% · 按已估值证券市值，不含现金</p>
+          <div class="buckets"><div v-for="group in (['by_type','by_industry'] as const)" :key="group">
+            <div v-for="b in ledger.exposure[group]" :key="b.label" class="bucket">
+              <span>{{group==='by_type'?(b.label==='etf'?'ETF':'股票'):b.label}}</span>
+              <progress :value="Number(b.weight_pct)" max="100"/><strong>{{b.weight_pct}}%</strong>
+            </div>
+          </div></div>
+        </template>
+        <p v-else class="muted">持仓为空或当日估值不完整，暂不计算权重。</p>
+        <h3>当日做 T 复盘 · 净价差 {{amount(ledger.intraday.net_spread_cny)}} 元</h3>
+        <p class="muted small">同日同一证券按先后顺序配对，扣除分摊费用。价差不再加到总盈亏。</p>
+        <div v-if="ledger.intraday.items.length" class="table-scroll"><table>
+          <thead><tr><th>证券</th><th>顺序</th><th>配对数量</th><th>分摊费用</th><th>净价差</th></tr></thead>
+          <tbody><tr v-for="p in ledger.intraday.items" :key="p.market+p.code+p.first_side">
+            <td>{{p.market}}{{p.code}}</td><td>{{p.first_side==='buy'?'先买后卖':'先卖后买'}}</td>
+            <td>{{amount(p.quantity)}}</td><td>{{amount(p.fee_cny)}}</td><td :class="pnlClass(p.net_spread_cny)">{{amount(p.net_spread_cny)}}</td>
+          </tr></tbody></table></div>
+        <p v-else class="muted">所选日期没有可配对成交。</p>
       </template>
       <h3>与当日日报快照核对</h3>
       <p v-if="ledger.archive_comparison.status!=='available'" class="muted">缺少已核实完整快照或本地账本，暂无法核对。</p>
@@ -82,5 +103,9 @@ onBeforeUnmount(()=>{sequence++;observer?.disconnect();chart?.dispose()})
   </n-card>
 </template>
 <style scoped>
+.buckets{display:grid;gap:22px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
+.bucket{display:grid;grid-template-columns:minmax(64px,1fr) 2fr auto;gap:10px;align-items:center;margin:10px 0}
+.bucket span{overflow-wrap:anywhere}.bucket progress{width:100%;accent-color:#218776}
+
 .ledger-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}.ledger-tools input{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px}.ledger-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.ledger-metrics>div{border:1px solid var(--border);padding:12px;border-radius:8px}.ledger-metrics span{display:block;color:var(--muted);font-size:12px}.ledger-metrics strong{display:block;font-size:20px;overflow-wrap:anywhere}.up{color:#d84c4c}.down{color:#29966f}.history-chart{height:250px;width:100%}.history-table{max-height:480px}@media(max-width:650px){.ledger-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ledger-metrics strong{font-size:17px}}
 </style>

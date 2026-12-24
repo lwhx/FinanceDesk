@@ -12,7 +12,7 @@ from sqlalchemy import insert, select
 
 from .db import portfolio_syncs as snapshots
 from .portfolio import (PRICE, LedgerError, active_rows, archive_quantities, exact_report,
-                        positive_decimal, replay)
+                        cost_price, replay)
 from .schemas import SH, StrictModel
 
 PREVIEW_TTL = 600
@@ -22,6 +22,8 @@ class Holding(StrictModel):
     market: Literal["SH", "SZ", "BJ"]
     code: str = Field(pattern=r"^[0-9]{6}$")
     name: str = Field(default="", max_length=150)
+    asset_type: Literal["stock", "etf"] = "stock"
+    industry: str = Field(default="", max_length=60)
     quantity: int = Field(strict=True, gt=0, le=1_000_000_000_000)
     average_cost_cny: str | None = Field(default=None, max_length=24,
                                          description="Exact CNY decimal string, up to 4 decimals. Omit if unknown.")
@@ -31,7 +33,7 @@ class Holding(StrictModel):
     def price(cls, value):
         if value is None:
             return None
-        cost = positive_decimal(value, Decimal("1001000000"), 4, allow_zero=True)
+        cost = cost_price(value, Decimal("1001000000"))
         if cost is None:
             raise ValueError("invalid_cost")
         return format(cost.quantize(PRICE), "f")
@@ -73,6 +75,7 @@ def from_ledger(conn, day):
     if not positions:
         return None
     return [dict(market=p.market, code=p.code, name=p.name, quantity=p.quantity,
+                 asset_type=p.asset_type, industry=p.industry,
                  average_cost_cny=format((p.cost / p.quantity).quantize(PRICE, rounding=ROUND_HALF_UP), "f"))
             for _, p in sorted(positions.items()) if p.quantity]
 
@@ -91,6 +94,7 @@ def from_report(conn, day):
         name = row.get("name", "")
         try:
             holding = Holding(market=row["market"], code=row["code"], quantity=qty,
+                              asset_type=row.get("asset_type","stock"), industry=row.get("industry",""),
                               name=name if name is not None else "",
                               average_cost_cny=str(price) if price is not None else None)
         except ValueError:
@@ -112,6 +116,11 @@ def latest(conn, day=None, version=None):
     return conn.execute(query.order_by(snapshots.c.version.desc()).limit(1)).mappings().first()
 
 
+def saved_positions(row):
+    # Existing snapshots predate asset labels. Normalize in memory without editing history.
+    return [{"asset_type": "stock", "industry": "", **p} for p in json.loads(row["positions"])]
+
+
 def summary(row):
     return {key: row[key] for key in ("version", "as_of", "saved_at", "source", "report_version")}
 
@@ -123,7 +132,7 @@ def read_portfolio(conn, query):
         raise LedgerError("version_requires_synced", 422)
     saved = latest(conn, day, query.version)
     ledger = from_ledger(conn, day)
-    synced = json.loads(saved["positions"]) if saved else None
+    synced = saved_positions(saved) if saved else None
     if source == "auto":
         source = "ledger" if ledger is not None else "synced"
     selected_day, report_version = day, None
@@ -165,7 +174,7 @@ def synchronize(ctx, actor, body):
         if saved and day < saved["as_of"]:
             raise LedgerError("older_than_latest_sync")
         last = saved["version"] if saved else 0
-        previous = json.loads(saved["positions"]) if saved else []
+        previous = saved_positions(saved) if saved else []
         version = None
         if body.source == "ledger":
             rows = from_ledger(conn, day)

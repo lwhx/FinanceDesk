@@ -3,6 +3,7 @@
 Prices and fees are decimal strings; arithmetic is exact to the cent using
 moving weighted-average cost. Historical report payloads are never modified.
 """
+from collections import deque
 import json
 import re
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ CENT = Decimal("0.01")
 PRICE = Decimal("0.0001")
 ZERO = Decimal("0.00")
 ORDER = (trades.c.trade_date, trades.c.trade_time, trades.c.id)
-TRADE_FIELDS = ("client_id","trade_date","trade_time","market","code","name","side",
+TRADE_FIELDS = ("asset_type", "industry", "client_id","trade_date","trade_time","market","code","name","side",
                 "quantity","unit_price_cny","fee_cny","note")
 
 
@@ -67,7 +68,16 @@ def signed_amount(value):
         return None
 
 
+def cost_price(value, maximum=Decimal("1000000")):
+    if not isinstance(value, str):
+        return None
+    d = positive_decimal(value.removeprefix("-"), maximum, 4, allow_zero=True)
+    return -d if d and value.startswith("-") else d
+
+
 class TradeInput(StrictModel):
+    asset_type: Literal["stock", "etf"] = "stock"
+    industry: str = Field(default="", max_length=60)
     client_id: UUID
     trade_date: date
     trade_time: str = Field(pattern=r"^[0-9]{2}:[0-9]{2}:[0-9]{2}$")
@@ -89,7 +99,7 @@ class TradeInput(StrictModel):
     @field_validator("unit_price_cny")
     @classmethod
     def valid_price(cls, value):
-        d = positive_decimal(value, Decimal("1000000"), 4, allow_zero=True)
+        d = cost_price(value)
         if d is None:
             raise ValueError("invalid decimal price")
         return format(d.quantize(PRICE), "f")
@@ -135,10 +145,21 @@ class Position:
     sold_cost: Decimal = ZERO
     fees: Decimal = ZERO
     entries: int = 0
+    asset_type: str = "stock"
+    industry: str = ""
+    cycle_realized: Decimal = ZERO
 
 
 def apply(position, row):
     side, qty = row["side"], row["quantity"]
+    security = row.get("asset_type", "stock")
+    if position.entries and security != position.asset_type:
+        raise LedgerError("asset_type_conflict")
+    position.asset_type = security
+    if row.get("industry", "").strip():
+        position.industry = row["industry"].strip()
+    if not position.quantity:
+        position.cycle_realized = ZERO
     gross = money(Decimal(row["unit_price_cny"]) * qty)
     fee = Decimal(row["fee_cny"])
     if side == "opening" and position.entries:
@@ -155,6 +176,7 @@ def apply(position, row):
         position.quantity -= qty
         position.sold_cost += allocated
         position.realized += gross - fee - allocated
+        position.cycle_realized += gross - fee - allocated
     else:
         raise LedgerError("invalid_trade_side",422)
     position.fees += fee
@@ -309,7 +331,8 @@ def portfolio(engine, day, requested_version=None):
     with engine.connect() as conn:
         # Explicit read transaction makes ledger and report comparisons consistent.
         conn.exec_driver_sql("BEGIN")
-        positions=replay(active_rows(conn,through=day))
+        entries=list(active_rows(conn,through=day))
+        positions=replay(entries)
         payload, version=exact_report(conn,day,requested_version)
         if requested_version is not None and version is None:
             raise LedgerError("version_not_found",404)
@@ -335,6 +358,9 @@ def portfolio(engine, day, requested_version=None):
                 valued+=1
                 market_value+=value
             rows.append({"market":p.market,"code":p.code,"name":p.name,
+                "asset_type":p.asset_type,"industry":p.industry,
+                "net_unit_cost_cny":format(((p.cost-p.cycle_realized)/p.quantity).quantize(PRICE, rounding=ROUND_HALF_UP),"f"),
+                "cycle_realized_cny":fmt(p.cycle_realized),
                 "quantity":p.quantity,"cost_cny":fmt(p.cost),
                 "average_cost_cny":format((p.cost/p.quantity).quantize(PRICE,rounding=ROUND_HALF_UP),"f"),
                 "close":format(price,"f") if price is not None else None,
@@ -357,12 +383,15 @@ def portfolio(engine, day, requested_version=None):
                         "status":"matched" if quantity==dot_quantity else "different"})
         return {"as_of":day,"report_version":version,"ledger_initialized":has_ledger,
                 "valuation_date":day if complete and rows else None,
+                "exposure":exposure(rows, market_value, complete),
+                "intraday":intraday_matches(entries, day),
                 "positions":rows,"valuation_coverage":{"priced":valued,"total":len(rows)},
                 "totals":{"cost_cny":fmt(total_cost) if has_ledger else None,
                     "realized_pnl_cny":fmt(total_realized) if has_ledger else None,
                     "sold_cost_cny":fmt(total_sold) if has_ledger else None,
                     "fees_cny":fmt(total_fees) if has_ledger else None,
-                    "realized_return_pct":format((total_realized/total_sold*100).quantize(CENT,rounding=ROUND_HALF_UP),"f") if total_sold else None,
+                    "realized_return_pct":format((total_realized/total_sold*100).quantize(CENT,rounding=ROUND_HALF_UP),"f") if total_sold>0 else None,
+                    "total_pnl_cny":fmt(total_realized+market_value-total_cost) if complete else None,
                     "market_value_cny":fmt(market_value) if complete else None,
                     "unrealized_pnl_cny":fmt(market_value-total_cost) if complete else None},
                 "archive_comparison":{"status":"available" if archive is not None and has_ledger else "unavailable",
@@ -402,3 +431,66 @@ def snapshot_totals(payload, day, version):
         else:
             item[field]=None
     return item
+
+
+def exposure(rows, total, complete):
+    """Only publish weights when every security has a same-day valuation."""
+    def weight(value):
+        return format((100 * value / total).quantize(CENT, rounding=ROUND_HALF_UP), "f")
+
+    view = {"by_type": [], "by_industry": [], "top_one_pct": None, "top_three_pct": None}
+    for row in rows:
+        row["weight_pct"] = None
+    if not complete or not total:
+        return view
+    amounts = [Decimal(r["market_value_cny"]) for r in rows]
+    for row, amount in zip(rows, amounts):
+        row["weight_pct"] = weight(amount)
+    view["top_one_pct"] = weight(max(amounts))
+    view["top_three_pct"] = weight(sum(sorted(amounts, reverse=True)[:3]))
+    for key, dest in (("asset_type", "by_type"), ("industry", "by_industry")):
+        groups = {}
+        for row, amount in zip(rows, amounts):
+            label = row[key] or "未分类"
+            groups[label] = groups.get(label, ZERO) + amount
+        view[dest] = [{"label": label, "market_value_cny": fmt(value), "weight_pct": weight(value)}
+                      for label, value in sorted(groups.items(), key=lambda x: -x[1])]
+    return view
+
+
+def intraday_matches(entries, day):
+    """Pair opposite fills FIFO by symbol for the selected day, allocating fees once."""
+    queues, matches = {}, {}
+    for row in entries:
+        if row["trade_date"] != day or row["side"] == "opening":
+            continue
+        key = row["market"], row["code"]
+        queue = queues.setdefault(key, deque())
+        qty, side = row["quantity"], row["side"]
+        price, fee = Decimal(row["unit_price_cny"]), Decimal(row["fee_cny"])
+        while queue and queue[0]["side"] != side and qty:
+            lot = queue[0]
+            n = min(lot["qty"], qty)
+            prior_fee = money(lot["fee"] * n / lot["qty"])
+            this_fee = money(fee * n / qty)
+            diff = price - lot["price"] if side == "sell" else lot["price"] - price
+            pair = matches.setdefault((*key, lot["side"]), dict(market=key[0], code=key[1],
+                first_side=lot["side"], quantity=0, spread=ZERO, fees=ZERO))
+            pair["quantity"] += n
+            pair["spread"] += diff * n
+            pair["fees"] += this_fee + prior_fee
+            qty -= n
+            fee -= this_fee
+            lot["fee"] -= prior_fee
+            lot["qty"] -= n
+            if not lot["qty"]:
+                queue.popleft()
+        if qty:
+            queue.append(dict(side=side, qty=qty, price=price, fee=fee))
+    items, total = [], ZERO
+    for item in matches.values():
+        fees = item.pop("fees")
+        net = money(item.pop("spread")) - fees
+        total += net
+        items.append(dict(item, fee_cny=fmt(fees), net_spread_cny=fmt(net)))
+    return {"trade_date": day, "items": items, "net_spread_cny": fmt(total) if items else None}

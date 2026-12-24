@@ -70,6 +70,8 @@ backup_runs = Table("backup_runs", metadata,
 Index("ix_backup_day", backup_runs.c.backup_day, backup_runs.c.trigger, backup_runs.c.started_at)
 
 trades = Table("trades", metadata,
+    Column("asset_type", String(12), nullable=False, server_default="stock"),
+    Column("industry", String(60), nullable=False, server_default=""),
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("client_id", String(36), nullable=False, unique=True),
     Column("trade_date", String(10), nullable=False),
