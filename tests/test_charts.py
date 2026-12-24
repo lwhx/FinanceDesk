@@ -2,7 +2,7 @@ from test_archive import engine
 from test_oauth import web
 from test_market_data import META,quote
 from backend.market_data import ingest,MarketBatch
-from test_observations import db,daily,save,D1,D2,D3
+from test_observations import db,daily,save,D1,D2,D3,D4
 from backend.main import create_app
 from test_archive import HEAD, ORIGIN, TOKEN
 from test_reliable_reports import login
@@ -32,3 +32,19 @@ def test_only_supplemented_symbols_are_searchable_by_code(web,engine):
     assert web.get("/api/v1/stocks?q=000823").json()==[{"market":"SZ","code":"000823","name":""}]
     assert web.get("/api/v1/market/history?market=SZ&code=000823&limit=10").status_code==200
     assert web.get("/api/v1/market/chart?market=SZ&code=000823&limit=501").status_code==422
+
+
+def test_chart_prices_agree_with_valuation_and_ignore_unverified_snapshots(db):
+    from backend.market_data import chart, Symbol
+    save(db, daily(D1, "10", extra_price="11"))
+    save(db, daily(D2, None, extra_price="11"))
+    save(db, daily(D3, None, extra_price="13"))
+    report = daily(D4, "9", extra_price="7")
+    report.data_quality["portfolio_snapshot"].status = "unverified"
+    save(db, report)
+    ingest(db, MarketBatch(**META, prices=[quote(D3)], dry_run=False), "web")
+    with db.connect() as conn:
+        result = chart(conn, Symbol(market="SZ", code="000001"), 20, D4.isoformat())
+    assert result["conflicts"] == [D1.isoformat(), D3.isoformat()]
+    assert [r["bar"] and r["bar"]["close"] for r in result["items"]] == [None, "11.0000", None, "9.0000"]
+    assert result["items"][1]["bar"]["open"] is None

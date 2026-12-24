@@ -21,7 +21,9 @@ const indices=computed(()=>records('market_indices').slice(0,8))
 const sectors=computed(()=>records('sector_rankings').sort((a,b)=>b.change-a.change))
 const up=computed(()=>sectors.value.filter(x=>x.change>0).length)
 const down=computed(()=>sectors.value.filter(x=>x.change<0).length)
-const shown=computed(()=>order.value==='all'?sectors.value:order.value==='leaders'?sectors.value.slice(0,12):sectors.value.slice(-12).reverse())
+const shown=computed(()=>order.value==='all'?sectors.value:order.value==='leaders'
+  ?sectors.value.filter(s=>s.change>0).slice(0,12)
+  :sectors.value.filter(s=>s.change<0).slice(-12).reverse())
 function shade(n:number){
   const light=41-Math.min(16,Math.abs(n)*3)
   return n===0?'#536577':'hsl('+(n>0?357:161)+' 57% '+light+'%)'
@@ -38,7 +40,8 @@ function shade(n:number){
         <n-button v-for="o in (['leaders','laggards','all'] as const)" :key="o" size="small" :type="order===o?'primary':'default'" @click="order=o">{{o==='leaders'?'领涨':o==='laggards'?'领跌':'全部'}}</n-button>
       </div>
     </div>
-    <div class="heat">
+    <p v-if="!shown.length" class="empty">这份报告没有{{order==='leaders'?'上涨':'下跌'}}的板块。</p>
+    <div v-else class="heat">
       <div v-for="sector in shown" :key="sector.id" :style="{backgroundColor:shade(sector.change)}">
         <span>{{sector.name}}</span><strong>{{sector.label}}</strong>
       </div>

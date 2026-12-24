@@ -294,3 +294,46 @@ def test_schema_check_distinguishes_inline_unique_from_missing_constraint(tmp_pa
         conn.execute("CREATE INDEX ix_mcp_tokens_status ON mcp_tokens (status, id)")
     invalid = check_schema()
     assert invalid.returncode != 0 and "add_constraint" in invalid.stdout and "token_hash" in invalid.stdout
+
+
+def test_upgrade_from_040_preserves_scopes_archives_positions_and_ledger(tmp_path):
+    db_file = tmp_path / "v040.sqlite3"
+    _run_alembic(db_file, "0012_mcp_portfolio")
+    scope = "reports.write portfolio.read"
+    digest = token_hash(secrets.token_urlsafe(32))
+    payload = report().model_dump(mode="json")
+    at = payload["generated_at"]
+    positions = json.dumps([dict(market="SZ", code="000823", quantity=100)])
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("INSERT INTO trading_calendar VALUES (?,1)", (DAY,))
+        conn.execute("INSERT INTO reports VALUES (?, 'daily_market', 1)", (DAY,))
+        conn.execute("INSERT INTO report_versions VALUES (?, 'daily_market', 1, ?, ?, ?, ?)",
+                     (DAY, canonical_hash(payload), at, at, json.dumps(payload)))
+        conn.execute("""INSERT INTO mcp_tokens(name,token_prefix,token_hash,status,created_at,scopes)
+                        VALUES ('existing','fdmcp_',?,'active',?,?)""", (digest, at, scope))
+        conn.execute("""INSERT INTO oauth_credentials(digest,kind,family,expires,scope)
+                        VALUES (?,'refresh','example',?,?)""", (token_hash("fixture"), int(time.time())+3600, scope))
+        conn.execute("""INSERT INTO trades(client_id,trade_date,trade_time,market,code,name,side,quantity,
+                        unit_price_cny,fee_cny,note,created_at) VALUES
+                        ('example',?,'10:00:00','SZ','000823','demo','buy',100,'8.50','5','example',?)""", (DAY, at))
+        conn.execute("""INSERT INTO portfolio_syncs(version,as_of,saved_at,source,actor,positions,confirmation)
+                        VALUES (1,?,?,'provided','web',?,?)""", (DAY, at, positions, "a"*64))
+
+    _run_alembic(db_file, "head")
+    _run_alembic(db_file, "head")
+    backups = list(tmp_path.glob("v040.sqlite3.pre-0013-*.bak"))
+    assert len(backups) == 1
+    with sqlite3.connect(backups[0]) as saved:
+        assert saved.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
+        assert saved.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    with sqlite3.connect(db_file) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0014_asset_types"
+        assert conn.execute("SELECT token_hash,status,scopes FROM mcp_tokens").fetchall() == [(digest,"active",scope)]
+        assert conn.execute("SELECT kind,scope FROM oauth_credentials").fetchall() == [("refresh",scope)]
+        assert conn.execute("SELECT positions FROM portfolio_syncs").fetchone()[0] == positions
+        assert conn.execute("SELECT quantity,unit_price_cny,asset_type,industry FROM trades").fetchall() == [
+            (100,"8.50","stock","")]
+        assert json.loads(conn.execute("SELECT payload FROM report_versions").fetchone()[0]) == payload
+        assert not conn.execute("SELECT * FROM market_daily").fetchall()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

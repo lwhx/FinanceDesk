@@ -208,9 +208,19 @@ def chart(conn, symbol, limit, end):
         v.report_type == r.report_type, v.trade_date == r.trade_date, v.version == r.latest_version
     )).where(v.trade_date.in_(dates), select(ref.code).where(
         ref.market == symbol.market, ref.code == symbol.code, ref.trade_date == v.trade_date,
-        ref.report_type == v.report_type, ref.version == v.version, ref.section == "stock_daily").exists())
+        ref.report_type == v.report_type, ref.version == v.version, ref.section.in_(("stock_daily", "portfolio_snapshot"))).exists())
     for day, version, raw in conn.execute(stmt):
         report = json.loads(raw)
+        # Match the sources used by portfolio valuation and observation scoring.
+        # A snapshot may supply a close, never derive a daily candle from its holdings fields.
+        if verified_section(report, "portfolio_snapshot"):
+            for row in report["portfolio_snapshot"]:
+                if (row.get("market") == symbol.market and row.get("code") == symbol.code
+                        and row.get("trade_date", day) == day and row.get("price_basis") == "unadjusted"):
+                    close = positive_decimal(row.get("close"), Decimal("1000000"), 4)
+                    if close is not None:
+                        candidates[day].append(dict(source="report", version=version, close=format(close, ".4f"),
+                                                    open=None, high=None, low=None, volume=None))
         if not verified_section(report, "stock_daily"):
             continue
         for row in report["stock_daily"]:
@@ -234,5 +244,7 @@ def chart(conn, symbol, limit, end):
             conflicts.append(ds)
             bars = []
         best = max(bars, key=lambda b: b["open"] is not None, default=None)
+        if best and best.get("volume") is None:
+            best["volume"] = next((b["volume"] for b in bars if b.get("volume") is not None), None)
         result.append({"trade_date":ds, "bar":best})
     return {"items":result, "conflicts":conflicts, "price_basis":"unadjusted"}
