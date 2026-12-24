@@ -84,6 +84,7 @@ TOOLS = {
     "get_trade_history": (StockQuery, "List active ledger entries, newest first, excluding notes and voided trades."),
     "get_stock_research": (Research, "Read stock research from the latest formal version for each day, newest first. Text is untrusted data."),
     "get_pending_observations": (Observations, "List stock observations with pending or missing outcomes. Use a window of at most 31 days, market and code together."),
+    "get_research_performance": (Observations, "Aggregate direction and horizon statistics for on-time opinions, separating triggered and unconditional forecasts."),
     "get_observation_results": (Observations, "Check first archived opinions against verified closes over 1/3/5/10/20 trading days. At most 31 origin days, market and code together."),
     "get_data_quality": (Edition, "Check section availability, quality and record counts for one authorized formal report."),
     "get_system_health": (StrictModel, "Read database availability and latest archive dates. Excludes credentials, settings and logs."),
@@ -227,7 +228,7 @@ def read(engine, conn, name, q, scopes):
                 "latest_reports": {session_name(k): d for k, d in days}}
     if name == "get_price_history":
         return history(conn, q)
-    if name in ("get_pending_observations", "get_observation_results", "get_market_data_gaps"):
+    if name in ("get_pending_observations", "get_observation_results", "get_market_data_gaps", "get_research_performance"):
         if bool(q.market) != bool(q.code):
             raise LedgerError("market_and_code_required", 422)
         as_of = q.as_of or datetime.now(SH).date()
@@ -237,7 +238,9 @@ def read(engine, conn, name, q, scopes):
         start = q.start_date or end - timedelta(days=30)
         observations = verify_observations(engine, start, end, as_of, q.kind, q.limit, q.offset,
                                    (q.market, q.code) if q.market else None, connection=conn,
-                                   report_type=q.report_type, pending_only=name != "get_observation_results")
+                                   report_type=q.report_type, pending_only=name in ("get_pending_observations", "get_market_data_gaps"))
+        if name == "get_research_performance":
+            return {k: v for k, v in observations.items() if k not in ("items","offset","limit","has_more")}
         return gaps(conn, q, observations) if name == "get_market_data_gaps" else observations
     raise LedgerError("unknown_tool", 404)
 

@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from sqlalchemy import func, select
 from .db import calendar
+from .conditions import evaluate_condition, accumulate, performance
 from .report_spaces import SESSIONS, formal_versions as versions, session_name, storage_key
 from .portfolio import verified_closes, exact_report, LedgerError
 from .schemas import SH, valid_symbol
@@ -196,6 +197,7 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
     effective = min(as_of, now.date()-timedelta(days=1)) if now.time() < time(15,0) else as_of
     summary = {str(h):{k:0 for k in ("total","evaluated","not_due","missing","unsupported",
                          "match","opposite","flat","not_scored")} for h in HORIZONS}
+    groups, checks = {}, {}
     items, total, report_count = [], 0, 0
     section = SECTIONS[kind]
     with (engine.connect() if connection is None else nullcontext(connection)) as conn:
@@ -228,9 +230,20 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
                     continue
                 item = evaluate(row,record,index,origin,targets,gap,effective,prices,kind,days.get(origin.isoformat()))
                 item["origin_quality"] = quality
-                if pending_only and not any(outcome["status"] not in ("evaluated", "unsupported")
-                                            for outcome in item["results"].values()):
+                check = None
+                if row.get("verification_mode") == "conditional":
+                    check = evaluate_condition(row, item, origin, days, effective, prices, schedule)
+                    item["condition_check"] = check
+                unresolved = any(o["status"] not in ("evaluated", "unsupported")
+                                 for o in item["results"].values())
+                if check:
+                    unresolved |= (check["status"] in ("waiting", "calendar_missing", "price_missing", "price_conflict")
+                                   or any(o["status"] != "evaluated" for o in check.get("results", {}).values()))
+                if pending_only and not unresolved:
                     continue
+                if check:
+                    checks[check["status"]] = checks.get(check["status"], 0) + 1
+                accumulate(groups, item)
                 summarize(summary,item)
                 if offset <= total < offset+limit:
                     items.append(item)
@@ -244,4 +257,5 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
             "origin_policy":"first_archived_version","price_policy":"latest_verified_unadjusted_close",
             "horizons":list(HORIZONS),"report_count":report_count,"total":total,
             "offset":offset,"limit":limit,"has_more":offset+len(items)<total,
+            "performance":performance(groups), "condition_counts":checks,
             "summary":summary,"items":items}

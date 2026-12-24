@@ -2,7 +2,13 @@ export interface HorizonResult {
   target_date:string|null; target_version:number|null; target_close:string|null; return_pct:string|null;
   direction_result:'match'|'opposite'|'flat'|null; score_reason:string|null; status:string
 }
+interface Conditional {
+  status:string; op?:string;price?:string;within_days?:number;cancel_price?:string
+  event_date?:string;event_close?:string;missing_date?:string;results?:Record<string,HorizonResult>
+}
+interface Performance {mode:string;direction:string;horizon:number;match:number;opposite:number;flat:number;total:number;mean_change_pct:string;hit_rate_pct:string|null}
 export interface Observation {
+  condition_check?:Conditional
   id:string; origin_date:string; origin_version:number; row_index:number; generated_at:string; saved_at:string;
   type:'stock'|'sector'|'event'; market:string|null; code:string|null; name:string; direction:string; timing:string;
   reason:string; trigger:string; invalidation:string; base_close:string|null; base_price_status:string;
@@ -13,6 +19,7 @@ export interface HorizonSummary {
   match:number; opposite:number; flat:number; not_scored:number; hit_rate_pct:string|null
 }
 export interface Verification {
+  performance:Performance[];condition_counts:Record<string,number>
   kind:string; start_date:string; end_date:string; as_of:string; effective_as_of:string; horizons:number[];
   report_count:number; total:number; offset:number; limit:number; has_more:boolean;
   items:Observation[]; summary:Record<string,HorizonSummary>

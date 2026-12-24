@@ -167,7 +167,10 @@ def gaps(conn, query, observation_result):
             continue
         if item["base_price_status"] == "price_missing":
             required.add((item["origin_date"], item["market"], item["code"]))
-        for outcome in item["results"].values():
+        condition = item.get("condition_check", {})
+        if condition.get("status") == "price_missing":
+            required.add((condition["missing_date"], item["market"], item["code"]))
+        for outcome in (*item["results"].values(), *condition.get("results", {}).values()):
             if outcome["status"] == "target_price_missing":
                 required.add((outcome["target_date"], item["market"], item["code"]))
     start = date.fromisoformat(observation_result["start_date"])

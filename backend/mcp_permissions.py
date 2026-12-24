@@ -20,6 +20,7 @@ REQUIRES = {
     "get_trade_history": {"trades.read"},
     "get_stock_research": {"research.read"},
     "get_pending_observations": {"research.read"},
+    "get_research_performance": {"research.read"},
     "get_observation_results": {"research.read"},
     "get_data_quality": {"reports.read"},
     "get_system_health": {"reports.read"},

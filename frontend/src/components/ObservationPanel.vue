@@ -36,6 +36,7 @@ watch(()=>props.fixedDate,(value)=>{if(value){start.value=value;end.value=value;
 onMounted(()=>void load(true))
 onBeforeUnmount(()=>{sequence++})
 function pct(v:string|null){if(v===null)return '—';return (Number(v)>0?'+':'')+Number(v).toFixed(2)+'%'}
+const checkLabels:Record<string,string>={waiting:'等待触发',triggered:'已触发',cancelled:'触发前失效',expired:'到期未触发',unsupported:'缺少可验证的结构化条件',not_prospective:'非事前归档',price_missing:'缺日线',price_conflict:'价格冲突',calendar_missing:'缺少日历'}
 function detail(result:HorizonResult){
   if(result.direction_result)return scoreLabels[result.direction_result]
   if(result.status==='evaluated')return scoreReasonLabels[result.score_reason||'']||'仅价格表现'
@@ -48,7 +49,7 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
   <SessionTabs v-if="fixedDate===undefined" :active="selected" @select="changeSession"/>
   <n-card :title="fixedDate===undefined?'历史观点验证':'明日观察 · 后续表现'" class="panel">
     <template #header-extra><n-button v-if="fixedDate!==undefined" size="small" @click="emit('history')">历史观点验证</n-button></template>
-    <p class="muted">取{{sessionInfo(selected).title}}首版观点，用正式盘后归档的未复权收盘价，统计报告日收盘至后续第 1、3、5、10、20 个交易日的价格变化。缺少收盘价时不使用盘中报价代替。</p>
+    <p class="muted">取{{sessionInfo(selected).title}}首版观点，用正式盘后归档或核实补充的未复权收盘价，统计报告日收盘至后续第 1、3、5、10、20 个交易日的价格变化。缺少收盘价时不使用盘中报价代替。</p>
     <form v-if="fixedDate!==''" class="verify-form" @submit.prevent="load(true)">
       <template v-if="fixedDate===undefined">
         <label>观点类型<select v-model="kind"><option value="watch">明日观察</option><option value="research">个股研究</option></select></label>
@@ -69,8 +70,19 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
       <div class="table-scroll"><table><thead><tr><th>周期</th><th>已统计</th><th>未到期</th><th>缺数据</th><th>不适用</th><th>一致 / 相反 / 持平</th><th>仅价格统计</th><th>方向一致率</th></tr></thead><tbody>
         <tr v-for="h in data.horizons" :key="h"><td>{{h}} 日</td><td>{{data.summary[String(h)].evaluated}}</td><td>{{data.summary[String(h)].not_due}}</td><td>{{data.summary[String(h)].missing}}</td><td>{{data.summary[String(h)].unsupported}}</td><td>{{data.summary[String(h)].match}} / {{data.summary[String(h)].opposite}} / {{data.summary[String(h)].flat}}</td><td>{{data.summary[String(h)].not_scored}}</td><td>{{data.summary[String(h)].hit_rate_pct===null?'—':data.summary[String(h)].hit_rate_pct+'%'}}</td></tr>
       </tbody></table></div>
-      <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅在{{sessionInfo(selected).cutoff}} 前生成并入库、明确涨跌方向且声明无条件的观点参与。补录、条件性及方向不明确的观点仅统计价格。</p>
+      <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅在{{sessionInfo(selected).cutoff}} 前生成并入库、明确涨跌方向且声明无条件的观点参与。条件观点在下方单独统计，补录和方向不明的观点只展示价格。</p>
     </template>
+  </n-card>
+  <n-card v-if="data && (data.performance.length || Object.keys(data.condition_counts).length)" title="研究表现 · 按方向与周期" class="panel">
+    <div class="item-title"><n-tag v-for="(count,key) in data.condition_counts" :key="key">{{checkLabels[key]||key}} {{count}}</n-tag></div>
+    <p class="muted small">条件观点以首次满足阈值的收盘价为新起点。只有准时归档、方向明确且行情完整的样本才参与统计。平均涨跌为标的价格变化。</p>
+    <div v-if="data.performance.length" class="table-scroll"><table>
+      <thead><tr><th>起点</th><th>方向</th><th>周期</th><th>样本</th><th>一致 / 相反 / 持平</th><th>一致率</th><th>平均涨跌</th></tr></thead>
+      <tbody><tr v-for="g in data.performance" :key="g.mode+g.direction+g.horizon">
+        <td>{{g.mode==='conditional'?'触发日':'报告日'}}</td><td>{{directionLabels[g.direction]}}</td><td>{{g.horizon}} 日</td><td>{{g.total}}</td>
+        <td>{{g.match}} / {{g.opposite}} / {{g.flat}}</td><td>{{pct(g.hit_rate_pct)}}</td><td>{{pct(g.mean_change_pct)}}</td>
+      </tr></tbody>
+    </table></div>
   </n-card>
   <n-card v-if="data" title="原始观点与后续表现" class="panel">
     <div v-if="data.items.length">
@@ -80,6 +92,19 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
           <div class="item-actions"><n-tag size="small" :type="row.timing==='on_time'?'success':'default'">{{timingLabels[row.timing]||row.timing}}</n-tag><n-button size="tiny" @click="emit('report',row.origin_date,row.origin_version,selected)">原始日报</n-button></div></header>
         <div v-if="row.reason" class="reason">{{row.reason}}</div>
         <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
+        <div v-if="row.condition_check" class="rule">
+          <strong>条件验证 · {{checkLabels[row.condition_check.status]}}</strong>
+          <span v-if="row.condition_check.op"> {{row.condition_check.within_days}} 个交易日内收盘 {{row.condition_check.op==='gte'?'≥':'≤'}} {{row.condition_check.price}} 元</span>
+          <span v-if="row.condition_check.cancel_price"> · 失效价 {{row.condition_check.cancel_price}}</span>
+          <span v-if="row.condition_check.event_date"> · {{row.condition_check.event_date}} {{row.condition_check.event_close}}</span>
+          <span v-if="row.condition_check.missing_date"> · 缺口 {{row.condition_check.missing_date}}</span>
+          <div v-if="row.condition_check.results" class="result-grid">
+            <div v-for="(o,h) in row.condition_check.results" :key="h" class="result-cell">
+              <span>触发后 {{h}} 日</span><strong :class="pnlClass(o.return_pct)">{{pct(o.return_pct)}}</strong>
+              <small>{{o.target_date||'目标日未确定'}} · {{detail(o)}}</small>
+            </div>
+          </div>
+        </div>
         <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
         <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
           <span>{{h}} 个交易日</span><strong :class="pnlClass(row.results[String(h)].return_pct)">{{pct(row.results[String(h)].return_pct)}}</strong>
@@ -95,5 +120,6 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
   <n-card v-else-if="fixedDate===''" class="panel"><div class="empty">暂无日报，请先归档报告。</div></n-card>
 </template>
 <style scoped>
+.rule{margin:12px 0;padding:12px;border-left:3px solid #229980;background:var(--bg);border-radius:6px}
 .verify-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0}.verify-form label{display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:110px}.verify-form input,.verify-form select{height:34px;max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px}.verify-form .n-input{max-width:150px}.verify-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}.verify-kpis>div{background:var(--bg);border:1px solid var(--border);padding:12px;border-radius:8px}.verify-kpis span{display:block;font-size:12px;color:var(--muted)}.verify-kpis strong{display:block;font-size:22px;margin-top:5px}.observation-item{border:1px solid var(--border);border-radius:9px;padding:15px;margin-bottom:12px}.observation-item header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}.item-title,.item-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.item-title{font-weight:600}.reason{white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0;line-height:1.6}.observation-item>.small{margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}.result-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:10px}.result-cell{border-radius:6px;background:var(--bg);padding:9px;min-width:0}.result-cell span,.result-cell small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}.result-cell strong{display:block;font-size:19px;margin:4px 0;overflow-wrap:anywhere}.up{color:#d84c4c}.down{color:#29966f}@media(max-width:720px){.verify-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.result-cell strong{font-size:17px}.observation-item{padding:10px}}
 </style>
