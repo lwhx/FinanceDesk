@@ -266,3 +266,31 @@ def test_upgrade_0008_preserves_bearer_and_does_not_repeatedly_backup(tmp_path):
         response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             headers={"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"})
         assert response.json()["result"]["tools"][0]["name"] == "publish_daily_report"
+
+
+def test_schema_check_distinguishes_inline_unique_from_missing_constraint(tmp_path):
+    path = tmp_path / "scoped.db"
+    _run_alembic(path, "head")
+
+    def check_schema():
+        return subprocess.run([sys.executable, "-m", "alembic", "check"],
+                              env={**os.environ, "FINANCEDESK_DB": str(path)},
+                              capture_output=True, text=True)
+
+    valid = check_schema()
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    with sqlite3.connect(path) as conn:
+        for table, column in (("mcp_tokens", "token_hash"), ("admin_users", "username")):
+            indexes = conn.execute(f"PRAGMA index_list({table})").fetchall()
+            assert any(row[2] and row[3] == "u" and not row[4] and
+                       [info[2] for info in conn.execute("SELECT * FROM pragma_index_info(?)", (row[1],))]
+                       == [column] for row in indexes)
+        # Keep the column and an unrelated composite constraint, lose token uniqueness.
+        statement = conn.execute("SELECT sql FROM sqlite_master WHERE name='mcp_tokens'").fetchone()[0]
+        conn.execute("DROP TABLE mcp_tokens")
+        conn.execute(statement.replace("token_hash VARCHAR(64) NOT NULL UNIQUE",
+                                       "token_hash VARCHAR(64) NOT NULL").rstrip().removesuffix(")")
+                     + ", UNIQUE (token_hash, name))")
+        conn.execute("CREATE INDEX ix_mcp_tokens_status ON mcp_tokens (status, id)")
+    invalid = check_schema()
+    assert invalid.returncode != 0 and "add_constraint" in invalid.stdout and "token_hash" in invalid.stdout
