@@ -80,11 +80,11 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
           <div class="item-actions"><n-tag size="small" :type="row.timing==='on_time'?'success':'default'">{{timingLabels[row.timing]||row.timing}}</n-tag><n-button size="tiny" @click="emit('report',row.origin_date,row.origin_version,selected)">原始日报</n-button></div></header>
         <div v-if="row.reason" class="reason">{{row.reason}}</div>
         <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
-        <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span> · 入库 {{stamp(row.saved_at)}}</div>
+        <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
         <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
           <span>{{h}} 个交易日</span><strong :class="pnlClass(row.results[String(h)].return_pct)">{{pct(row.results[String(h)].return_pct)}}</strong>
           <small>{{row.results[String(h)].target_date||'目标日未确定'}}</small><small>{{detail(row.results[String(h)])}}</small>
-          <small v-if="row.results[String(h)].target_close!==null">收盘 {{row.results[String(h)].target_close}} · V{{row.results[String(h)].target_version}}</small>
+          <small v-if="row.results[String(h)].target_close!==null">收盘 {{row.results[String(h)].target_close}} · {{row.results[String(h)].target_version?'V'+row.results[String(h)].target_version:'补充日线'}}</small>
         </div></div>
       </article>
     </div>

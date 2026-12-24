@@ -57,7 +57,7 @@ def register(body: Registration, request: Request, ctx: AppContext = Depends(get
 
 class ScopeSelection(BaseModel):
     current_password: str = Field(min_length=1, max_length=500)
-    scopes: list[str] = Field(min_length=1, max_length=6)
+    scopes: list[str] = Field(min_length=1, max_length=len(oauth.SCOPES))
 
 
 @router.put(SETTINGS + "/scopes", dependencies=[Depends(require_session), Depends(browser_write)])

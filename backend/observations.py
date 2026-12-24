@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 from sqlalchemy import func, select
 from .db import calendar
 from .report_spaces import SESSIONS, formal_versions as versions, session_name, storage_key
-from .portfolio import closes, exact_report, LedgerError
+from .portfolio import verified_closes, exact_report, LedgerError
 from .schemas import SH, valid_symbol
 
 HORIZONS = (1, 3, 5, 10, 20)
@@ -79,8 +79,11 @@ class PriceIndex:
         day = day.isoformat()
         if day not in self.cache:
             report, version = exact_report(self.conn, day)
-            self.cache[day] = (closes(report, day), version)
-        values, version = self.cache[day]
+            prices, archived = verified_closes(self.conn, report, day)
+            self.cache[day] = (prices, archived, version)
+        values, archived, version = self.cache[day]
+        if key not in archived:
+            version = None
         candidates = values.get(key, set())
         if len(candidates) > 1:
             return None, "price_conflict", version
@@ -130,6 +133,7 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
                     change = (close / baseline - 1) * 100
                     result["return_pct"] = format(change.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f")
                 result["target_close"] = format(close, "f")
+                result["target_source"] = "report" if version else "supplement"
                 result["status"] = "evaluated"
                 if score_reason is None:
                     if close == baseline:
@@ -153,6 +157,7 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
         "invalidation":excerpt(row.get("invalidation") or row.get("invalidation_condition")),
         "base_close":format(baseline,"f") if baseline is not None else None,
         "base_price_status":baseline_status,"base_price_version":baseline_version,
+        "base_price_source": ("report" if baseline_version else "supplement") if baseline else None,
         "results":outcomes,
     }
 

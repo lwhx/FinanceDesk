@@ -20,7 +20,7 @@ class ScopedMCP(FastMCP):
         for name, (model, description) in TOOLS.items():
             if permitted(name, scopes):
                 tools.append(types.Tool(name=name, description=description, inputSchema=model.model_json_schema(),
-                    annotations=types.ToolAnnotations(readOnlyHint=name != "sync_portfolio",
+                    annotations=types.ToolAnnotations(readOnlyHint=not name.startswith("sync_"),
                         destructiveHint=False, idempotentHint=True, openWorldHint=False)))
         return tools
 

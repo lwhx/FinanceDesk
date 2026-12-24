@@ -41,6 +41,7 @@ SCHEMA_REVISIONS = (
     ("0010_reliable_reports", ("oauth_events","legacy_tests")),
     ("0011_market_sessions", ("publish_logs",)),
     ("0012_mcp_portfolio", ("portfolio_syncs",)),
+    ("0013_market_data", ("market_daily", "calendar_sources")),
 )
 
 

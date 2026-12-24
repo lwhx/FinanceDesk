@@ -108,7 +108,7 @@ def test_upgrade_from_main_0007_preserves_settings_tokens_and_business_data(tmp_
     # 验证旧表已清理、版本已统一、完整性通过
     with sqlite3.connect(db_file) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0013_market_data"
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "system_settings" not in tables
 
@@ -231,7 +231,7 @@ def test_upgrade_from_feature_branch_0006_preserves_data_and_adds_columns(tmp_pa
     _run_alembic(db_file, "head", extra_env={"FINANCEDESK_MASTER_KEY": master_key})
 
     with sqlite3.connect(db_file) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0013_market_data"
         cols = {r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")}
         assert {"legacy_id", "kind", "expires_at"}.issubset(cols)
         assert conn.execute("SELECT name FROM mcp_tokens").fetchone()[0] == "Feat Token"
@@ -258,7 +258,7 @@ def test_upgrade_0008_preserves_bearer_and_does_not_repeatedly_backup(tmp_path):
     _run_alembic(db_file, "head")
     assert len(list(tmp_path.glob("v010.sqlite3.pre-0009-*.bak"))) == 1
     with sqlite3.connect(db_file) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0013_market_data"
         assert conn.execute("SELECT count(*) FROM oauth_clients").fetchone()[0] == 0
     app = create_app(engine=make_engine(db_file), origin=ORIGIN, admin_hash=password_hash("test-password"),
                      internal_token=secrets.token_urlsafe(32))

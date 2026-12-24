@@ -233,3 +233,23 @@ def make_engine(path=None):
         cursor.execute("PRAGMA synchronous=FULL")
         cursor.close()
     return engine
+
+
+def _provenance():
+    return [Column("provider", String(120), nullable=False),
+            Column("tool", String(120), nullable=False),
+            Column("acquired_at", String(40), nullable=False),
+            Column("actor", String(40), nullable=False)]
+
+
+calendar_sources = Table("calendar_sources", metadata,
+    Column("trade_date", String(10), primary_key=True), *_provenance())
+
+market_daily = Table("market_daily", metadata,
+    Column("market", String(2), primary_key=True),
+    Column("code", String(6), primary_key=True),
+    Column("trade_date", String(10), primary_key=True),
+    Column("open", String(24)), Column("high", String(24)),
+    Column("low", String(24)), Column("close", String(24), nullable=False),
+    Column("volume", Integer), *_provenance())
+Index("ix_market_daily_date", market_daily.c.trade_date)

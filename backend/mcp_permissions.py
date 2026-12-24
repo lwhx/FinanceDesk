@@ -6,6 +6,8 @@ SCOPES = {
     "portfolio.read": "读取持仓数量、成本和已确认的持仓快照",
     "trades.read": "读取有效交易明细（不含备注）",
     "research.read": "读取个股研究、观察清单和验证结果",
+    "market.read": "读取补充行情，另有研究权限时可查询缺口",
+    "market.sync": "补入已核实交易日历与未复权日线",
     "portfolio.sync": "确认并保存整份持仓快照（需同时允许读取持仓）",
 }
 
@@ -21,6 +23,9 @@ REQUIRES = {
     "get_data_quality": {"reports.read"},
     "get_system_health": {"reports.read"},
     "get_trading_calendar": {"reports.read"},
+    "sync_market_data": {"market.sync"},
+    "get_price_history": {"market.read"},
+    "get_market_data_gaps": {"market.read", "research.read"},
     "sync_portfolio": {"portfolio.read", "portfolio.sync"},
 }
 

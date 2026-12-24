@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, select, tuple_
+from sqlalchemy import delete, and_, case, func, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 
@@ -22,7 +22,7 @@ from ..backtest import (
     run_detail,
     run_list,
 )
-from ..db import calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
+from ..db import calendar_sources, calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
 from ..report_quality import assess
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
                              migrate, preview, session_name, storage_key)
@@ -367,7 +367,9 @@ def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
     if not days or len(days) > 2000 or len({d.trade_date for d in days}) != len(days):
         raise HTTPException(422, "invalid_calendar")
     with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
         for day in days:
+            conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date == day.trade_date.isoformat()))
             stmt = sqlite_insert(calendar).values(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open))
             conn.execute(
                 stmt.on_conflict_do_update(

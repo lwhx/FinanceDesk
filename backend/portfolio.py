@@ -13,7 +13,7 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import and_, insert, select, update
-from .db import trades, calendar
+from .db import trades, calendar, market_daily
 from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
 
@@ -268,6 +268,17 @@ def closes(payload, day):
     return prices
 
 
+def verified_closes(conn, payload, day):
+    prices = closes(payload, day)
+    archived = set(prices)
+    c = market_daily.c
+    rows = conn.execute(select(c.market, c.code, c.close).join_from(market_daily, calendar,
+        calendar.c.trade_date == c.trade_date).where(c.trade_date == day, calendar.c.is_open == 1))
+    for market, code, price in rows:
+        prices.setdefault((market, code), set()).add(Decimal(price))
+    return prices, archived
+
+
 def share_count(value):
     if isinstance(value,bool):
         return None
@@ -302,7 +313,7 @@ def portfolio(engine, day, requested_version=None):
         payload, version=exact_report(conn,day,requested_version)
         if requested_version is not None and version is None:
             raise LedgerError("version_not_found",404)
-        known=closes(payload,day)
+        known, archived = verified_closes(conn, payload, day)
         archive=archive_quantities(payload)
     rows=[]
     total_cost,total_realized,total_sold,total_fees=ZERO,ZERO,ZERO,ZERO
@@ -327,6 +338,7 @@ def portfolio(engine, day, requested_version=None):
                 "quantity":p.quantity,"cost_cny":fmt(p.cost),
                 "average_cost_cny":format((p.cost/p.quantity).quantize(PRICE,rounding=ROUND_HALF_UP),"f"),
                 "close":format(price,"f") if price is not None else None,
+                "price_source": ("report" if key in archived else "supplement") if price is not None else None,
                 "price_status":"verified" if price is not None else ("conflict" if len(candidates)>1 else "unavailable"),
                 "market_value_cny":fmt(value) if value is not None else None,
                 "unrealized_pnl_cny":fmt(value-p.cost) if value is not None else None,

@@ -84,11 +84,12 @@ def pre_migrate_normalize(engine) -> Path | None:
         if "alembic_version" not in tables:
             return None
         revs = [r[0] for r in conn.execute(sa.text("SELECT version_num FROM alembic_version")).fetchall()]
-        if not revs or revs == ["0012_mcp_portfolio"]:
+        if not revs or revs == ["0013_market_data"]:
             return None
 
     stage = {UNIFIED_REVISION: "0009", "0009_chatgpt_oauth": "0010",
-             "0010_reliable_reports": "0011", "0011_market_sessions": "0012"}.get(revs[0], "0008")
+             "0010_reliable_reports": "0011", "0011_market_sessions": "0012",
+             "0012_mcp_portfolio": "0013"}.get(revs[0], "0008")
     backup_path = create_pre_upgrade_backup(db_file, stage)
     if LEGACY_FEATURE_REVISION in revs:
         # 功能分支旧库已创建部分 0006/0007 等价表；归一化到 0007_mcp_tokens 以便线性进入 0008 幂等升级，避免撞表

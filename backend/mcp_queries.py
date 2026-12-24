@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import __version__
 from .db import calendar, stock_refs, trades
 from .mcp_permissions import permitted
+from .market_data import History, MarketBatch, history, ingest, gaps
 from .observations import verify_observations
 from .portfolio import LedgerError
 from .portfolio_sync import PortfolioQuery, SyncInput, read_portfolio, synchronize
@@ -82,6 +83,9 @@ TOOLS = {
     "get_data_quality": (Edition, "Check section availability, quality and record counts for one authorized formal report."),
     "get_system_health": (StrictModel, "Read database availability and latest archive dates. Excludes credentials, settings and logs."),
     "get_trading_calendar": (Period, "Read Beijing trading calendar. Missing dates are unknown, never infer market closures."),
+    "get_market_data_gaps": (Observations, "List missing calendar dates and unadjusted closes for pending opinions. At most 31 origin days. Recheck after filling calendar or baseline gaps."),
+    "get_price_history": (History, "Read supplemental verified unadjusted daily quotes. Most recent page in chronological order."),
+    "sync_market_data": (MarketBatch, "Fill verified complete calendar ranges and/or unadjusted daily prices. Never guess dates from partial data. Preview by default. Use dry_run=false to save. Existing manual dates win."),
     "sync_portfolio": (SyncInput, "Preview a full holdings snapshot from supplied positions, ledger or verified closing report. Show differences to the owner. Only after explicit approval repeat with dry_run=false and confirmation within 10 minutes. Never changes ledger, reports or orders."),
 }
 
@@ -216,7 +220,9 @@ def read(engine, conn, name, q, scopes):
                             .group_by(reports.c.report_type))
         return {"version": __version__, "database": "ok", "timezone": "Asia/Shanghai",
                 "latest_reports": {session_name(k): d for k, d in days}}
-    if name in ("get_pending_observations", "get_observation_results"):
+    if name == "get_price_history":
+        return history(conn, q)
+    if name in ("get_pending_observations", "get_observation_results", "get_market_data_gaps"):
         if bool(q.market) != bool(q.code):
             raise LedgerError("market_and_code_required", 422)
         as_of = q.as_of or datetime.now(SH).date()
@@ -224,9 +230,10 @@ def read(engine, conn, name, q, scopes):
         if end.year < 1990:
             raise LedgerError("invalid_observation_range", 422)
         start = q.start_date or end - timedelta(days=30)
-        return verify_observations(engine, start, end, as_of, q.kind, q.limit, q.offset,
+        observations = verify_observations(engine, start, end, as_of, q.kind, q.limit, q.offset,
                                    (q.market, q.code) if q.market else None, connection=conn,
-                                   report_type=q.report_type, pending_only=name == "get_pending_observations")
+                                   report_type=q.report_type, pending_only=name != "get_observation_results")
+        return gaps(conn, q, observations) if name == "get_market_data_gaps" else observations
     raise LedgerError("unknown_tool", 404)
 
 
@@ -235,7 +242,9 @@ def execute(ctx, identity, name, arguments):
         return {"success": False, "error_code": "insufficient_scope"}
     try:
         query = TOOLS[name][0].model_validate(arguments)
-        if name == "sync_portfolio":
+        if name == "sync_market_data":
+            result = ingest(ctx.engine, query, identity["actor"])
+        elif name == "sync_portfolio":
             result = synchronize(ctx, identity["actor"], query)
         else:
             with ctx.engine.connect() as conn:

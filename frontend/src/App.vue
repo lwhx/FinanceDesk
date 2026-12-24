@@ -7,6 +7,7 @@ import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
 import SessionTabs from './components/SessionTabs.vue'
 import { sessions, sessionInfo, sessionTitle, type MarketSession } from './marketSessions'
+const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
 const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
 const ReportQuality=defineAsyncComponent(()=>import('./components/ReportQuality.vue'))
@@ -363,6 +364,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
           <BackupPanel v-else-if="systemTab==='backup'"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>
+            <MarketImport @changed="loadCalendar"/>
             <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="uploadCalendar"></label></div><ReportImport @saved="reportSaved"/><n-button size="small" @click="navigate('test')">测试归档与迁移</n-button> <n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
             <div class="history-tools">
               <label>投递时段 <select class="archive-date" v-model="logSession" @change="loadSystem"><option value="">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label>
