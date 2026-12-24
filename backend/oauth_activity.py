@@ -43,6 +43,8 @@ def activity(conn, now=None):
         item = grants.setdefault(ref, {"ref": ref, "refresh_expires": None, "access_expires": None,
                                        "issued": None, "refreshed": None, "access": None})
         item[kind + "_expires"] = expiry
+    for family, scope in conn.execute(select(creds.c.family, creds.c.scope).where(creds.c.kind == "refresh")):
+        grants[reference(family)]["scopes"] = scope.split()
     failures = 0
     counting = True
     for row in current:

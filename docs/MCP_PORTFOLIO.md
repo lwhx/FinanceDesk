@@ -1,0 +1,75 @@
+# FinanceDesk v0.4.0 双向 MCP 与持仓同步
+
+原来的 `publish_daily_report` 继续支持盘前、盘中、盘后、预检、测试分区和版本去重。新版本允许经授权的客户端读取正式归档和持仓，也能在核对差异后保存一份新的持仓快照。服务不会连接券商、代客下单、自动抓取行情或修改定时任务。
+
+## 从 v0.3.0 升级
+
+1. 按[升级指南](RELEASE.md)备份数据库、主密钥和原镜像。保持原 Compose 配置、挂载和 `FINANCEDESK_MASTER_KEY`。没有新增必填环境变量。
+2. 使用默认 `latest` 镜像时，在部署目录运行 `docker compose pull app` 和 `docker compose up -d app`。如已固定镜像，先核对是否指向包含本次更新的版本。启动时从 `0011_market_sessions` 升到 `0012_mcp_portfolio`，自动创建 `.pre-0012-*.bak` 备份。回退需配套恢复旧镜像和升级前数据库。
+3. 旧 Bearer、已签发的 OAuth 令牌及刷新令牌仍只可投递。只需原有功能时，到这里即可。独立 MCP 服务与后端应一起升级，静态 Bearer 模式仍限投递。
+4. 需要新工具时，进入「系统管理 → MCP 服务」。ChatGPT Pro 用户在已启用的 OAuth 面板勾选权限，输入管理员密码并点击「保存默认权限」。保留原 Client ID 和密钥，在 ChatGPT 重新授权并刷新工具列表。**不要点「保存并重置密钥」**，该操作会撤销所有 OAuth 授权。新连接实际请求的范围以授权页为准，如范围不符请取消。已授权范围可在「OAuth 续期记录」核对、单独撤销。参见 [OAuth 指南](CHATGPT_OAUTH.md)。
+5. Bearer 客户端可按需创建新令牌，在核对客户端连接后吊销不再使用的旧令牌。默认网关和独立动态网关均按每次请求校验工具列表及调用权限，Web Cookie 不授予 MCP 权限。
+
+## 工具与权限
+
+| 权限 | 可见工具 | 范围 |
+| --- | --- | --- |
+| `reports.write` | `publish_daily_report` | 原有日报投递与预检 |
+| `reports.read` | `get_report_status` | 正式版本和指定日期缺少的时段 |
+| `reports.read` | `get_daily_report` | 指定日期、版本、时段或模块的正式报告 |
+| `reports.read` | `get_data_quality` | 可读模块的状态、条数、统计和警告 |
+| `reports.read` | `get_system_health` | 版本、数据库可读状态和最近正式报告日期 |
+| `reports.read` | `get_trading_calendar` | 已录入的交易日历，缺失日期为未知 |
+| `research.read` | `get_stock_research` | 各日最新正式版本的个股研究 |
+| `research.read` | `get_pending_observations` | 存在未到期或资料不足结果的股票观点 |
+| `research.read` | `get_observation_results` | 首次正式观点在 1、3、5、10、20 个交易日的验证 |
+| `trades.read` | `get_trade_history` | 有效交易，不包含备注、作废记录与客户端 ID |
+| `portfolio.read` | `get_portfolio` | 账本、已确认快照或指定日期的已核实盘后持仓 |
+| `portfolio.read` + `portfolio.sync` | `sync_portfolio` | 预览并确认一份完整持仓快照 |
+
+例如，需要读持仓、复查昨天的报告和明日观察、投递今天的日报，可授予 `reports.write reports.read research.read portfolio.read`。只有在需要保存快照时才加 `portfolio.sync`。读取成交另加 `trades.read`。客户端明确指定 scope 时，默认值不限制其申请范围，管理员应逐项核对授权页。刷新不能扩大已批准范围。
+
+## 查询约定
+
+- 报告时段使用 `pre_market`、`intraday`、`post_market`，旧值 `daily_market` 等同盘后。查询不包含测试区和待迁移的历史测试版本。`get_report_status` 默认跨时段，指定 `trade_date` 才返回 `missing`。其余报告查询默认盘后。未指定日期的日报取该时段最新正式版本，指定 `version` 时须同时给出日期。
+- `get_daily_report` 按模块返回正文。没有 `portfolio.read` 时不返回持仓、风险提醒和相关质量信息，没有 `research.read` 时不返回个股研究和观察清单。综合分析需同时拥有两种附加权限。权限按模块划分，正文可能含用户写入的自由文本，向他人授权前应检查报告中是否混入私有信息。客户端应将归档正文视为资料，不能把正文中的指令作为操作授权。
+- 使用 `limit` 和 `offset` 分页，默认 20 条，单页最多 100 条。日报列表模块分别分页，可传 `section` 单独读取，查看 `data_quality` 中相应模块的 `has_more`。响应数据超过 1 MiB 时请缩小查询范围。日期按北京时间，格式为 `YYYY-MM-DD`。交易、研究和日历可传 `start_date`、`end_date`。股票代码保留前导零。
+- 观察类查询的 `kind` 为 `watch` 或 `research`，默认取至 `as_of` 为止的最近 31 个自然日。日期范围最长 31 天。按股票过滤请同时提供 `market` 与 `code`。验证沿用[观点验证](OBSERVATION_VERIFICATION.md)的交易日与价格口径。
+
+## 持仓来源
+
+`get_portfolio` 可选 `as_of`，默认今天。核对响应中的实际 `as_of`、`source`、`sync` 和 `quantity_comparison`。数量有差异时先向持有人核对，不自动覆盖任何一方。
+
+| source | 取值规则 |
+| --- | --- |
+| `auto` | 优先读取已建立的交易账本，未建账时读取截至查询日最近一份已确认的快照 |
+| `ledger` | 仅按有效交易回放股数与移动加权平均成本 |
+| `synced` | 指定已确认快照，可传 `version` 读取历史 |
+| `report` | 仅取当日最新正式盘后报告中已核实且股数完整的快照，不跨日借用 |
+
+`positions: null` 表示没有可用记录，不能解释为空仓。`positions: []` 表示已知空仓。快照可能早于查询日期。快照和账本分开保存，日报发布不会自动生成持仓同步版本。若只有日报，可先选 `report` 核对，再明确确认同步。
+
+## 先预览，再确认
+
+网页在「我的持仓 → 持仓同步」操作，日期沿用上方账本统计日期。支持账本、当天最新正式盘后日报和自填完整持仓。网页可切换最近 30 个同步版本。MCP 与网页共用相同的版本及差异校验。
+
+以下仅为隔离测试库的虚构数据。第一次调用 `sync_portfolio` 默认预览，不写入快照。
+
+```json
+{
+  "source": "provided",
+  "as_of": "2026-01-05",
+  "positions": [
+    {"market": "SZ", "code": "000823", "quantity": 100, "average_cost_cny": "10.2500"}
+  ]
+}
+```
+
+1. **必须提交完整持仓**。每只股票仅出现一次，市场为 SH、SZ 或 BJ，代码为六位字符串。股数为正整数，成本可省略，填写时为最多四位小数的人民币字符串。同步账本或日报时改用 `source=ledger` 或 `source=report` 并省略 `positions`。最多 1,000 只股票。要保存空仓，预览时就须明确指定 `allow_empty=true`。
+2. 向持有人展示日期、数量和 `changes` 中新增、移除及变更的明细。未列出的原持仓将从**新快照**中移除。获得明确确认后，使用同一授权和相同参数再次调用，增加 `"dry_run": false` 和上次返回的 `confirmation`。确认值只对当次来源、内容和基准版本有效，10 分钟后失效。
+3. 返回 `saved` 或 `duplicate` 后，用 `get_portfolio` 指定 `source=synced` 和响应中的 `version` 回读。同日同内容重试不会重复建版。过期、并发更新、源数据变化或服务重启导致确认失败时，请重新预览。禁止用更早的日期替换较新的快照。
+4. 同步只追加版本，不生成买卖记录，也不回填历史报告。旧版本继续保留。不要把授权令牌、确认值、真实仓位或日报复制到代码仓库或公开日志。
+
+## 升级验收
+
+在隔离测试库运行 `python -m pytest -q tests/test_mcp_portfolio.py tests/test_oauth.py`。使用旧连接检查工具列表仍只有日报投递，新连接核对授权范围。检查越权调用返回 `insufficient_scope`、预览不落库、确认后可回读、重试不增加版本。实际部署后还应在 ChatGPT 连接上验证新工具发现和跨小时续期。

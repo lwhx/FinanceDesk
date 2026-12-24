@@ -43,7 +43,7 @@
 | `GET /api/v1/publish-logs` | 可选 `report_type` 和 `test`，省略时查询全部投递 |
 | `GET /api/v1/monitor` | `latest_by_session` 列出三个时段最近的正式交易日，`latest_report_date` 保持盘后含义 |
 
-MCP 仍只有写入工具。网页查询要求登录，管理写入还需通过来源和 CSRF 检查。
+原有 MCP 投递凭据保持只写。v0.4.0 起可单独授予[查询与同步权限](MCP_PORTFOLIO.md)。网页查询要求登录，管理写入还需通过来源和 CSRF 检查。
 
 ## 从 v0.2.1 升级
 

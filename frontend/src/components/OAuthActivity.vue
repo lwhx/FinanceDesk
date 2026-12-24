@@ -5,6 +5,7 @@ import { api } from '../api'
 import { stamp } from '../monitor'
 
 interface Grant {
+  scopes?:string[]
   ref:string; issued:number|null; refreshed:number|null; access:number|null
   refresh_expires:number|null; access_expires:number|null
 }
@@ -62,9 +63,9 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <n-alert v-else-if="data.expiring" type="warning">所有授权的刷新期限均在 7 天内，请检查连接。</n-alert>
       <p>刷新成功 <strong>{{data.refresh_count}}</strong> 次 · 失败 {{data.failure_count}} 次 · 连续失败 {{data.consecutive_failures}} 次</p>
       <div v-if="data.grants.length" class="table-scroll"><table>
-        <thead><tr><th>授权标识</th><th>首次授权</th><th>最近访问</th><th>最近刷新</th><th>访问令牌剩余</th><th>刷新令牌剩余</th><th>操作</th></tr></thead>
+        <thead><tr><th>授权标识</th><th>已授权范围</th><th>首次授权</th><th>最近访问</th><th>最近刷新</th><th>访问令牌剩余</th><th>刷新令牌剩余</th><th>操作</th></tr></thead>
         <tbody><tr v-for="g in data.grants" :key="g.ref">
-          <td>{{g.ref.slice(0,8)}}</td><td>{{stamp(g.issued)}}</td><td>{{stamp(g.access)}}</td><td>{{stamp(g.refreshed)}}</td>
+          <td>{{g.ref.slice(0,8)}}</td><td><div v-for="s in g.scopes" :key="s"><code>{{s}}</code></div></td><td>{{stamp(g.issued)}}</td><td>{{stamp(g.access)}}</td><td>{{stamp(g.refreshed)}}</td>
           <td>{{remaining(g.access_expires)}}</td><td>{{remaining(g.refresh_expires)}}</td>
           <td><n-button size="tiny" type="error" :disabled="busy" @click="revoke(g.ref)">撤销授权</n-button></td>
         </tr></tbody>

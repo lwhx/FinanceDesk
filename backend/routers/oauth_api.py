@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .. import oauth
 from ..oauth_activity import activity, record
@@ -34,7 +34,8 @@ def settings(ctx: AppContext = Depends(get_ctx)):
             oauth.clients.c.client_id == oauth.CLIENT)).mappings().first()
         active = bool(oauth.client(conn, ctx))
     return {"client_id": oauth.CLIENT, "configured": bool(row), "active": active,
-            "resource": ctx.current_origin() + "/mcp", "scope": oauth.SCOPE,
+            "resource": ctx.current_origin() + "/mcp", "scope": row["default_scope"] if row else oauth.SCOPE,
+            "scopes_supported": oauth.SCOPES,
             "redirect_uri": row["redirect_uri"] if row else oauth.CALLBACK}
 
 
@@ -52,6 +53,26 @@ def register(body: Registration, request: Request, ctx: AppContext = Depends(get
     if body.redirect_uri == "":
         raise oauth.OAuthError("invalid_redirect_uri")
     return {"client_secret": oauth.configure(ctx, body.redirect_uri)}
+
+
+class ScopeSelection(BaseModel):
+    current_password: str = Field(min_length=1, max_length=500)
+    scopes: list[str] = Field(min_length=1, max_length=6)
+
+
+@router.put(SETTINGS + "/scopes", dependencies=[Depends(require_session), Depends(browser_write)])
+def select_scopes(body: ScopeSelection, request: Request, ctx: AppContext = Depends(get_ctx)):
+    check_password(ctx, request, body.current_password)
+    try:
+        scope = " ".join(oauth.normalize(body.scopes))
+    except ValueError:
+        raise oauth.OAuthError("invalid_scope") from None
+    with ctx.engine.begin() as conn:
+        result = conn.execute(update(oauth.clients).where(
+            oauth.clients.c.client_id == oauth.CLIENT).values(default_scope=scope))
+        if not result.rowcount:
+            raise oauth.OAuthError("oauth_unavailable", 404)
+    return {"scope": scope}
 
 
 def active(ctx: AppContext = Depends(get_ctx)):
@@ -83,7 +104,7 @@ def disconnect(grant_ref: str, ctx: AppContext = Depends(get_ctx)):
 def resource(cfg=Depends(active)):
     issuer = cfg["issuer"]
     return {"resource": issuer + "/mcp", "authorization_servers": [issuer],
-            "scopes_supported": [oauth.SCOPE], "bearer_methods_supported": ["header"]}
+            "scopes_supported": cfg["default_scope"].split(), "bearer_methods_supported": ["header"]}
 
 
 @router.head("/.well-known/oauth-authorization-server")
@@ -97,7 +118,7 @@ def metadata(cfg=Depends(active)):
             "authorization_response_iss_parameter_supported": True,
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"],
-            "scopes_supported": [oauth.SCOPE, "offline_access"]}
+            "scopes_supported": [*oauth.SCOPES, "offline_access"]}
 
 
 def parameters(raw):
@@ -128,7 +149,11 @@ def throttle(request: Request, ctx: AppContext = Depends(get_ctx)):
 def authorize(request: Request, cfg=Depends(active), ctx: AppContext = Depends(get_ctx)):
     if trusted_host(request).lower() != urlsplit(cfg["issuer"]).netloc.lower():
         raise oauth.OAuthError("invalid_request")
-    tx, cookie = oauth.start(ctx, cfg, parameters(request.scope["query_string"]))
+    params = parameters(request.scope["query_string"])
+    tx, cookie = oauth.start(ctx, cfg, params)
+    requested = oauth.validate_target(cfg, params)
+    permissions = "".join(f"<li>{escape(oauth.SCOPES[name])}</li>"
+                          for name in requested.split() if name in oauth.SCOPES)
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>FinanceDesk · ChatGPT 授权</title>
@@ -137,9 +162,9 @@ def authorize(request: Request, cfg=Depends(active), ctx: AppContext = Depends(g
     h1{{font-size:1.4rem}}small{{overflow-wrap:anywhere}}input,button{{padding:12px;border-radius:8px;
     border:1px solid #ccd6de;font:inherit}}input{{display:block;width:100%;box-sizing:border-box;margin:8px 0 20px}}
     button{{cursor:pointer}}button:first-of-type{{background:#12634e;color:white}}</style>
-    <main><strong>FinanceDesk</strong><h1>允许 ChatGPT 投递日报？</h1>
-    <small>{escape(cfg['issuer'])}/mcp · {oauth.SCOPE}</small>
-    <p>ChatGPT 可以新增和补更日报，无法查询持仓、读取历史报告或下单。授权后可自动续期，可在 MCP 设置中随时停用。</p>
+    <main><strong>FinanceDesk</strong><h1>允许 ChatGPT 使用以下权限？</h1>
+    <small>{escape(cfg['issuer'])}/mcp · {escape(requested)}</small><ul>{permissions}</ul>
+    <p>请核对以上范围。授权后可自动续期，无法下单或改写交易账本。可在 MCP 设置中撤销授权。</p>
     <form method="post" action="/oauth/authorize"><input type="hidden" name="tx" value="{tx}">
     <label>FinanceDesk 管理员密码<input name="password" type="password" maxlength="500"
     autocomplete="current-password" required></label>

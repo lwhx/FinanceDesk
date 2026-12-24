@@ -27,6 +27,9 @@ from ..report_quality import assess
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
                              migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
+from ..mcp_queries import execute
+from ..portfolio_sync import PortfolioQuery, SyncInput, read_portfolio, summary, synchronize
+from ..db import portfolio_syncs
 from ..observations import verify_observations
 from ..period_reports import build_period_report
 from ..portfolio import (
@@ -50,6 +53,7 @@ class CalendarDay(BaseModel):
 
 
 class McpAuthorizeInput(BaseModel):
+    supports_scopes: bool = False
     token_hash: str = Field(min_length=64, max_length=64)
 
 
@@ -77,7 +81,42 @@ def internal_mcp_authorize(body: McpAuthorizeInput, ctx: AppContext = Depends(ge
         raise HTTPException(503, "mcp_disabled")
     if state != "ok" or info is None:
         raise HTTPException(401, "unauthorized")
-    return {"valid": True, "token_id": info["id"], "token_name": info["name"]}
+    # Old standalone bridges always expose publishing, so deny read-only credentials there.
+    if not body.supports_scopes and "reports.write" not in info["scopes"]:
+        raise HTTPException(403, "insufficient_scope")
+    return {"valid": True, "token_id": info["id"], "token_name": info["name"], "scopes": info["scopes"]}
+
+
+class McpCall(BaseModel):
+    token_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    name: str = Field(max_length=64)
+    arguments: dict
+
+
+@router.post("/internal/v1/mcp/call", dependencies=[Depends(require_internal)])
+def internal_query(body: McpCall, ctx: AppContext = Depends(get_ctx)):
+    state, info = authorize_token_hash(ctx.engine, ctx.settings_store, body.token_hash)
+    if state != "ok" or not info:
+        raise HTTPException(401, "unauthorized")
+    return execute(ctx, info, body.name, body.arguments)
+
+
+@router.get("/api/v1/portfolio/sync", dependencies=[Depends(require_session)])
+def sync_details(as_of: date | None = None, version: int | None = Query(None, ge=1, le=2147483647),
+                 ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        view = read_portfolio(conn, PortfolioQuery(as_of=as_of, source="synced", version=version))
+        rows = conn.execute(select(portfolio_syncs).where(
+            portfolio_syncs.c.as_of <= view["requested_date"]
+        ).order_by(portfolio_syncs.c.version.desc()).limit(30)).mappings()
+        view["history"] = [dict(summary(r), actor=r["actor"]) for r in rows]
+        return view
+
+
+@router.post("/api/v1/portfolio/sync", dependencies=[Depends(require_session), Depends(browser_write)])
+def sync_positions(body: SyncInput, ctx: AppContext = Depends(get_ctx)):
+    return synchronize(ctx, "web", body)
 
 
 @router.post("/internal/v1/reports/preview", dependencies=[Depends(require_internal)])

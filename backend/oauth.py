@@ -1,4 +1,4 @@
-"""Single pre-registered confidential client for the write-only /mcp resource."""
+"""Single pre-registered confidential client for the scoped /mcp resource."""
 import base64
 import hashlib
 import re
@@ -10,12 +10,13 @@ from urllib.parse import unquote_plus
 from sqlalchemy import delete, insert, select, update
 
 from .db import oauth_clients as clients, oauth_credentials as creds
+from .mcp_permissions import DEFAULT_SCOPE, SCOPES, normalize
 from .security import token_hash
 from .oauth_activity import record, reference
 
 CLIENT = "financedesk-chatgpt"
 CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
-SCOPE = "reports.write"
+SCOPE = DEFAULT_SCOPE
 ACCESS_TTL = 3600
 REFRESH_TTL = 90 * 86400
 FORM_TTL = 600
@@ -63,21 +64,27 @@ def challenge(ctx):
     if not cfg:
         return "Bearer"
     url = cfg["issuer"] + "/.well-known/oauth-protected-resource/mcp"
-    return f'Bearer resource_metadata="{url}", scope="{SCOPE}"'
+    scope = cfg["default_scope"]
+    return f'Bearer resource_metadata="{url}", scope="{scope}"'
 
 
-def valid_access(ctx, digest):
-    with ctx.engine.connect() as conn:
+def access_identity(ctx, digest):
+    with ctx.engine.begin() as conn:
         if not client(conn, ctx):
-            return False
-        family = conn.scalar(select(creds.c.family).where(
+            return None
+        row = conn.execute(select(creds.c.family, creds.c.scope).where(
             creds.c.digest == digest, creds.c.kind == "access",
-            creds.c.expires > int(time.time()), creds.c.scope.in_([SCOPE, SCOPE + " offline_access"])
-        ))
-    if family:
-        with ctx.engine.begin() as conn:
-            record(conn, "access", family)
-    return family is not None
+            creds.c.expires > int(time.time())
+        )).first()
+        if not row:
+            return None
+        try:
+            scopes = normalize(row.scope.split(), oauth=True)
+        except ValueError:
+            return None
+        record(conn, "access", row.family)
+        return {"id": None, "name": "ChatGPT OAuth", "scopes": scopes,
+                "actor": "oauth:" + reference(row.family)}
 
 
 @contextmanager
@@ -112,10 +119,10 @@ def validate_target(cfg, params):
     # Like EdgeOne, omission defaults to our only resource. Never accept another one.
     if params.get("resource", cfg["issuer"] + "/mcp") != cfg["issuer"] + "/mcp":
         raise OAuthError("invalid_target")
-    scopes = set(params.get("scope", SCOPE).split())
-    if SCOPE not in scopes or scopes - {SCOPE, "offline_access"}:
-        raise OAuthError("invalid_scope")
-    return SCOPE + (" offline_access" if "offline_access" in scopes else "")
+    try:
+        return " ".join(normalize(params.get("scope", cfg["default_scope"]).split(), oauth=True))
+    except ValueError:
+        raise OAuthError("invalid_scope") from None
 
 
 def start(ctx, cfg, params):
@@ -182,7 +189,8 @@ def exchange(ctx, cfg, params):
                 raise OAuthError("invalid_grant")
             conn.execute(delete(creds).where(creds.c.digest == row["digest"]))
             refresh = secrets.token_urlsafe(32)
-            add(conn, refresh, "refresh", row["family"], now + REFRESH_TTL, row["scope"])
+            add(conn, refresh, "refresh", row["family"], now + REFRESH_TTL,
+                scope if "scope" in params else row["scope"])
         else:
             # Confidential client authenticates every renewal. Stable refresh token
             # allows concurrent renewals and retries after a lost HTTP response.

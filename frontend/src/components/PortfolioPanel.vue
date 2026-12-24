@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch, computed, onBeforeUnmount } from 'vue'
 import { NCard,NButton,NTag,NAlert } from 'naive-ui'
+import PortfolioSync from './PortfolioSync.vue'
 import { api } from '../api'
 import { beijingToday,amount,pnlClass,errorText,type Ledger,type Snapshot } from '../portfolio'
 import { qualityLabels } from '../sections'
@@ -70,6 +71,7 @@ onBeforeUnmount(()=>{sequence++;observer?.disconnect();chart?.dispose()})
       <div v-else class="table-scroll"><table><thead><tr><th>股票</th><th>本地数量</th><th>Dot 快照数量</th><th>差额</th><th>状态</th></tr></thead><tbody><tr v-for="p in ledger.archive_comparison.rows" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{amount(p.ledger_quantity)}}</td><td>{{amount(p.archive_quantity)}}</td><td>{{amount(p.difference)}}</td><td><n-tag size="small" :type="p.status==='matched'?'success':'warning'">{{p.status==='matched'?'一致':'有差异'}}</n-tag></td></tr></tbody></table><p v-if="!ledger.archive_comparison.rows.length" class="muted">双方均无剩余持仓。</p></div>
     </template>
   </n-card>
+  <PortfolioSync :as-of="asOf" />
   <n-card title="Dot 历史持仓快照统计" class="panel">
     <template #header-extra><n-button size="small" :loading="historyBusy" @click="loadHistory">刷新</n-button></template>
     <p class="muted">最近 200 个已归档交易日的最新报告版本。数值缺失时留空，不将市值变化视为投资收益率。</p>

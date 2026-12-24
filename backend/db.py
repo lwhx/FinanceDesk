@@ -160,7 +160,18 @@ app_settings = Table("app_settings", metadata,
     Column("is_secret", Integer, nullable=False, server_default="0"),
     Column("updated_at", String(40), nullable=False))
 
+portfolio_syncs = Table("portfolio_syncs", metadata,
+    Column("version", Integer, primary_key=True),
+    Column("as_of", String(10), nullable=False),
+    Column("saved_at", String(40), nullable=False),
+    Column("source", String(16), nullable=False),
+    Column("actor", String(40), nullable=False),
+    Column("report_version", Integer),
+    Column("positions", Text, nullable=False),
+    Column("confirmation", String(64), nullable=False, unique=True))
+
 mcp_tokens = Table("mcp_tokens", metadata,
+    Column("scopes", String(256), nullable=False, server_default="reports.write"),
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("legacy_id", String(40), nullable=True),
     Column("name", String(100), nullable=False),
@@ -176,6 +187,7 @@ Index("ix_mcp_tokens_status", mcp_tokens.c.status, mcp_tokens.c.id)
 
 
 oauth_clients = Table("oauth_clients", metadata,
+    Column("default_scope", String(256), nullable=False, server_default="reports.write"),
     Column("client_id", String(64), primary_key=True),
     Column("issuer", Text, nullable=False),
     Column("redirect_uri", Text, nullable=False),
@@ -186,7 +198,7 @@ oauth_credentials = Table("oauth_credentials", metadata,
     Column("kind", String(12), nullable=False),
     Column("family", String(64), nullable=False, index=True),
     Column("expires", Integer, nullable=False, index=True),
-    Column("scope", String(64), nullable=False),
+    Column("scope", String(256), nullable=False),
     Column("challenge", String(43)),
     Column("state", Text))
 

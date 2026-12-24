@@ -40,6 +40,7 @@ SCHEMA_REVISIONS = (
     ("0009_chatgpt_oauth", ("oauth_clients","oauth_credentials")),
     ("0010_reliable_reports", ("oauth_events","legacy_tests")),
     ("0011_market_sessions", ("publish_logs",)),
+    ("0012_mcp_portfolio", ("portfolio_syncs",)),
 )
 
 
@@ -173,6 +174,11 @@ def check_database(conn):
             if table not in metadata.tables:
                 continue
             expected = set(metadata.tables[table].columns.keys())
+            if rev_order.index(revision) < rev_order.index("0012_mcp_portfolio"):
+                if table == "mcp_tokens":
+                    expected.discard("scopes")
+                if table == "oauth_clients":
+                    expected.discard("default_scope")
             if table == "publish_logs":
                 if rev_order.index(revision) < rev_order.index("0011_market_sessions"):
                     expected.discard("report_type")

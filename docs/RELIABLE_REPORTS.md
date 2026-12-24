@@ -13,7 +13,7 @@ v0.3.0 起按[三时段日报](MARKET_SESSIONS.md)分别归档和去重。本文
 
 ## 区分预检、测试和正式投递
 
-网页选择日报 JSON 后先显示预检结果，只有点击确认才会入库。MCP 仍只提供 `publish_daily_report`。两个开关相互独立，`dry_run` 与 `report` 同级，`is_test` 位于报告中。
+网页选择日报 JSON 后先显示预检结果，只有点击确认才会入库。日报投递使用 `publish_daily_report`。两个开关相互独立，`dry_run` 与 `report` 同级，`is_test` 位于报告中。
 
 | 用途 | 工具参数 | 结果 |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ v0.3.0 起按[三时段日报](MARKET_SESSIONS.md)分别归档和去重。本文
 
 ## 管理接口
 
-网页接口需要登录，POST 还需通过浏览器写入来源和 CSRF 校验。MCP 保持只写。
+网页接口需要登录，POST 还需通过浏览器写入来源和 CSRF 校验。仅持有 `reports.write` 权限的连接仍只能投递，更多权限见 [MCP 双向读写](MCP_PORTFOLIO.md)。
 
 | 接口 | 用途 |
 | --- | --- |

@@ -1,0 +1,41 @@
+"""Single policy for OAuth, managed Bearer tokens and both MCP transports."""
+DEFAULT_SCOPE = "reports.write"
+SCOPES = {
+    DEFAULT_SCOPE: "投递和补更日报（包括测试与预检）",
+    "reports.read": "读取正式报告、数据质量、交易日历和服务摘要",
+    "portfolio.read": "读取持仓数量、成本和已确认的持仓快照",
+    "trades.read": "读取有效交易明细（不含备注）",
+    "research.read": "读取个股研究、观察清单和验证结果",
+    "portfolio.sync": "确认并保存整份持仓快照（需同时允许读取持仓）",
+}
+
+REQUIRES = {
+    "publish_daily_report": {DEFAULT_SCOPE},
+    "get_portfolio": {"portfolio.read"},
+    "get_report_status": {"reports.read"},
+    "get_daily_report": {"reports.read"},
+    "get_trade_history": {"trades.read"},
+    "get_stock_research": {"research.read"},
+    "get_pending_observations": {"research.read"},
+    "get_observation_results": {"research.read"},
+    "get_data_quality": {"reports.read"},
+    "get_system_health": {"reports.read"},
+    "get_trading_calendar": {"reports.read"},
+    "sync_portfolio": {"portfolio.read", "portfolio.sync"},
+}
+
+
+def normalize(scopes, *, oauth=False):
+    values = set(scopes)
+    offline = oauth and "offline_access" in values
+    if offline:
+        values.remove("offline_access")
+    if (not values or values - SCOPES.keys() or
+            ("portfolio.sync" in values and "portfolio.read" not in values)):
+        raise ValueError("invalid_scope")
+    result = [name for name in SCOPES if name in values]
+    return result + (["offline_access"] if offline else [])
+
+
+def permitted(name, scopes):
+    return name in REQUIRES and REQUIRES[name].issubset(scopes)

@@ -26,7 +26,7 @@
 
 ## API
 
-所有接口仅登录用户可用，写入额外要求既有 CSRF 校验。MCP 仍然只有日报投递工具，不能读写账本。
+所有接口仅登录用户可用，写入额外要求既有 CSRF 校验。MCP 可按独立权限读取持仓或有效成交，交易备注不返回。按[持仓同步](MCP_PORTFOLIO.md)保存的快照与账本隔离，不新增、作废或修改交易。
 - GET /api/v1/trades?limit=30&offset=0&market=SZ&code=000001&include_voided=true
 - POST /api/v1/trades：client_id UUID、trade_date、trade_time、market、code、name、side(opening/buy/sell)、quantity 整数、unit_price_cny 字符串、fee_cny 字符串、note
 - POST /api/v1/trades/{id}/void：reason
