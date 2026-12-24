@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests
 from .report_quality import assess
+from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
 
@@ -98,4 +99,6 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             conn.execute(insert(stock_refs), refs)
         if current is not None:
             conn.execute(update(reports).where(key).values(latest_version=version))
+        if not is_test:
+            queue_report(conn, day, session, version, origin)
         return result("created" if current is None else "updated", version)

@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock } from '../monitor'
 
 const RULE_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -144,7 +144,7 @@ onBeforeUnmount(() => {
         <div><span>最近盘后交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>盘前 {{data.latest_by_session.pre_market || '—'}} · 盘中 {{data.latest_by_session.intraday || '—'}}</small></div>
         <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>盘后截止 {{ data.report_deadline }}</small></div>
       </div>
-      <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。正常时不发送成功通知；应用或服务器完全宕机时须依赖外部监控。</p>
+      <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。报告发布通知由「系统管理 → 消息通知」单独订阅。应用或服务器完全宕机时须依赖外部监控。</p>
     </template>
     <div v-else-if="busy" class="empty">正在读取状态…</div>
   </n-card>
@@ -203,7 +203,8 @@ onBeforeUnmount(() => {
             <n-tag size="small" :type="channel.state === 'configured' ? 'success' : channel.state === 'invalid' ? 'error' : 'default'">{{ state(channel.state) }}</n-tag>
           </div>
           <p class="muted small">今日请求次数 {{ channel.attempts_today }} / {{ channel.daily_limit }}（包含失败及测试）</p>
-          <n-button size="small" :disabled="channel.state !== 'configured' || !!testing || channel.attempts_today >= channel.daily_limit || !data.enabled" :loading="testing === key" @click="test(key)">发送测试通知</n-button>
+          <small v-if="testBlock(data,String(key))">{{testBlock(data,String(key))}}</small>
+          <n-button size="small" :disabled="!!testing || !!testBlock(data,String(key))" :loading="testing === key" @click="test(key)">发送测试通知</n-button>
         </article>
       </div>
     </n-card>
@@ -235,7 +236,7 @@ onBeforeUnmount(() => {
             <tr v-for="r in data.notifications" :key="r.id">
               <td>{{ stamp(r.created_at, data.timezone) }}</td>
               <td>{{ channelLabels[r.channel] || r.channel }}</td>
-              <td>{{ r.kind === 'test' ? '手动测试' : '异常摘要' }}</td>
+              <td>{{ noticeType(r) }}</td>
               <td><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ state(r.status) }}</n-tag></td>
               <td>{{ r.attempts }}</td>
               <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}<div v-if="r.status === 'pending'" class="muted small">不早于 {{ stamp(r.next_attempt, data.timezone) }}</div></td>

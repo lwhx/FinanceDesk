@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from ..mcp_permissions import SCOPES
 from ..mcp_tokens import create_token, list_tokens, revoke_token
@@ -77,6 +77,9 @@ class NotifySettingsUpdate(BaseModel):
     clear_telegram: bool = False
     daily_limit: int | None = None
     events: list[str] | None = None
+    report_sessions: list[str] | None = Field(default=None, max_length=3)
+    report_updates: StrictBool | None = None
+    report_excerpt: StrictBool | None = None
 
 
 class MonitorSettingsUpdate(BaseModel):
@@ -380,6 +383,9 @@ def put_notify_settings(body: NotifySettingsUpdate, ctx: AppContext = Depends(ge
         clear_telegram=body.clear_telegram,
         daily_limit=body.daily_limit,
         events=body.events,
+        report_sessions=body.report_sessions,
+        report_updates=body.report_updates,
+        report_excerpt=body.report_excerpt,
     )
 
 

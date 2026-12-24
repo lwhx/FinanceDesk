@@ -1,6 +1,6 @@
 # FinanceDesk 基础版本启动与验收
 
-当前源码版本为 1.0.1。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。数据来自已授权的 MCP 客户端或手动导入，项目不附带真实持仓和行情。
+当前源码版本为 1.0.2。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。数据来自已授权的 MCP 客户端或手动导入，项目不附带真实持仓和行情。
 
 ## 1. 本地或 VPS 启动
 
@@ -92,7 +92,7 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 ## 10. 系统健康与异常通知
 
-Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通知。支持日报缺失、交易日历、MCP 最近正式投递、OAuth 刷新失败与到期提醒、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
+Compose 默认启用本地监控，可选 Server酱（Turbo / ³ / Max）、Telegram 通知。通过「系统管理 → 消息通知」可为 Server酱 [单独订阅三个时段的正式报告](V1_0_2.md)，默认关闭。支持日报缺失、交易日历、MCP 最近正式投递、OAuth 刷新失败与到期提醒、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
 
 ## 11. 开发与测试
 

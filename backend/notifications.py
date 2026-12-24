@@ -7,10 +7,14 @@ from dataclasses import dataclass,field
 from urllib.parse import urlencode
 
 CHANNELS=("serverchan","telegram")
+SERVERCHAN_TURBO_RE = re.compile(r"SCT[A-Za-z0-9]{8,200}")
+SERVERCHAN_APP_RE = re.compile(r"sctp([0-9]{1,18})t[A-Za-z0-9]{8,200}")
+SERVERCHAN_MAX_RE = re.compile(r"scx-([0-9]{1,18})-[A-Za-z0-9]{24}")
 
 
 class NotificationError(Exception):
-    def __init__(self,code,retryable=False):
+    def __init__(self,code,retryable=False,retry_after=0):
+        self.retry_after=retry_after
         self.code,self.retryable=code,retryable
         super().__init__(code)
 
@@ -21,6 +25,7 @@ class Destination:
     host: str
     path: str=field(repr=False)
     chat_id: str=field(default="",repr=False)
+    max_key: str=field(default="",repr=False)
 
 
 def destinations_from_values(enabled, serverchan_sendkey="", telegram_bot_token="", telegram_chat_id=""):
@@ -32,9 +37,11 @@ def destinations_from_values(enabled, serverchan_sendkey="", telegram_bot_token=
     key=(serverchan_sendkey or "").strip()
     states["serverchan"]="not_configured"
     if key:
-        turbo=re.fullmatch(r"SCT[A-Za-z0-9]{8,200}",key)
-        app=re.fullmatch(r"sctp([0-9]{1,18})t[A-Za-z0-9]{8,200}",key)
-        if turbo:
+        app=SERVERCHAN_APP_RE.fullmatch(key)
+        modern=SERVERCHAN_MAX_RE.fullmatch(key)
+        if modern:
+            result["serverchan"]=Destination("serverchan",modern[1]+".max.ft07.com","/v1/send",max_key=key)
+        elif SERVERCHAN_TURBO_RE.fullmatch(key):
             result["serverchan"]=Destination("serverchan","sctapi.ftqq.com","/"+key+".send")
         elif app:
             result["serverchan"]=Destination("serverchan",app[1]+".push.ft07.com","/send/"+key+".send")
@@ -67,7 +74,9 @@ def post_json(host,path,body,content_type):
         response=conn.getresponse()
         status=response.status
         if not 200<=status<300:
-            raise NotificationError("provider_http_"+str(status),status==429 or status>=500)
+            wait = response.getheader("Retry-After") if status == 429 else None
+            retry_after = int(wait) if wait and re.fullmatch(r"[0-9]{1,9}", wait) else 0
+            raise NotificationError("provider_http_"+str(status), status==429 or status>=500, retry_after)
         raw=response.read(131073)
         if len(raw)>131072:
             raise NotificationError("provider_response_too_large")
@@ -88,10 +97,33 @@ def post_json(host,path,body,content_type):
 
 def send_notification(destination,title,message,post=post_json):
     if destination.channel=="serverchan":
+        if destination.max_key:
+            # The native Max endpoint accepts the key in JSON and replies with a numeric push ID.
+            body=json.dumps({"key":destination.max_key,"title":title,"desp":message},ensure_ascii=False).encode()
+            reply=post(destination.host,destination.path,body,"application/json")
+            push_id=reply.get("pushid") or reply.get("message_id")
+            if reply.get("error") or ("code" in reply and (type(reply["code"]) is not int or reply["code"] != 0)):
+                raise NotificationError("provider_rejected")
+            if not re.fullmatch(r"[1-9][0-9]{0,30}",str(push_id)):
+                raise NotificationError("provider_invalid_response")
+            return
         body=urlencode({"title":title,"desp":message}).encode()
         reply=post(destination.host,destination.path,body,"application/x-www-form-urlencoded")
-        if type(reply.get("code")) is not int or reply["code"]!=0:
-            raise NotificationError("provider_rejected")
+        code=reply.get("code")
+        if type(code) is not int:
+            raise NotificationError("provider_invalid_response")
+        if code:
+            # Only fixed categories and small integer codes reach the queue, never the raw message.
+            message=reply.get("message")
+            reason=message[:512].lower() if isinstance(message,str) else ""
+            category=next((name for name,words in (
+                ("quota", ("额度","配额","次数上限","quota")),
+                ("rate", ("频率","过于频繁","rate limit")),
+                ("key", ("sendkey","密钥","invalid key")),
+                ("channel", ("通道","未绑定","未关注")),
+            ) if any(word in reason for word in words)), "other")
+            suffix=str(code) if abs(code)<10**9 else "unknown"
+            raise NotificationError(f"provider_rejected_{category}_{suffix}")
     elif destination.channel=="telegram":
         body=json.dumps({"chat_id":destination.chat_id,"text":title+"\n\n"+message},
                         ensure_ascii=False).encode()
