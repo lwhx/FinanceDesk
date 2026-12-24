@@ -1,4 +1,4 @@
-"""Single-symbol daily-bar educational simulation; no external data or orders."""
+"""Daily-bar simulations and independent capital allocations. No external data or orders."""
 import csv
 import hashlib
 import io
@@ -17,6 +17,11 @@ from .schemas import SH, StrictModel
 from .portfolio import LedgerError, money, fmt, positive_decimal
 
 ENGINE_VERSION = "sma-next-open-v1"
+ENGINES = {
+    "sma": ENGINE_VERSION,
+    "breakout": "breakout-next-open-v1",
+    "buy_hold": "buy-hold-next-open-v1",
+}
 MAX_BARS = 5000
 FEN = Decimal("0.01")
 BPS = Decimal(10000)
@@ -142,6 +147,7 @@ def parse_csv(body):
 
 
 class RunInput(StrictModel):
+    strategy: Literal["sma", "breakout", "buy_hold"] = "sma"
     dataset_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     start_date: date
     end_date: date
@@ -275,11 +281,17 @@ def pct(numerator,denominator):
     return format((numerator/denominator*100).quantize(Decimal("0.0001"),rounding=ROUND_HALF_UP),"f")
 
 
+def run_parameters(p):
+    # Keep previously persisted SMA run IDs and their exported payloads stable.
+    return p.model_dump(mode="json", exclude={"strategy"} if p.strategy == "sma" else set())
+
+
 def simulate(data,p):
     available={b.trade_date for b in data.bars}
     if p.start_date not in available or p.end_date not in available:
         raise LedgerError("backtest_dates_not_in_dataset",422)
-    if sum(b.status=="trading" and b.trade_date<=p.end_date for b in data.bars)<p.slow_window:
+    required = {"sma": p.slow_window, "breakout": p.slow_window + 1, "buy_hold": 1}
+    if sum(b.status=="trading" and b.trade_date<=p.end_date for b in data.bars)<required[p.strategy]:
         raise LedgerError("backtest_insufficient_warmup",422)
     with localcontext() as ctx:
         ctx.prec=50
@@ -345,16 +357,23 @@ def simulate(data,p):
             fast=slow=None
             if bar.status=="trading":
                 last_close=Decimal(bar.close)
-                prices.append(Decimal(bar.signal_close))
-                if len(prices)==p.slow_window:
-                    seq=list(prices)
-                    fast=sum(seq[-p.fast_window:],ZERO)/p.fast_window
-                    slow=sum(seq,ZERO)/p.slow_window
-                    # A close signal schedules at most one order for the following session.
-                    if quantity==0 and fast>slow:
-                        pending=("buy",day.isoformat())
-                    elif quantity>0 and fast<=slow:
-                        pending=("sell",day.isoformat())
+                close = Decimal(bar.signal_close)
+                enter = exit_position = False
+                if p.strategy == "buy_hold":
+                    enter = True
+                elif p.strategy == "breakout" and len(prices) == p.slow_window:
+                    # Exclude today's close from both thresholds.
+                    enter = close > max(prices)
+                    exit_position = close < min(list(prices)[-p.fast_window:])
+                prices.append(close)
+                if p.strategy == "sma" and len(prices) == p.slow_window:
+                    fast = sum(list(prices)[-p.fast_window:], ZERO) / p.fast_window
+                    slow = sum(prices, ZERO) / p.slow_window
+                    enter, exit_position = fast > slow, fast <= slow
+                if quantity == 0 and enter:
+                    pending = ("buy", day.isoformat())
+                elif quantity > 0 and exit_position:
+                    pending = ("sell", day.isoformat())
             value=last_close*quantity if quantity else ZERO
             equity=cash+value
             peak=max(peak,equity)
@@ -369,7 +388,7 @@ def simulate(data,p):
                 "slow_ma":format(slow.quantize(Decimal("0.0001"),rounding=ROUND_HALF_UP),"f") if slow is not None else None})
         end_equity=cash+(last_close*quantity if quantity else ZERO)
         closed=won+lost+flat
-        return {"engine_version":ENGINE_VERSION,"parameters":p.model_dump(mode="json"),
+        return {"engine_version":ENGINES[p.strategy],"parameters":run_parameters(p),
             "dataset":{"market":data.market,"code":data.code,"name":data.name,"source":data.source,
                        "signal_basis":data.signal_basis,"corporate_actions":data.corporate_actions},
             "metrics":{"initial_cash_cny":fmt(initial),"ending_equity_cny":fmt(end_equity),
@@ -389,7 +408,7 @@ def simulate(data,p):
 
 
 def run_backtest(engine,p):
-    identity=digest({"engine":ENGINE_VERSION,"params":p.model_dump(mode="json")})
+    identity=digest({"engine":ENGINES[p.strategy],"params":run_parameters(p)})
     with engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
         raw=conn.execute(select(backtest_datasets.c.payload).where(
@@ -406,7 +425,7 @@ def run_backtest(engine,p):
         # Recheck calendar in the write transaction to guard concurrent corrections.
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         check_calendar(conn,data)
-        stmt=sqlite_insert(backtest_runs).values(id=identity,dataset_id=p.dataset_id,strategy=ENGINE_VERSION,
+        stmt=sqlite_insert(backtest_runs).values(id=identity,dataset_id=p.dataset_id,strategy=ENGINES[p.strategy],
             start_date=p.start_date.isoformat(),end_date=p.end_date.isoformat(),created_at=now_iso(),
             payload=json.dumps(result,ensure_ascii=False,allow_nan=False))
         inserted=conn.execute(stmt.on_conflict_do_nothing(index_elements=[backtest_runs.c.id])).rowcount
@@ -432,3 +451,101 @@ def run_detail(engine,identity):
     if payload is None:
         raise LedgerError("backtest_run_not_found",404)
     return {"id":identity,"result":json.loads(payload)}
+
+
+class Allocation(StrictModel):
+    run_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    weight_pct: str
+
+    @field_validator("weight_pct")
+    @classmethod
+    def weight(cls, value):
+        return decimal_string(value, "100", 2)
+
+
+class PortfolioRun(StrictModel):
+    initial_cash_cny: str
+    allocations: list[Allocation] = Field(min_length=2, max_length=8)
+
+    @field_validator("initial_cash_cny")
+    @classmethod
+    def capital(cls, value):
+        return decimal_string(value, "1000000000", 2)
+
+    @model_validator(mode="after")
+    def weights(self):
+        if len({a.run_id for a in self.allocations}) != len(self.allocations):
+            raise ValueError("duplicate run")
+        if sum(Decimal(a.weight_pct) for a in self.allocations) != 100:
+            raise ValueError("weights must total 100 percent")
+        return self
+
+
+def replay_inputs(conn, allocation, capital):
+    row = conn.execute(
+        select(backtest_runs.c.payload, backtest_datasets.c.payload)
+        .join(backtest_datasets, backtest_runs.c.dataset_id == backtest_datasets.c.id)
+        .where(backtest_runs.c.id == allocation.run_id)
+    ).one_or_none()
+    if row is None:
+        raise LedgerError("backtest_run_not_found", 404)
+    saved = json.loads(row[0])
+    params = RunInput.model_validate({**saved["parameters"], "initial_cash_cny": fmt(capital)})
+    if saved["engine_version"] != ENGINES[params.strategy]:
+        raise LedgerError("backtest_engine_changed", 422)
+    data = DatasetInput.model_validate_json(row[1])
+    check_calendar(conn, data)
+    return data, params
+
+
+def simulate_portfolio(engine, body):
+    """Replay independent accounts from the same calendar snapshot. Never rescale saved P&L."""
+    initial = Decimal(body.initial_cash_cny)
+    residual = initial
+    inputs = []
+    with engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        for allocation in body.allocations:
+            capital = (initial * Decimal(allocation.weight_pct) / 100).quantize(FEN, rounding=ROUND_FLOOR)
+            if capital < FEN:
+                raise LedgerError("backtest_allocation_too_small", 422)
+            data, params = replay_inputs(conn, allocation, capital)
+            inputs.append((allocation, capital, data, params))
+            residual -= capital
+
+    totals = {}
+    components = []
+    total_fees = ZERO
+    for allocation, capital, data, params in inputs:
+        replay = simulate(data, params)
+        rows, metrics = replay["equity"], replay["metrics"]
+        days = [row["trade_date"] for row in rows]
+        if not totals:
+            totals = dict.fromkeys(days, residual)
+        elif days != list(totals):
+            raise LedgerError("backtest_period_mismatch", 422)
+        for row in rows:
+            totals[row["trade_date"]] += Decimal(row["equity_cny"])
+        total_fees += Decimal(metrics["total_fees_cny"])
+        gain = Decimal(metrics["ending_equity_cny"]) - capital
+        components.append({
+            **allocation.model_dump(), "market": data.market, "code": data.code,
+            "strategy": params.strategy, "initial_cash_cny": fmt(capital),
+            "ending_equity_cny": metrics["ending_equity_cny"], "total_return_pct": metrics["total_return_pct"],
+            "total_fees_cny": metrics["total_fees_cny"], "fill_count": metrics["fill_count"],
+            "blocked_count": metrics["blocked_count"], "contribution_pct": pct(gain, initial),
+        })
+    peak, worst = initial, ZERO
+    equity = []
+    for day, value in totals.items():
+        peak = max(peak, value)
+        drawdown = (peak - value) / peak
+        worst = max(worst, drawdown)
+        equity.append({"trade_date": day, "equity_cny": fmt(value), "drawdown_pct": pct(drawdown, Decimal(1))})
+    ending = Decimal(equity[-1]["equity_cny"])
+    return {
+        "engine_version": "independent-accounts-v1", "components": components, "equity": equity,
+        "metrics": {"initial_cash_cny": fmt(initial), "residual_cash_cny": fmt(residual),
+                    "ending_equity_cny": fmt(ending), "total_fees_cny": fmt(total_fees),
+                    "total_return_pct": pct(ending - initial, initial), "max_drawdown_pct": pct(worst, Decimal(1))},
+    }

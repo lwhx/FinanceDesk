@@ -4,9 +4,9 @@ import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent,TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import type { EquityRow } from '../backtest'
+import type { CurveRow } from '../backtest'
 echarts.use([LineChart,GridComponent,TooltipComponent,CanvasRenderer])
-const props=defineProps<{data:EquityRow[];mode:'equity'|'drawdown';dark:boolean}>()
+const props=defineProps<{data:CurveRow[];mode:'equity'|'drawdown';dark:boolean}>()
 const el=ref<HTMLDivElement>()
 let chart:echarts.ECharts|undefined,observer:ResizeObserver|undefined
 function render(){

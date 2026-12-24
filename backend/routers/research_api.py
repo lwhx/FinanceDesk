@@ -12,6 +12,8 @@ from sqlalchemy.exc import OperationalError
 
 from ..archive import publish
 from ..backtest import (
+    PortfolioRun,
+    simulate_portfolio,
     CSVInput,
     DatasetInput,
     RunInput,
@@ -502,6 +504,11 @@ def backtest_history(
 @router.post("/api/v1/backtests/runs", dependencies=[Depends(require_session), Depends(browser_write)])
 def backtest_create(body: RunInput, ctx: AppContext = Depends(get_ctx)):
     return run_backtest(ctx.engine, body)
+
+
+@router.post("/api/v1/backtests/portfolio", dependencies=[Depends(require_session), Depends(browser_write)])
+def backtest_portfolio(body: PortfolioRun, ctx: AppContext = Depends(get_ctx)):
+    return simulate_portfolio(ctx.engine, body)
 
 
 @router.get("/api/v1/backtests/runs/{identity}", dependencies=[Depends(require_session)])
