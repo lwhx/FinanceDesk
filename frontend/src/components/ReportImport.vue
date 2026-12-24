@@ -3,6 +3,7 @@ import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, type Receipt } from '../api'
 import ReportQuality from './ReportQuality.vue'
+import { sessionTitle } from '../marketSessions'
 
 const busy = ref(false)
 const error = ref('')
@@ -52,7 +53,7 @@ async function save() {
   <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }}</n-alert>
   <template v-if="receipt">
-    <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}}</strong>
+    <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}} · {{sessionTitle(receipt.report_type)}}</strong>
       {{pending?'预检通过，尚未入库':receipt.success?'已处理':'未入库'}} · {{status[receipt.projected_status||receipt.status]||receipt.status}}
       <span v-if="receipt.version">V{{receipt.version}}</span></p>
     <ReportQuality :quality="receipt.quality"/>

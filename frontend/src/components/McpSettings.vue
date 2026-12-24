@@ -216,7 +216,7 @@ onMounted(() => void load())
           <n-input v-model:value="config.public_url" placeholder="https://desk.example.com/mcp" />
           <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
         </div>
-        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），支持独立 Bearer Token 和 OAuth 访问令牌，不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。</small>
+        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），支持独立 Bearer Token 和 OAuth 访问令牌，不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。通过 <code>report_type</code> 指定盘前 <code>pre_market</code>、盘中 <code>intraday</code> 或盘后 <code>post_market</code>。省略时沿用盘后归档。</small>
       </div>
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存 MCP 设置</n-button>

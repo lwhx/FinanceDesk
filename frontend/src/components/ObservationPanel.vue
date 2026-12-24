@@ -2,11 +2,15 @@
 import { ref,computed,watch,onMounted,onBeforeUnmount } from 'vue'
 import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
 import { api } from '../api'
+import SessionTabs from './SessionTabs.vue'
+import { sessionInfo, type MarketSession } from '../marketSessions'
 import { beijingToday,pnlClass } from '../portfolio'
 import { qualityLabels } from '../sections'
 import { directionLabels,timingLabels,horizonLabels,scoreLabels,scoreReasonLabels,minusDays,type Verification,type HorizonResult,type Observation } from '../observations'
-const props=defineProps<{fixedDate?:string;defaultDate?:string}>()
-const emit=defineEmits<{stock:[market:string,code:string,name:string];report:[date:string,version:number];history:[]}>()
+const props=defineProps<{fixedDate?:string;defaultDate?:string;session:MarketSession}>()
+const selected=ref(props.session)
+function changeSession(id:MarketSession){selected.value=id;void load(true)}
+const emit=defineEmits<{stock:[market:string,code:string,name:string];report:[date:string,version:number,session:MarketSession];history:[]}>()
 const today=beijingToday(),start=ref(props.fixedDate||minusDays(props.defaultDate||today,29)),end=ref(props.fixedDate||props.defaultDate||today),asOf=ref(today)
 const kind=ref<'watch'|'research'>('watch'),market=ref('SZ'),code=ref(''),page=ref(0)
 const data=ref<Verification|null>(null),error=ref(''),busy=ref(false)
@@ -15,14 +19,14 @@ let sequence=0
 const rangeValid=computed(()=>!!start.value&&!!end.value&&!!asOf.value&&start.value<=end.value&&end.value<=asOf.value&&asOf.value<=today&&
   (Date.parse(end.value)-Date.parse(start.value))/86400000<=30&&(!code.value.trim()||/^[0-9]{6}$/.test(code.value.trim())))
 const activeQuery=ref('')
-function queryKey(){return JSON.stringify([start.value,end.value,asOf.value,kind.value,market.value,code.value.trim()])}
+function queryKey(){return JSON.stringify([selected.value,start.value,end.value,asOf.value,kind.value,market.value,code.value.trim()])}
 const stale=computed(()=>!!data.value&&activeQuery.value!==queryKey())
 const errorLabels:Record<string,string>={invalid_observation_range:'请选择有效日期范围（最多连续 31 个自然日，截至日期不能早于观点日期）。',invalid_symbol:'请输入正确市场和六位股票代码。',invalid_observation_kind:'未知观点类型。'}
 async function load(reset=false){
   if(reset)page.value=0
   if(!rangeValid.value||props.fixedDate===''){sequence++;busy.value=false;data.value=null;return}
   const seq=++sequence,requestedKey=queryKey();busy.value=true;error.value='';data.value=null
-  const q=new URLSearchParams({start_date:start.value,end_date:end.value,as_of:asOf.value,kind:kind.value,limit:String(limit),offset:String(page.value*limit)})
+  const q=new URLSearchParams({report_type:selected.value,start_date:start.value,end_date:end.value,as_of:asOf.value,kind:kind.value,limit:String(limit),offset:String(page.value*limit)})
   if(code.value.trim()){q.set('market',market.value);q.set('code',code.value.trim())}
   try{const result=await api<Verification>('/observations/verify?'+q);if(seq===sequence){data.value=result;activeQuery.value=requestedKey}}
   catch(e){if(seq===sequence){const msg=e instanceof Error?e.message:'查询失败';error.value=errorLabels[msg]||msg}}
@@ -41,9 +45,10 @@ function showStock(row:Observation){if(row.market&&row.code)emit('stock',row.mar
 function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}
 </script>
 <template>
+  <SessionTabs v-if="fixedDate===undefined" :active="selected" @select="changeSession"/>
   <n-card :title="fixedDate===undefined?'历史观点验证':'明日观察 · 后续表现'" class="panel">
     <template #header-extra><n-button v-if="fixedDate!==undefined" size="small" @click="emit('history')">历史观点验证</n-button></template>
-    <p class="muted">首版日报原始观点；统计报告日收盘至后续第 1、3、5、10、20 个交易日收盘的未复权价格变化，不是模拟成交收益，不含分红或交易费用。</p>
+    <p class="muted">取{{sessionInfo(selected).title}}首版观点，用正式盘后归档的未复权收盘价，统计报告日收盘至后续第 1、3、5、10、20 个交易日的价格变化。缺少收盘价时不使用盘中报价代替。</p>
     <form v-if="fixedDate!==''" class="verify-form" @submit.prevent="load(true)">
       <template v-if="fixedDate===undefined">
         <label>观点类型<select v-model="kind"><option value="watch">明日观察</option><option value="research">个股研究</option></select></label>
@@ -64,15 +69,15 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
       <div class="table-scroll"><table><thead><tr><th>周期</th><th>已统计</th><th>未到期</th><th>缺数据</th><th>不适用</th><th>一致 / 相反 / 持平</th><th>仅价格统计</th><th>方向一致率</th></tr></thead><tbody>
         <tr v-for="h in data.horizons" :key="h"><td>{{h}} 日</td><td>{{data.summary[String(h)].evaluated}}</td><td>{{data.summary[String(h)].not_due}}</td><td>{{data.summary[String(h)].missing}}</td><td>{{data.summary[String(h)].unsupported}}</td><td>{{data.summary[String(h)].match}} / {{data.summary[String(h)].opposite}} / {{data.summary[String(h)].flat}}</td><td>{{data.summary[String(h)].not_scored}}</td><td>{{data.summary[String(h)].hit_rate_pct===null?'—':data.summary[String(h)].hit_rate_pct+'%'}}</td></tr>
       </tbody></table></div>
-      <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅下一交易日 09:15 前实际归档、明确涨跌方向且声明无条件的观点参与；补录、条件性及方向不明确的观点仅统计价格。</p>
+      <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅在{{sessionInfo(selected).cutoff}} 前生成并入库、明确涨跌方向且声明无条件的观点参与。补录、条件性及方向不明确的观点仅统计价格。</p>
     </template>
   </n-card>
   <n-card v-if="data" title="原始观点与后续表现" class="panel">
     <div v-if="data.items.length">
       <article v-for="row in data.items" :key="row.id" class="observation-item">
         <header><div><div class="item-title"><button v-if="row.code&&row.market" class="text-link" @click="showStock(row)">{{row.name||row.code}} · {{row.market}}{{row.code}}</button><strong v-else>{{row.name|| (row.type==='sector'?'板块观察':'事件观察')}}</strong><n-tag size="small">{{directionLabels[row.direction]||row.direction}}</n-tag></div>
-          <div class="muted small">{{row.origin_date}} · 原始 V{{row.origin_version}} · {{qualityLabels[row.origin_quality]||row.origin_quality}}</div></div>
-          <div class="item-actions"><n-tag size="small" :type="row.timing==='on_time'?'success':'default'">{{timingLabels[row.timing]||row.timing}}</n-tag><n-button size="tiny" @click="emit('report',row.origin_date,row.origin_version)">原始日报</n-button></div></header>
+          <div class="muted small">{{row.origin_date}} · {{sessionInfo(selected).title}} · 原始 V{{row.origin_version}} · {{qualityLabels[row.origin_quality]||row.origin_quality}}</div></div>
+          <div class="item-actions"><n-tag size="small" :type="row.timing==='on_time'?'success':'default'">{{timingLabels[row.timing]||row.timing}}</n-tag><n-button size="tiny" @click="emit('report',row.origin_date,row.origin_version,selected)">原始日报</n-button></div></header>
         <div v-if="row.reason" class="reason">{{row.reason}}</div>
         <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
         <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span> · 入库 {{stamp(row.saved_at)}}</div>

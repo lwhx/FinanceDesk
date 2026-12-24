@@ -5,9 +5,11 @@ import { api, apiPut } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes } from '../monitor'
 
 const RULE_LABELS: Record<string, string> = {
-  report_missing: '日报超时未归档',
+  pre_market_missing: '盘前简报缺失',
+  intraday_missing: '开盘分析缺失',
+  report_missing: '盘后复盘缺失',
   calendar_missing: '交易日历缺失',
-  mcp_publish: 'MCP 最近投递失败',
+  mcp_publish: 'MCP 各时段投递失败',
   oauth_refresh: 'OAuth 连续刷新失败',
   oauth_expiring: 'OAuth 刷新期限不足 7 天',
   oauth_expired: 'OAuth 授权已过期',
@@ -19,6 +21,8 @@ const RULE_LABELS: Record<string, string> = {
 
 interface MonitorForm {
   enabled: boolean
+  pre_market_deadline: string
+  intraday_deadline: string
   report_deadline: string
   disk_used_pct: number
   min_free_mib: number
@@ -28,6 +32,8 @@ interface MonitorForm {
 const data = ref<MonitorStatus | null>(null)
 const form = ref<MonitorForm>({
   enabled: true,
+  pre_market_deadline: '09:15',
+  intraday_deadline: '10:15',
   report_deadline: '21:30',
   disk_used_pct: 90,
   min_free_mib: 512,
@@ -41,22 +47,23 @@ const testing = ref('')
 const activeOnly = ref(true)
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
+const loaded=ref(false)
 
 const stale = computed(() => !data.value?.last_check || Date.now() / 1000 - data.value.last_check > 180)
 const incidents = computed(() => data.value?.incidents.filter(x => !activeOnly.value || x.state === 'active') || [])
 function state(s: string) { return stateLabels[s] || s }
 
-async function load() {
+async function load(statusOnly=false) {
   if (busy.value || disposed) return
   busy.value = true
   try {
     const [value, cfg] = await Promise.all([
       api<MonitorStatus>('/monitor'),
-      api<MonitorForm>('/settings/monitor'),
+      statusOnly && loaded.value ? null : api<MonitorForm>('/settings/monitor'),
     ])
     if (!disposed) {
       data.value = value
-      form.value = cfg
+      if(cfg){form.value = cfg;loaded.value = true}
       error.value = ''
     }
   } catch (e) {
@@ -76,6 +83,8 @@ async function saveMonitor() {
   try {
     form.value = await apiPut<MonitorForm>('/settings/monitor', {
       enabled: form.value.enabled,
+      pre_market_deadline: form.value.pre_market_deadline.trim(),
+      intraday_deadline: form.value.intraday_deadline.trim(),
       report_deadline: form.value.report_deadline.trim(),
       disk_used_pct: Number(form.value.disk_used_pct),
       min_free_mib: Number(form.value.min_free_mib),
@@ -99,7 +108,7 @@ async function test(channel: string) {
     await api('/monitor/test/' + encodeURIComponent(channel), {})
     if (!disposed) {
       notice.value = '测试消息已入队，请查看下方通知记录。平台受理不等于手机已收到。'
-      await load()
+      await load(true)
     }
   } catch (e) {
     if (!disposed) error.value = errorLabel(e instanceof Error ? e.message : '启动测试失败')
@@ -110,7 +119,7 @@ async function test(channel: string) {
 
 onMounted(() => {
   void load()
-  timer = setInterval(() => void load(), 15000)
+  timer = setInterval(() => void load(true), 15000)
 })
 onBeforeUnmount(() => {
   disposed = true
@@ -120,7 +129,7 @@ onBeforeUnmount(() => {
 
 <template>
   <n-card title="系统健康" class="panel">
-    <template #header-extra><n-button size="small" :loading="busy" @click="load">刷新状态</n-button></template>
+    <template #header-extra><n-button size="small" :loading="busy" @click="load(true)">刷新状态</n-button></template>
     <n-alert v-if="error" type="error" :show-icon="false">{{ error }}</n-alert>
     <n-alert v-if="notice" type="success" :show-icon="false">{{ notice }}</n-alert>
     <template v-if="data">
@@ -132,15 +141,15 @@ onBeforeUnmount(() => {
         <div><span>当前异常</span><strong>{{ data.active_count }}</strong><small>{{ data.enabled && !stale && !data.last_error ? '最近检查结果' : '历史记录，状态待确认' }}</small></div>
         <div><span>磁盘已用</span><strong>{{ data.disk?.used_pct == null ? '—' : data.disk.used_pct + '%' }}</strong><small>阈值 {{ data.disk_used_threshold_pct }}%</small></div>
         <div><span>磁盘可用</span><strong>{{ bytes(data.disk?.free_bytes) }}</strong><small>最低阈值 {{ data.min_free_mib }} MiB</small></div>
-        <div><span>最近日报交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>已归档记录，不代表数据完整</small></div>
-        <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>日报截止 {{ data.report_deadline }}</small></div>
+        <div><span>最近盘后交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>盘前 {{data.latest_by_session.pre_market || '—'}} · 盘中 {{data.latest_by_session.intraday || '—'}}</small></div>
+        <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>盘后截止 {{ data.report_deadline }}</small></div>
       </div>
       <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。正常时不发送成功通知；应用或服务器完全宕机时须依赖外部监控。</p>
     </template>
     <div v-else-if="busy" class="empty">正在读取状态…</div>
   </n-card>
 
-  <n-card title="监控阈值与告警规则" class="panel">
+  <n-card v-if="loaded" title="监控阈值与告警规则" class="panel">
     <form class="cfg-form" @submit.prevent="saveMonitor">
       <label class="toggle-row">
         <input type="checkbox" v-model="form.enabled" />
@@ -148,7 +157,15 @@ onBeforeUnmount(() => {
       </label>
       <div class="three-col">
         <div class="field">
-          <label>日报投递截止时间（HH:MM）</label>
+          <label>盘前简报截止时间</label>
+          <n-input v-model:value="form.pre_market_deadline" placeholder="09:15" />
+        </div>
+        <div class="field">
+          <label>开盘分析截止时间</label>
+          <n-input v-model:value="form.intraday_deadline" placeholder="10:15" />
+        </div>
+        <div class="field">
+          <label>盘后复盘截止时间</label>
           <n-input v-model:value="form.report_deadline" placeholder="21:30" />
         </div>
         <div class="field">
@@ -161,6 +178,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="field">
+        <p class="muted small">使用站点时区 {{data?.timezone || 'Asia/Shanghai'}}。盘前和盘中缺报检查默认关闭，请在投递任务就绪后勾选。修改截止时间不会创建或变更投递任务。</p>
         <label>启用的告警检查规则</label>
         <div class="rules-grid">
           <label v-for="(label, key) in RULE_LABELS" :key="key" class="rule-item">

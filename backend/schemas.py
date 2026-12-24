@@ -13,6 +13,7 @@ SECTION_NAMES = (
 )
 STOCK_SECTIONS = ("portfolio_snapshot", "announcements", "dragon_tiger_list",
                   "stock_daily", "stock_research")
+ReportType = Literal["daily_market", "pre_market", "intraday", "post_market"]
 Status = Literal["verified", "partial", "pending", "unverified", "failed", "not_applicable"]
 Record = dict[str, JsonValue]
 
@@ -44,7 +45,9 @@ class Quality(StrictModel):
 
 class DailyReport(StrictModel):
     schema_version: Literal["1.0"] = "1.0"
-    report_type: Literal["daily_market"] = "daily_market"
+    report_type: ReportType = Field(default="daily_market", description=(
+        "Beijing time: pre_market 09:00, intraday 10:00, post_market 20:30. "
+        "Legacy daily_market shares the post_market archive."))
     trade_date: date
     timezone: Literal["Asia/Shanghai"] = "Asia/Shanghai"
     generated_at: datetime

@@ -1,4 +1,4 @@
-"""Independent test archive. Only explicit boolean markers identify test data."""
+"""Market sessions with separate test archives and a legacy closing-report alias."""
 import hashlib
 
 from sqlalchemy import and_, case, delete, exists, func, insert, literal, select, update
@@ -7,6 +7,27 @@ from .db import legacy_tests as pending, reports, stock_refs, versions
 
 LIVE = "daily_market"
 TEST = "daily_market_test"
+
+
+SESSIONS = ("pre_market", "intraday", "post_market")
+SESSION_NAMES = {"pre_market": "盘前简报", "intraday": "开盘分析", "post_market": "盘后复盘日报"}
+
+
+def session_name(kind):
+    return "post_market" if kind == LIVE else kind
+
+
+def storage_key(kind, test=False):
+    # The legacy key also keeps existing foreign keys and historical hashes valid.
+    key = LIVE if kind == "post_market" else kind
+    return key + "_test" if test else key
+
+
+def log_session(payload):
+    if not isinstance(payload, dict):
+        return "unknown"
+    kind = session_name(payload.get("report_type", LIVE))
+    return kind if kind in SESSIONS else "unknown"
 
 
 def test_marker(payload):
@@ -35,6 +56,17 @@ current = case((flagged(reports.c.trade_date, reports.c.latest_version), last_li
 live_reports = select(reports.c.trade_date, reports.c.report_type,
                       current.label("latest_version")).where(
     reports.c.report_type == LIVE, current.is_not(None)).subquery("live_reports")
+
+
+# Closing-only readers (valuation, prices, period reports) keep using live_reports
+# and live_versions. Only browsing and opinion selection span multiple sessions.
+formal_reports = select(live_reports).union_all(
+    select(reports).where(reports.c.report_type.in_(("pre_market", "intraday")))
+).subquery("formal_reports")
+formal_versions = select(versions).where(
+    versions.c.report_type.in_(("pre_market", "intraday")) |
+    ((versions.c.report_type == LIVE) & ~flagged(versions.c.trade_date, versions.c.version))
+).subquery("formal_versions")
 
 
 def preview(conn, day=None):

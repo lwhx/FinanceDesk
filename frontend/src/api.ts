@@ -1,13 +1,14 @@
+import type { MarketSession } from './marketSessions'
 export interface Quality {status:string; source_ids:string[]; note:string}
 export interface Report {
   trade_date:string; generated_at:string; report_type:string;
   data_quality:Record<string,Quality>; data_sources:unknown[];
   [key:string]:unknown
 }
-export interface ReportEnvelope {quality:ReportQuality;is_test:boolean;version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
-export interface ReportIndex {trade_date:string; report_type:string; latest_version:number}
+export interface ReportEnvelope {report_type:MarketSession;quality:ReportQuality;is_test:boolean;version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
+export interface ReportIndex {trade_date:string; report_type:MarketSession; latest_version:number}
 export interface Stock {market:string;code:string;name:string}
-export interface StockEntry {trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
+export interface StockEntry {report_type:MarketSession;trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
 export class ApiError extends Error {constructor(public status:number, public detail:string){super(detail)}}
 let sessionGeneration=0
 // Ignore a delayed unauthorized response from a previous login.
@@ -34,6 +35,8 @@ export function apiPut<T>(path:string,body:unknown):Promise<T>{
 
 type Coverage = { total: number; usable: number }
 export interface ReportQuality {
+  session: MarketSession
+  closing_archive:boolean
   modules: Record<string,string>
   counts: Record<string,number>
   statistics: {
@@ -46,6 +49,7 @@ export interface ReportQuality {
   warnings: string[]
 }
 export interface Receipt {
+  report_type: MarketSession
   trade_date: string
   success: boolean
   status: string

@@ -239,12 +239,12 @@ def test_restored_notification_queue_cannot_resend(config,db,tmp_path):
         assert conn.execute(select(notification_batches.c.status)).scalar_one()=="sending"
 
 
-@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports"])
+@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports", "0011_market_sessions"])
 def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path, revision):
     engine, path = db
     with engine.begin() as conn:
         conn.exec_driver_sql("UPDATE alembic_version SET version_num=?", (revision,))
-        if revision == "0010_reliable_reports":
+        if revision >= "0010_reliable_reports":
             conn.exec_driver_sql("INSERT INTO oauth_events(occurred_at,event) VALUES (123,'configured')")
         conn.exec_driver_sql("INSERT INTO oauth_clients VALUES ('fixture','issuer','redirect','hash')")
         conn.exec_driver_sql("""INSERT INTO oauth_credentials (digest,kind,family,expires,scope)
@@ -255,7 +255,7 @@ def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path, re
     restore_to_file(config, name, restored, transport=dav.transport)
     with sqlite3.connect(restored) as conn:
         assert check_database(conn) == revision
-        if revision == "0010_reliable_reports":
+        if revision >= "0010_reliable_reports":
             assert conn.execute("SELECT count(*) FROM oauth_events").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM reports").fetchone()[0] == 1
         for table in ("oauth_clients", "oauth_credentials"):

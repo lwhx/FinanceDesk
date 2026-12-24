@@ -4,6 +4,7 @@ from collections import Counter
 from .period_reports import daily_flow, series_id, percent, identifier, turnover_value
 from .portfolio import closes, archive_quantities
 from .schemas import SECTION_NAMES
+from .report_spaces import session_name, test_marker
 
 
 def assess(payload):
@@ -44,16 +45,21 @@ def assess(payload):
             problems.append("market_funds.invalid_turnover")
         if "net_inflow_cny" in funds and not stats["net_inflow"]:
             problems.append("market_funds.invalid_net_inflow")
-    prices = closes(payload, day)
-    stocks = {(r["market"], r["code"]) for name in ("stock_daily", "portfolio_snapshot")
-              for r in payload[name]}
-    usable = sum(len(values) == 1 for values in prices.values())
-    stats["closes"] = {"total": len(stocks), "usable": usable}
-    if len(prices) < len(stocks):
-        problems.append("closes.missing")
-    if usable < len(prices):
-        problems.append("closes.conflict")
-    if payload["portfolio_snapshot"] and archive_quantities(payload) is None:
-        problems.append("portfolio_snapshot.invalid")
-    return {"modules": modules, "counts": dict(Counter(modules.values())),
+    session = session_name(payload.get("report_type", "daily_market"))
+    # Early reports can carry quotes and reference prices. They never supply an EOD close.
+    stats["closes"] = {"total": 0, "usable": 0}
+    if session == "post_market":
+        prices = closes(payload, day)
+        stocks = {(r["market"], r["code"]) for name in ("stock_daily", "portfolio_snapshot")
+                  for r in payload[name]}
+        usable = sum(len(values) == 1 for values in prices.values())
+        stats["closes"] = {"total": len(stocks), "usable": usable}
+        if len(prices) < len(stocks):
+            problems.append("closes.missing")
+        if usable < len(prices):
+            problems.append("closes.conflict")
+        if payload["portfolio_snapshot"] and archive_quantities(payload) is None:
+            problems.append("portfolio_snapshot.invalid")
+    return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
+            "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "warnings": problems}

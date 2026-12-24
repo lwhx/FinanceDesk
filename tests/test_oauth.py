@@ -235,3 +235,39 @@ def test_mcp_preview_quality_and_test_partition(web, engine):
     assert send()["status"] == "created" and send()["status"] == "duplicate"
     with engine.connect() as conn:
         assert conn.scalars(select(logs.c.is_test)).all() == [1, 1]
+
+
+def test_refresh_between_independent_sessions_and_retries(web, engine):
+    from backend.db import logs
+    auth = (oauth.CLIENT, configure(web))
+    creds = web.post("/oauth/token", auth=auth, data=grant(web)).json()
+
+    def send(name, dry_run=False, invalid=False):
+        data = report(report_type=name).model_dump(mode="json")
+        if invalid:
+            data.pop("market_summary")
+        body = {"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                "params": {"name": "publish_daily_report", "arguments": {"report": data, "dry_run": dry_run}}}
+        headers = {"Authorization": "Bearer "+creds["access_token"], "Accept":"application/json, text/event-stream"}
+        result = web.post("/mcp", headers=headers, json=body).json()["result"]
+        if invalid:
+            assert result["isError"]
+            return
+        return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+    for session in ("pre_market", "intraday", "post_market"):
+        assert send(session, dry_run=True)["projected_status"]=="created"
+        result = send(session)
+        assert result["status"] == "created" and result["report_type"] == session
+        assert result["version"] == 1 and result["quality"]["session"]==session
+        creds = web.post("/oauth/token", auth=auth, data={"grant_type":"refresh_token",
+                         "refresh_token":creds["refresh_token"]}).json()
+        assert send(session)["status"] == "duplicate"
+    assert send("daily_market")["status"] == "duplicate"
+    send("intraday",dry_run=True,invalid=True)
+    send("pre_market",invalid=True)
+    with engine.connect() as conn:
+        rows = conn.execute(select(logs.c.report_type,logs.c.status).order_by(logs.c.id)).all()
+        assert len(rows)==8
+        assert rows[-2:] == [("post_market","duplicate"),("pre_market","rejected")]
+    assert web.get(SETTINGS + "/activity").json()["refresh_count"] == 3

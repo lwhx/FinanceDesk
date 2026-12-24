@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NCard, NTag } from 'naive-ui'
+import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
 import { labels, qualityLabels } from '../sections'
 
@@ -8,11 +9,10 @@ const props = defineProps<{ quality: ReportQuality }>()
 const coverage = computed(() => {
   const s = props.quality.statistics
   const fraction = (counts: { usable:number; total:number }) => counts.total ? counts.usable + ' / ' + counts.total : '无数据'
-  return [
-    ['指数', fraction(s.market_indices)], ['板块', fraction(s.sector_rankings)],
-    ['收盘价', fraction(s.closes)], ['成交额', s.turnover ? '可用' : '不可用'],
-    ['净流入', s.net_inflow ? '可用' : '不可用'],
-  ]
+  const items = [['指数', fraction(s.market_indices)], ['板块', fraction(s.sector_rankings)]]
+  if (props.quality.session==='post_market') items.push(['收盘价', fraction(s.closes)])
+  items.push(['成交额', s.turnover ? '可用' : '不可用'],['净流入', s.net_inflow ? '可用' : '不可用'])
+  return items
 })
 const messages: Record<string,string> = {
   missing_id: '缺少稳定标识，板块可填 series_id 或同花顺行业代码 thscode',
@@ -36,7 +36,7 @@ function explain(code:string) {
   <n-card class="panel" size="small" title="日报质量与统计可用性">
     <template #header-extra><n-tag size="small" :type="quality.warnings.length?'warning':'default'">{{quality.counts.verified||0}} / {{Object.keys(quality.modules).length}} 项已核实</n-tag></template>
     <div class="coverage"><div v-for="[label,value] in coverage" :key="label"><small class="muted">{{ label }}</small><strong>{{ value }}</strong></div></div>
-    <p class="muted small">按报告来源声明检查单日统计条件。测试数据只作预览，不计入正式统计。</p>
+    <p class="muted small">{{sessionTitle(quality.session)}} · 按本时段来源声明检查字段。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code">{{ explain(code) }}</li></ul>
     <details><summary>查看各模块核实状态</summary>
       <dl class="facts"><template v-for="(value,key) in quality.modules" :key="key"><dt>{{ labels[key] }}</dt><dd>{{qualityLabels[value]}}</dd></template></dl>

@@ -1,8 +1,8 @@
-# FinanceDesk v0.2.1 · ChatGPT Pro OAuth
+# FinanceDesk v0.3.0 · ChatGPT Pro OAuth
 
 ## 升级与配置
 
-1. 升级前保存可恢复的数据库备份和原有 `FINANCEDESK_MASTER_KEY`。沿用原 Compose 配置、端口和数据目录，无新增必填环境变量。容器启动会执行 Alembic 升级，旧版 0008 数据库会先生成一份 `.pre-0009-*.bak`。从 0009 升级会生成 `.pre-0010-*.bak` 并保留现有连接，原 Bearer Token 继续有效。已配置 OAuth 的实例无需重新生成密钥。
+1. 升级前保存可恢复的数据库备份和原有 `FINANCEDESK_MASTER_KEY`。沿用原 Compose 配置、端口和数据目录，无新增必填环境变量。容器启动会执行 Alembic 升级，旧版 0008 数据库会先生成一份 `.pre-0009-*.bak`。从 0009 升级会生成 `.pre-0010-*.bak` 并保留现有连接，原 Bearer Token 继续有效。从 0010 升级生成 `.pre-0011-*.bak`。已配置 OAuth 的实例无需重新生成密钥，三个时段共用原有写入授权。
 2. 在「系统管理 → 基础设置」保存公网 HTTPS 访问地址，例如 `https://desk.example.com`，不加路径。反向代理透传 Host，转发 `/.well-known/`、`/oauth/`、`/mcp` 和网页到同一实例。不要缓存这些请求，不记录授权查询串、表单、Cookie、Authorization 或响应正文。禁止对外转发 `/internal/`。仅在可信代理覆盖转发头时设置 `TRUST_PROXY_HEADERS=1`。
 3. 进入「系统管理 → MCP 服务」，启用 MCP。在「ChatGPT Pro · OAuth 授权」确认回调地址，输入本站管理员密码，点击「启用并生成密钥」。保存仅显示一次的 Client Secret。无需复用行情服务密钥。
 4. 在 ChatGPT 创建 MCP 连接，选择 OAuth 和预先注册的客户端，填写下表。若管理页面显示专属回调地址，按其完整地址更新后使用新生成的密钥。

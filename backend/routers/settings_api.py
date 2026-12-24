@@ -81,6 +81,8 @@ class NotifySettingsUpdate(BaseModel):
 class MonitorSettingsUpdate(BaseModel):
     enabled: bool | None = None
     report_deadline: str | None = Field(default=None, max_length=10)
+    pre_market_deadline: str | None = Field(default=None, max_length=10)
+    intraday_deadline: str | None = Field(default=None, max_length=10)
     disk_used_pct: int | None = None
     min_free_mib: int | None = None
     rules: dict[str, bool] | None = None
@@ -389,6 +391,8 @@ def put_monitor_settings(body: MonitorSettingsUpdate, ctx: AppContext = Depends(
     return ctx.settings_store.update_monitor(
         enabled=body.enabled,
         report_deadline=body.report_deadline,
+        pre_market_deadline=body.pre_market_deadline,
+        intraday_deadline=body.intraday_deadline,
         disk_used_pct=body.disk_used_pct,
         min_free_mib=body.min_free_mib,
         rules=body.rules,

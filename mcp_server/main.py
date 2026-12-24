@@ -55,7 +55,8 @@ def create_mcp_app(
     @mcp.tool()
     async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
         """Archive a daily report. Use dry_run=true to check without saving.
-        Set report.is_test=true for test data. Returns quality counts, never holdings."""
+        Use report.report_type pre_market (09:00), intraday (10:00) or post_market
+        (20:30, also daily_market) in Beijing time. Set report.is_test=true for test data. Returns quality counts, never holdings."""
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -101,7 +102,7 @@ def create_mcp_app(
                         "version",
                         "report_url",
                         "error_code",
-                        "retryable", "is_test", "quality", "dry_run", "projected_status",
+                        "retryable", "is_test", "report_type", "quality", "dry_run", "projected_status",
                     )
                 }
             return {

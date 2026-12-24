@@ -3,8 +3,12 @@ import { onMounted, ref } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api, type ReportEnvelope, type ReportIndex } from '../api'
 import ReportQuality from './ReportQuality.vue'
+import SessionTabs from './SessionTabs.vue'
+import { sessionInfo, type MarketSession } from '../marketSessions'
 
 interface Plan { trade_date:string; versions:number[]; confirmation:string }
+const query=new URLSearchParams(location.search)
+const session=ref<MarketSession>(query.get('test')==='1'?sessionInfo(query.get('report_type')).id:'post_market')
 const plans = ref<Plan[]>([])
 const rows = ref<ReportIndex[]>([])
 const detail = ref<ReportEnvelope>()
@@ -23,19 +27,28 @@ async function open(date:string, v='') {
   day.value = date
   detail.value = undefined
   try {
-    const res = await api<ReportEnvelope>('/reports/'+encodeURIComponent(date)+'?test=true'+(v?'&version='+encodeURIComponent(v):''))
+    const res = await api<ReportEnvelope>('/reports/'+encodeURIComponent(date)+'?test=true&report_type='+session.value+(v?'&version='+encodeURIComponent(v):''))
     detail.value = res
     version.value = String(res.version)
-    history.replaceState(null,'','?test=1&date='+encodeURIComponent(date)+'&version='+res.version)
+    history.replaceState(null,'','?test=1&report_type='+session.value+'&date='+encodeURIComponent(date)+'&version='+res.version)
   } catch { error.value = '测试报告不存在，请核对日期、版本或待迁移记录。' }
   finally { busy.value = false }
+}
+async function selectSession(id:MarketSession) {
+  session.value=id
+  page.value=0
+  detail.value=undefined
+  day.value=version.value=message.value=''
+  rows.value=[]
+  history.replaceState(null,'','?test=1&report_type='+id)
+  await load()
 }
 async function load() {
   busy.value = true
   error.value = ''
   try {
     const [pending, list] = await Promise.all([api<Plan[]>('/test-migrations'),
-      api<ReportIndex[]>('/reports?test=true&limit=51&offset='+page.value*size)])
+      api<ReportIndex[]>('/reports?test=true&report_type='+session.value+'&limit=51&offset='+page.value*size)])
     plans.value = pending
     rows.value = list
   } catch { error.value = '加载失败，请刷新重试。' }
@@ -49,6 +62,7 @@ async function move(plan: Plan) {
     await api('/test-migrations',{ trade_date:plan.trade_date, confirmation:plan.confirmation })
     message.value = '迁移完成，已保留原始日报、时间和版本号。'
     emit('migrated')
+    page.value=0
     await load()
     await open(plan.trade_date)
   } catch { error.value = '迁移未完成，请刷新预览并检查是否存在版本冲突。' }
@@ -58,7 +72,7 @@ function download() {
   const url = URL.createObjectURL(new Blob([JSON.stringify(detail.value?.report,null,2)],{type:'application/json'}))
   const a = document.createElement('a')
   a.href = url
-  a.download = 'financedesk-test-'+day.value+'-v'+version.value+'.json'
+  a.download = 'financedesk-test-'+day.value+'-'+session.value+'-v'+version.value+'.json'
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
@@ -69,17 +83,18 @@ onMounted(async()=>{
 })
 </script>
 <template>
+  <SessionTabs :active="session" :disabled="busy" @select="selectSession"/>
   <n-alert type="info">测试版单独编号，仅用于联调。系统管理中导入或 MCP 投递时设置 is_test 为 true。</n-alert>
   <n-alert v-if="error" type="error">{{error}}</n-alert>
   <n-alert v-if="message" type="success">{{message}}</n-alert>
-  <n-card v-if="plans.length" class="panel" title="历史测试报告迁移预览">
+  <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
     <p>以下版本已按原文中的测试标记暂停参与正式统计。请按日期确认，迁移后该日恢复接收新报告。</p>
     <div v-for="p in plans" :key="p.trade_date" class="table-tools">
       <strong>{{p.trade_date}}</strong><span>V{{p.versions.join('、V')}}</span>
       <n-button :disabled="busy" size="small" @click="move(p)">确认迁移</n-button>
     </div>
   </n-card>
-  <n-card class="panel" title="测试日报">
+  <n-card class="panel" :title="sessionInfo(session).title+' · 测试日报'">
     <template #header-extra><n-button size="small" :disabled="busy" @click="load">刷新</n-button></template>
     <div class="table-tools">
       <select aria-label="测试日期" v-model="day" :disabled="busy" @change="open(day)">
