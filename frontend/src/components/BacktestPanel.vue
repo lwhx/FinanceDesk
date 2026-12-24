@@ -3,7 +3,8 @@ import { ref,computed,onMounted,onBeforeUnmount } from 'vue'
 import { NCard,NButton,NAlert } from 'naive-ui'
 import { api } from '../api'
 import { amount,pnlClass } from '../portfolio'
-import { csvHeader,errorMessage,reasonLabels,type Dataset,type RunRecord,type Page,type RunParameters,type RunEnvelope } from '../backtest'
+import BacktestPortfolio from "./BacktestPortfolio.vue"
+import { strategyLabels,csvHeader,errorMessage,reasonLabels,type Dataset,type RunRecord,type Page,type RunParameters,type RunEnvelope } from '../backtest'
 import BacktestChart from './BacktestChart.vue'
 const props=defineProps<{dark:boolean}>()
 const emit=defineEmits<{stock:[market:string,code:string,name:string]}>()
@@ -12,14 +13,14 @@ const datasetMore=ref(false),historyMore=ref(false),selected=ref<Dataset|null>(n
 const busy=ref(false),listBusy=ref(false),error=ref(''),notice=ref(''),disposed=ref(false)
 const market=ref('SZ'),code=ref(''),name=ref(''),source=ref(''),basis=ref('unadjusted'),attested=ref(false),format=ref<'csv'|'json'>('csv')
 const file=ref<File|null>(null),fileEl=ref<HTMLInputElement>()
-const params=ref<Omit<RunParameters,'dataset_id'>>({start_date:'',end_date:'',fast_window:5,slow_window:20,
+const params=ref<Omit<RunParameters,'dataset_id'>>({strategy:'sma',start_date:'',end_date:'',fast_window:5,slow_window:20,
  initial_cash_cny:'100000',allocation_pct:'100',commission_bps:'3',minimum_commission_cny:'5',sell_tax_bps:'5',transfer_bps:'0.1',slippage_bps:'5'})
 const detailPage=ref(0),detailMode=ref<'fills'|'blocked'|'equity'>('fills'),size=30,listSize=30
 const resultCount=computed(()=>{const r=result.value?.result;if(!r)return 0;return detailMode.value==='fills'?r.fills.length:detailMode.value==='blocked'?r.blocked_orders.length:r.equity.length})
 const range=computed(()=>[detailPage.value*size,(detailPage.value+1)*size] as const)
 const valid=computed(()=>!!selected.value&&params.value.start_date>=selected.value.start_date&&params.value.end_date<=selected.value.end_date&&
- params.value.start_date<params.value.end_date&&Number.isInteger(params.value.fast_window)&&Number.isInteger(params.value.slow_window)&&
- params.value.fast_window>=2&&params.value.fast_window<=120&&params.value.slow_window<=250&&params.value.fast_window<params.value.slow_window)
+ params.value.start_date<params.value.end_date&&(params.value.strategy==='buy_hold'||(Number.isInteger(params.value.fast_window)&&Number.isInteger(params.value.slow_window)&&
+ params.value.fast_window>=2&&params.value.fast_window<=120&&params.value.slow_window<=250&&params.value.fast_window<params.value.slow_window)))
 const importReady=computed(()=>!!file.value&&attested.value&&(format.value==='json'||(/^[0-9]{6}$/.test(code.value)&&!!source.value.trim())))
 function choose(d:Dataset){selected.value=d;params.value.start_date=d.start_date;params.value.end_date=d.end_date}
 function selectFile(e:Event){file.value=(e.target as HTMLInputElement).files?.[0]||null}
@@ -53,7 +54,7 @@ async function run(){
  if(!valid.value||busy.value||!selected.value)return
  busy.value=true;error.value='';notice.value='';result.value=null;detailPage.value=0
  try{
-  const r=await api<RunEnvelope>('/backtests/runs',{...params.value,dataset_id:selected.value.id})
+  const r=await api<RunEnvelope>('/backtests/runs',{...params.value,...(params.value.strategy==='buy_hold'?{fast_window:5,slow_window:20}:{}),dataset_id:selected.value.id})
   if(disposed.value)return
   result.value=r;notice.value=r.status==='duplicate'?'已读取相同参数的历史回测。':'回测已完成并保存。';historyPage.value=0;await refresh()
  }catch(e){error.value=errorMessage(e)}finally{busy.value=false}
@@ -75,12 +76,12 @@ onMounted(()=>void refresh())
 onBeforeUnmount(()=>{disposed.value=true})
 </script>
 <template>
-  <n-alert type="info" :show-icon="false">仅本地模拟，首版为普通沪深 A 股单股票双均线策略。需导入连续交易日的行情、开盘可成交状态和明确价格口径；只接受经确认无公司行为的区间。不连接券商、不调用行情 API。</n-alert>
+  <n-alert type="info" :show-icon="false">仅本地模拟，支持普通沪深 A 股的三种策略和组合分析。需导入连续交易日的行情、开盘可成交状态和明确价格口径；只接受经确认无公司行为的区间。不连接券商、不调用行情 API。</n-alert>
   <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert><n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
   <n-card title="历史行情数据集" class="panel">
     <div class="bt-tools"><n-button size="small" :type="format==='csv'?'primary':'default'" @click="switchFormat('csv')">CSV 导入</n-button><n-button size="small" :type="format==='json'?'primary':'default'" @click="switchFormat('json')">JSON 导入</n-button><n-button size="small" @click="download(csvHeader+'\n','backtest-template.csv','text/csv;charset=utf-8')">CSV 表头模板</n-button></div>
     <form class="bt-form" @submit.prevent="upload">
-      <template v-if="format==='csv'"><label>市场<select v-model="market"><option>SH</option><option>SZ</option></select></label><label>六位股票代码<input v-model.trim="code" maxlength="6" required></label><label>名称<input v-model.trim="name" maxlength="150"></label><label>数据来源<input v-model.trim="source" maxlength="200" required></label><label>均线信号价格<select v-model="basis"><option value="unadjusted">未复权</option><option value="adjusted">同口径复权序列</option></select></label></template>
+      <template v-if="format==='csv'"><label>市场<select v-model="market"><option>SH</option><option>SZ</option></select></label><label>六位股票代码<input v-model.trim="code" maxlength="6" required></label><label>名称<input v-model.trim="name" maxlength="150"></label><label>数据来源<input v-model.trim="source" maxlength="200" required></label><label>信号价格<select v-model="basis"><option value="unadjusted">未复权</option><option value="adjusted">同口径复权序列</option></select></label></template>
       <label class="wide">行情文件<input ref="fileEl" type="file" :accept="format==='csv'?'.csv,text/csv':'.json,application/json'" @change="selectFile" required></label>
       <label class="wide check"><input type="checkbox" v-model="attested">我已核对数据来源、交易日和区间内无分红送转等公司行为；开盘/收盘/涨跌停价均为实际未复权价格。</label>
       <p class="muted small wide">最多 5000 个交易日。显式停牌行无价格；不能用遗漏日期代替停牌。CSV 必须包含指定表头，JSON 须包含证券、来源、口径、公司行为声明及 bars。完整字段见 docs/BACKTEST.md。</p>
@@ -89,21 +90,22 @@ onBeforeUnmount(()=>{disposed.value=true})
     <div v-if="datasets.length" class="table-scroll capped"><table><thead><tr><th>证券</th><th>数据区间</th><th>记录数</th><th>来源 / 信号价格</th><th>选择</th></tr></thead><tbody><tr v-for="d in datasets" :key="d.id"><td>{{d.name||d.code}} · {{d.market}}{{d.code}}</td><td>{{d.start_date}} 至 {{d.end_date}}</td><td>{{d.bar_count}}</td><td>{{d.source}}<div class="muted small">{{d.signal_basis}} · {{d.id.slice(0,12)}}</div></td><td><n-button size="tiny" :type="selected?.id===d.id?'primary':'default'" @click="choose(d)">{{selected?.id===d.id?'已选择':'选择'}}</n-button></td></tr></tbody></table></div>
     <div v-else class="empty">暂无行情数据集</div><div class="pager"><n-button size="small" :disabled="datasetPage===0||listBusy" @click="datasetPage--;refresh()">上一页</n-button><span>第 {{datasetPage+1}} 页</span><n-button size="small" :disabled="!datasetMore||listBusy" @click="datasetPage++;refresh()">下一页</n-button></div>
   </n-card>
-  <n-card title="双均线策略参数" class="panel">
+  <n-card title="策略参数" class="panel">
     <p class="muted" v-if="selected">当前数据集：{{selected.name||selected.code}} · {{selected.market}}{{selected.code}} · {{selected.id.slice(0,12)}}</p><p v-else class="muted">请先导入并选择数据集。</p>
     <form class="bt-form" @submit.prevent="run">
+      <label class="wide">策略<select v-model="params.strategy"><option v-for="(label,key) in strategyLabels" :key="key" :value="key">{{label}}</option></select></label>
       <label>开始日期<input type="date" v-model="params.start_date" :min="selected?.start_date" :max="selected?.end_date" required></label><label>结束日期<input type="date" v-model="params.end_date" :min="selected?.start_date" :max="selected?.end_date" required></label>
-      <label>快均线（日）<input type="number" v-model.number="params.fast_window" min="2" max="120" step="1" required></label><label>慢均线（日）<input type="number" v-model.number="params.slow_window" min="3" max="250" step="1" required></label>
+      <template v-if="params.strategy!=='buy_hold'"><label>{{params.strategy==='sma'?'快均线':'退出窗口'}}（日）<input type="number" v-model.number="params.fast_window" min="2" max="120" step="1" required></label><label>{{params.strategy==='sma'?'慢均线':'突破窗口'}}（日）<input type="number" v-model.number="params.slow_window" min="3" max="250" step="1" required></label></template>
       <label>初始资金（元）<input v-model="params.initial_cash_cny" inputmode="decimal" required></label><label>现金使用比例（%）<input v-model="params.allocation_pct" inputmode="decimal" required></label>
       <label>佣金（bp）<input v-model="params.commission_bps" inputmode="decimal" required></label><label>最低佣金（元）<input v-model="params.minimum_commission_cny" inputmode="decimal" required></label><label>卖出税费（bp）<input v-model="params.sell_tax_bps" inputmode="decimal" required></label><label>过户费（bp）<input v-model="params.transfer_bps" inputmode="decimal" required></label><label>模拟滑点（bp）<input v-model="params.slippage_bps" inputmode="decimal" required></label>
-      <p class="muted small wide">1 bp = 0.01%。费率为可调整的模拟参数，不是对当前或历史实际税费的确认。快线高于慢线时空仓产生买入信号，快线不高于慢线时持仓产生卖出信号；仅下一个交易日开盘尝试成交，失败取消，后续收盘重新判断。</p>
+      <p class="muted small wide"><template v-if="params.strategy==='sma'">快线高于慢线时买入，快线不高于慢线时卖出。</template><template v-else-if="params.strategy==='breakout'">收盘价严格突破此前长窗口最高收盘价时买入，跌破此前短窗口最低收盘价时卖出。</template><template v-else>首次有效收盘后发出买入信号，成交后持有至期末。</template>仅在次一交易日开盘尝试成交，失败取消，后续收盘重新判断。费率为可调模拟参数，1 bp = 0.01%。</p>
       <div class="wide"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="!valid">运行并保存回测</n-button></div>
     </form>
   </n-card>
   <template v-if="result">
     <n-card title="回测结果" class="panel"><template #header-extra><n-button size="small" @click="exportResult">导出 JSON</n-button></template>
       <p><button class="text-link" @click="emit('stock',result.result.dataset.market,result.result.dataset.code,result.result.dataset.name)">{{result.result.dataset.name||result.result.dataset.code}} · {{result.result.dataset.market}}{{result.result.dataset.code}}</button> · {{result.result.parameters.start_date}} 至 {{result.result.parameters.end_date}}</p>
-      <p class="muted small">数据集 {{result.result.parameters.dataset_id.slice(0,12)}} · 引擎 {{result.result.engine_version}} · 均线 {{result.result.parameters.fast_window}} / {{result.result.parameters.slow_window}} 日</p>
+      <p class="muted small">数据集 {{result.result.parameters.dataset_id.slice(0,12)}} · 引擎 {{result.result.engine_version}} · {{strategyLabels[result.result.parameters.strategy||'sma']}} <span v-if="result.result.parameters.strategy!=='buy_hold'"> · {{result.result.parameters.fast_window}} / {{result.result.parameters.slow_window}} 日</span></p>
       <div class="bt-kpis"><div><span>模拟总收益率</span><strong :class="pnlClass(result.result.metrics.total_return_pct)">{{pct(result.result.metrics.total_return_pct)}}</strong></div><div><span>最大收盘回撤</span><strong>{{pct(result.result.metrics.max_drawdown_pct)}}</strong></div><div><span>期末权益（元）</span><strong>{{amount(result.result.metrics.ending_equity_cny)}}</strong></div><div><span>已平仓胜率</span><strong>{{pct(result.result.metrics.win_rate_pct)}}</strong></div><div><span>已实现盈亏（元）</span><strong :class="pnlClass(result.result.metrics.realized_pnl_cny)">{{amount(result.result.metrics.realized_pnl_cny)}}</strong></div><div><span>未实现盈亏（元）</span><strong :class="pnlClass(result.result.metrics.unrealized_pnl_cny)">{{amount(result.result.metrics.unrealized_pnl_cny)}}</strong></div><div><span>累计费用（元）</span><strong>{{amount(result.result.metrics.total_fees_cny)}}</strong></div><div><span>期末持仓（股）</span><strong>{{amount(result.result.metrics.ending_quantity)}}</strong></div></div>
       <p class="muted small">成交 {{result.result.metrics.fill_count}} 笔；平仓 {{result.result.metrics.closed_trades}} 次（赢 {{result.result.metrics.winning_trades}} / 亏 {{result.result.metrics.losing_trades}} / 平 {{result.result.metrics.flat_trades}}）；未成交 {{result.result.metrics.blocked_count}} 次；期末未执行信号 {{result.result.metrics.unexecuted_final_signal||'无'}}。</p>
       <p class="muted small">期末按收盘市值计价，不强制卖出；最大回撤按每日收盘权益计算，不含盘中回撤。开盘成交为基于导入标记的假设，不模拟盘口队列、实际流动性及分红送转，结果不等同真实交易。</p>
@@ -117,6 +119,7 @@ onBeforeUnmount(()=>{disposed.value=true})
       <div v-if="!resultCount" class="empty">暂无对应记录</div><div class="pager"><n-button size="small" :disabled="detailPage===0" @click="detailPage--">上一页</n-button><span>第 {{detailPage+1}} 页 · 共 {{resultCount}} 条</span><n-button size="small" :disabled="(detailPage+1)*size>=resultCount" @click="detailPage++">下一页</n-button></div>
     </n-card>
   </template>
+  <BacktestPortfolio :runs="history" :dark="props.dark"/>
   <n-card title="历史回测" class="panel"><template #header-extra><n-button size="small" :loading="listBusy" @click="refresh">刷新</n-button></template>
     <div v-if="history.length" class="table-scroll capped"><table><thead><tr><th>证券</th><th>区间</th><th>引擎版本</th><th>结果编号</th><th>操作</th></tr></thead><tbody><tr v-for="r in history" :key="r.id"><td>{{r.name||r.code}} · {{r.market}}{{r.code}}</td><td>{{r.start_date}} 至 {{r.end_date}}</td><td>{{r.strategy}}</td><td>{{r.id.slice(0,12)}}</td><td><n-button size="tiny" :disabled="busy" @click="openRun(r.id)">查看</n-button></td></tr></tbody></table></div><div v-else class="empty">暂无回测记录</div><div class="pager"><n-button size="small" :disabled="historyPage===0||listBusy" @click="historyPage--;refresh()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||listBusy" @click="historyPage++;refresh()">下一页</n-button></div>
   </n-card>

@@ -4,7 +4,7 @@ import { NCard, NButton, NAlert, NTag } from 'naive-ui'
 import { api } from '../api'
 import { amount, errorText, beijingToday } from '../portfolio'
 
-interface Holding { market:string; code:string; name:string; quantity:number; average_cost_cny:string|null }
+interface Holding { asset_type:string;industry:string; market:string; code:string; name:string; quantity:number; average_cost_cny:string|null }
 interface Revision { version:number; as_of:string; source:string; report_version:number|null; actor:string; saved_at:string }
 interface Saved {
   positions:Holding[]|null; sync:Revision|null; history:Revision[]
@@ -36,7 +36,7 @@ const body=computed(()=>({as_of:props.asOf,source:source.value,allow_empty:empty
   ...(source.value==='provided'?{positions:draft.value.map(p=>({...p,average_cost_cny:p.average_cost_cny||null}))}:{})}))
 let requestId=0
 function reset(){ preview.value=undefined;notice.value='';error.value='' }
-function add(){ draft.value.push({market:'SZ',code:'',name:'',quantity:100,average_cost_cny:null}) }
+function add(){ draft.value.push({asset_type:'stock',industry:'',market:'SZ',code:'',name:'',quantity:100,average_cost_cny:null}) }
 async function load(version?:number){
   const id=++requestId
   preview.value=undefined;error.value='';current.value=undefined
@@ -65,7 +65,7 @@ async function submit(save:boolean){
   finally{busy.value=false}
 }
 function describe(p:Holding|null){
-  return p ? [p.name,amount(p.quantity)+' 股',p.average_cost_cny===null?'成本未知':'成本 '+p.average_cost_cny+' 元'].filter(Boolean).join(' · ') : '—'
+  return p ? [p.name,p.asset_type==='etf'?'ETF':'股票',p.industry,amount(p.quantity)+(p.asset_type==='etf'?' 份':' 股'),p.average_cost_cny===null?'成本未知':'成本 '+p.average_cost_cny+' 元'].filter(Boolean).join(' · ') : '—'
 }
 watch(body,reset,{deep:true})
 watch(()=>props.asOf,()=>{empty.value=false;reset();void load()},{immediate:true})
@@ -83,8 +83,8 @@ watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.l
         <n-tag size="small" :type="current.quantity_comparison==='different'?'warning':'default'">{{comparison[current.quantity_comparison]}}</n-tag>
       </div>
       <div v-if="current.positions?.length" class="table-scroll"><table>
-        <thead><tr><th>市场与代码</th><th>名称</th><th>股数</th><th>平均成本（元）</th></tr></thead>
-        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.name||'—'}}</td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td></tr></tbody>
+        <thead><tr><th>市场与代码</th><th>类型</th><th>名称</th><th>数量</th><th>平均成本（元）</th></tr></thead>
+        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.asset_type==='etf'?'ETF':'股票'}}</td><td>{{p.name||'—'}}</td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td></tr></tbody>
       </table></div>
       <p v-else>此版本已确认为空仓。</p>
     </template>
@@ -99,6 +99,8 @@ watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.l
       <p class="muted small">请填写全部持仓。新快照将移除没有列出的股票，成本未知时留空。</p>
       <div class="row" v-for="(p,i) in draft" :key="i">
         <select aria-label="市场" v-model="p.market" :disabled="busy"><option>SZ</option><option>SH</option><option>BJ</option></select>
+        <select aria-label="证券类型" v-model="p.asset_type" :disabled="busy"><option value="stock">股票</option><option value="etf">ETF</option></select>
+        <input v-model.trim="p.industry" maxlength="60" placeholder="行业或类别" :disabled="busy">
         <input v-model.trim="p.code" aria-label="代码" maxlength="6" inputmode="numeric" placeholder="六位代码" :disabled="busy">
         <input v-model.trim="p.name" aria-label="名称" maxlength="150" placeholder="名称（选填）" :disabled="busy">
         <label>股数 <input type="number" v-model.number="p.quantity" min="1" step="1" aria-label="股数" :disabled="busy"></label>
@@ -130,11 +132,11 @@ watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.l
 </template>
 <style scoped>
 .controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:12px 0}
-.row{display:grid;grid-template-columns:70px 1fr 1fr 1fr 1.2fr auto;gap:8px;align-items:center;margin:10px 0}
+.row{display:grid;grid-template-columns:68px 74px repeat(5,minmax(0,1fr)) auto;gap:8px;align-items:center;margin:10px 0}
 .row label{display:flex;gap:6px;align-items:center;white-space:nowrap}
 .row input,select{min-width:0;max-width:100%;color:var(--text);background:var(--panel);border:1px solid var(--border);padding:7px;border-radius:6px}
 .row input{width:100%;box-sizing:border-box}
 .table-scroll{max-height:360px}
 .controls label{max-width:100%}
-@media(max-width:800px){.row{grid-template-columns:1fr 1fr}}
+@media(max-width:1050px){.row{grid-template-columns:1fr 1fr}}
 </style>

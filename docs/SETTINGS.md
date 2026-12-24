@@ -50,8 +50,8 @@ FinanceDesk 将部署参数与日常业务配置彻底分离：Docker Compose �
 
 ## 5. 旧版本平滑升级（`0001–0005` / `main 0006–0007` / 功能分支 `0006`）
 
-当前 Alembic Head 为 `0012_mcp_portfolio`。从 0011 升级新增[持仓快照与分级权限](MCP_PORTFOLIO.md)，旧令牌保持仅投递。从 0010 升级保留现有归档和授权，为投递记录增加[报告时段](MARKET_SESSIONS.md)。从 0009 升级保留现有授权，增加授权事件、历史测试版本标记和投递记录分区。升级后请核对[测试归档与迁移预览](RELIABLE_REPORTS.md)。
+当前 Alembic Head 为 `0014_asset_types`。从 0012 升级会新增日历来源和日线补充表，给交易记录增加证券类型和行业字段，保留已有授权和凭据。从 0011 升级新增[持仓快照与分级权限](MCP_PORTFOLIO.md)，旧令牌保持仅投递。从 0010 升级保留现有归档和授权，为投递记录增加[报告时段](MARKET_SESSIONS.md)。从 0009 升级保留现有授权，增加授权事件、历史测试版本标记和投递记录分区。升级后请核对[测试归档与迁移预览](RELIABLE_REPORTS.md)。
 
-1. **升级前自动保护**：执行迁移前自动使用 SQLite Online Backup API 生成一致性备份（0011 库使用 `.pre-0012-*.bak`，0010 库使用 `.pre-0011-*.bak`，0009 库使用 `.pre-0010-*.bak`，0008 库使用 `.pre-0009-*.bak`，更早的版本使用 `.pre-0008-*.bak`），并执行完整性与外键校验。
+1. **升级前自动保护**：执行迁移前自动使用 SQLite Online Backup API 生成一致性备份（0013 库使用 `.pre-0014-*.bak`，0012 库使用 `.pre-0013-*.bak`，0011 库使用 `.pre-0012-*.bak`，0010 库使用 `.pre-0011-*.bak`，0009 库使用 `.pre-0010-*.bak`，0008 库使用 `.pre-0009-*.bak`，更早的版本使用 `.pre-0008-*.bak`），并执行完整性与外键校验。
 2. **从 `0001–0005`（旧环境变量版）升级**：在 `.env` 补充 `FINANCEDESK_MASTER_KEY` 后启动，首次升级自动把旧环境变量中的管理员哈希、WebDAV、通知、监控与旧 MCP Bearer 令牌一次性导入加密配置中心，此后以 SQLite 为唯一真相源。
 3. **从 `main` 的 `0006_settings` / `0007_mcp_tokens` 升级**：保留原 `<db>.settings-key` 文件并配置新 `FINANCEDESK_MASTER_KEY`；`0008` 迁移自动使用 `.settings-key` 解密旧 `system_settings` 并用新主密钥重加密写入 `admin_users` / `app_settings`，同时将旧 `mcp_tokens` 无损转换至新表（保留令牌哈希、吊销状态、有效期与时间戳，旧无前缀令牌标注 `legacy` 绝不伪造明文）。若 `.settings-key` 或 `FINANCEDESK_MASTER_KEY` 缺失/解密失败，迁移立即报错回滚，绝不静默重置。

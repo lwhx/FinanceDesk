@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from ..mcp_permissions import SCOPES
 from ..mcp_tokens import create_token, list_tokens, revoke_token
 from ..schemas import SH
 from ..security import verify_password
@@ -94,7 +95,7 @@ class McpSettingsUpdate(BaseModel):
 
 
 class McpTokenCreate(BaseModel):
-    scopes: list[str] | None = Field(default=None, max_length=6)
+    scopes: list[str] | None = Field(default=None, max_length=len(SCOPES))
     name: str = Field(min_length=1, max_length=100)
     expires_in_days: int | None = Field(default=90, ge=1, le=3650)
     current_password: str = Field(max_length=500)

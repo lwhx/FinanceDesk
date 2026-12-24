@@ -70,6 +70,8 @@ backup_runs = Table("backup_runs", metadata,
 Index("ix_backup_day", backup_runs.c.backup_day, backup_runs.c.trigger, backup_runs.c.started_at)
 
 trades = Table("trades", metadata,
+    Column("asset_type", String(12), nullable=False, server_default="stock"),
+    Column("industry", String(60), nullable=False, server_default=""),
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("client_id", String(36), nullable=False, unique=True),
     Column("trade_date", String(10), nullable=False),
@@ -233,3 +235,23 @@ def make_engine(path=None):
         cursor.execute("PRAGMA synchronous=FULL")
         cursor.close()
     return engine
+
+
+def _provenance():
+    return [Column("provider", String(120), nullable=False),
+            Column("tool", String(120), nullable=False),
+            Column("acquired_at", String(40), nullable=False),
+            Column("actor", String(40), nullable=False)]
+
+
+calendar_sources = Table("calendar_sources", metadata,
+    Column("trade_date", String(10), primary_key=True), *_provenance())
+
+market_daily = Table("market_daily", metadata,
+    Column("market", String(2), primary_key=True),
+    Column("code", String(6), primary_key=True),
+    Column("trade_date", String(10), primary_key=True),
+    Column("open", String(24)), Column("high", String(24)),
+    Column("low", String(24)), Column("close", String(24), nullable=False),
+    Column("volume", Integer), *_provenance())
+Index("ix_market_daily_date", market_daily.c.trade_date)

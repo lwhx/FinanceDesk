@@ -195,7 +195,7 @@ def main():
     if not verify_persistence:
         scoped = obj(WEB + "/api/v1/settings/mcp/tokens",
             {"name": "CI scoped token", "current_password": "compose-smoke-password",
-             "scopes": ["portfolio.read", "portfolio.sync", "reports.read"]}, csrf, browser)
+             "scopes": ["portfolio.read", "portfolio.sync", "reports.read", "market.read", "market.sync"]}, csrf, browser)
         token = scoped["token"]
         assert "publish_daily_report" not in [t["name"] for t in rpc(token, "tools/list")["tools"]]
         assert rpc(mcp_token, "tools/call", {"name": "get_portfolio", "arguments": {}})["isError"]
@@ -210,9 +210,21 @@ def main():
         for status in ("saved", "duplicate"):
             assert call("sync_portfolio", **data, confirmation=preview["confirmation"], dry_run=False)["status"] == status
         assert call("get_portfolio")["positions"][0]["code"] == "000823"
+        price = {"provider": "CI fixture", "tool": "daily", "status": "verified",
+                 "acquired_at": day + "T18:30:00+08:00",
+                 "calendar": {"start_date": day, "end_date": day, "coverage": "complete", "open_dates": [day]},
+                 "prices": [{"market": "SZ", "code": "000823", "trade_date": day, "price_basis": "unadjusted",
+                             "open": "10", "high": "11", "low": "9.5", "close": "10.50", "volume": 100}]}
+        assert call("sync_market_data", **price)["status"] == "preview"
+        assert not call("get_price_history", market="SZ", code="000823")["items"]
+        for status in ("saved", "duplicate"):
+            assert call("sync_market_data", **price, dry_run=False)["status"] == status
+        assert call("get_price_history", market="SZ", code="000823")["items"][0]["close"] == "10.5000"
         obj(WEB + "/api/v1/settings/mcp/tokens/" + str(scoped["meta"]["id"]) + "/revoke", {}, csrf, browser)
     assert obj(WEB + "/api/v1/portfolio/sync", opener=browser)["sync"]["version"] == 1
 
+    quotes = obj(WEB + "/api/v1/market/history?market=SZ&code=000823", opener=browser)["items"]
+    assert len(quotes) == 1 and quotes[0]["trade_date"] == day and quotes[0]["volume"] == 100
     archive = obj(WEB + "/api/v1/reports?test=true&report_type=all", opener=browser)
     assert [r["report_type"] for r in archive] == ["post_market", "intraday", "pre_market"]
     assert len(obj(WEB + "/api/v1/reports?test=true", opener=browser)) == 1

@@ -6,12 +6,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, select, tuple_
+from sqlalchemy import delete, and_, case, func, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 
 from ..archive import publish
 from ..backtest import (
+    PortfolioRun,
+    simulate_portfolio,
     CSVInput,
     DatasetInput,
     RunInput,
@@ -22,14 +24,14 @@ from ..backtest import (
     run_detail,
     run_list,
 )
-from ..db import calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
+from ..db import calendar_sources, calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
 from ..report_quality import assess
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
                              migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
 from ..portfolio_sync import PortfolioQuery, SyncInput, read_portfolio, summary, synchronize
-from ..db import portfolio_syncs
+from ..db import portfolio_syncs, market_daily
 from ..observations import verify_observations
 from ..period_reports import build_period_report
 from ..portfolio import (
@@ -275,7 +277,14 @@ def stocks(q: str = Query(min_length=1, max_length=50), limit: int = Query(50, g
             .order_by(case((ranked.c.code == q, 0), else_=1), ranked.c.market, ranked.c.code)
             .limit(limit)
         ).mappings()
-        return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+        if len(result) < limit and q.isascii() and q.isdigit():
+            known = {(r["market"], r["code"]) for r in result}
+            codes = conn.execute(select(market_daily.c.market, market_daily.c.code)
+                .where(market_daily.c.code.contains(q, autoescape=True)).distinct()
+                .order_by(market_daily.c.market, market_daily.c.code).limit(limit))
+            result.extend(dict(market=m, code=c, name="") for m, c in codes if (m, c) not in known)
+        return result[:limit]
 
 
 @router.get("/api/v1/stocks/{market}/{code}", dependencies=[Depends(require_session)])
@@ -367,7 +376,9 @@ def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
     if not days or len(days) > 2000 or len({d.trade_date for d in days}) != len(days):
         raise HTTPException(422, "invalid_calendar")
     with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
         for day in days:
+            conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date == day.trade_date.isoformat()))
             stmt = sqlite_insert(calendar).values(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open))
             conn.execute(
                 stmt.on_conflict_do_update(
@@ -493,6 +504,11 @@ def backtest_history(
 @router.post("/api/v1/backtests/runs", dependencies=[Depends(require_session), Depends(browser_write)])
 def backtest_create(body: RunInput, ctx: AppContext = Depends(get_ctx)):
     return run_backtest(ctx.engine, body)
+
+
+@router.post("/api/v1/backtests/portfolio", dependencies=[Depends(require_session), Depends(browser_write)])
+def backtest_portfolio(body: PortfolioRun, ctx: AppContext = Depends(get_ctx)):
+    return simulate_portfolio(ctx.engine, body)
 
 
 @router.get("/api/v1/backtests/runs/{identity}", dependencies=[Depends(require_session)])

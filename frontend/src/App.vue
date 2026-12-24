@@ -7,9 +7,12 @@ import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
 import SessionTabs from './components/SessionTabs.vue'
 import { sessions, sessionInfo, sessionTitle, type MarketSession } from './marketSessions'
+const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
 const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
 const ReportQuality=defineAsyncComponent(()=>import('./components/ReportQuality.vue'))
+const CandlePanel=defineAsyncComponent(()=>import('./components/CandlePanel.vue'))
+const MarketOverview=defineAsyncComponent(()=>import('./components/MarketOverview.vue'))
 const MarketChart=defineAsyncComponent(()=>import('./components/MarketChart.vue'))
 const BackupPanel=defineAsyncComponent(()=>import('./components/BackupPanel.vue'))
 const TradeJournal=defineAsyncComponent(()=>import('./components/TradeJournal.vue'))
@@ -227,6 +230,7 @@ async function loadCalendar(){
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
 function navigate(id:string){
+  if(window.matchMedia('(max-width:850px)').matches)window.scrollTo({top:0})
   if(menu.value==='test'&&id!=='test')history.replaceState(null,'',location.pathname)
   if(id!=='stock'){searchRequest++;searchBusy.value=false}menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
 function closeMobileNav(e:KeyboardEvent){if(e.key==='Escape')mobileNav.value=false}
@@ -331,6 +335,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
                 <span>{{card.title}}</span><strong>{{card.count}}</strong>
               </div>
             </div>
+            <MarketOverview :key="r.trade_date+selectedSession+version" :report="r"/>
             <div v-if="showCharts" class="charts">
               <MarketChart :data="r.market_indices" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
               <MarketChart :data="r.sector_rankings" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
@@ -342,7 +347,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
           <form class="history-tools" @submit.prevent="loadHistory(true)"><label>报告时段 <select class="archive-date" v-model="historySession" @change="loadHistory(true)"><option value="all">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label><label>开始日期 <input class="archive-date" type="date" v-model="historyStart" :max="today"></label><label>结束日期 <input class="archive-date" type="date" v-model="historyEnd" :max="today"></label><n-button size="small" attr-type="submit" :loading="historyBusy">筛选</n-button><n-button size="small" @click="resetHistory">全部日期</n-button></form>
           <div class="table-scroll"><table><thead><tr><th>交易日</th><th>报告时段</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in historyRows" :key="item.trade_date+item.report_type"><td>{{item.trade_date}}</td><td>{{sessionTitle(item.report_type)}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="openReport(item.trade_date,undefined,item.report_type)">查看日报</n-button></td></tr></tbody></table></div><div v-if="!historyRows.length" class="empty">{{historyBusy?'正在查询':error?'查询失败，请重新筛选':'没有符合条件的历史报告'}}</div>
           <div class="pager"><n-button size="small" :disabled="historyPage===0||historyBusy" @click="historyPage--;loadHistory()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||historyBusy" @click="historyPage++;loadHistory()">下一页</n-button></div><p class="muted small">每页 50 份日报，可按日期查询全部历史归档。</p></n-card></template>
-        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">仅查询历史报告中的股票，不调用行情 API。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :key="selectedSession" :session="selectedSession" :fixed-date="selectedDate" @stock="openStock" @report="openReport" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
@@ -363,6 +368,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
           <BackupPanel v-else-if="systemTab==='backup'"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>
+            <MarketImport @changed="loadCalendar"/>
             <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="uploadCalendar"></label></div><ReportImport @saved="reportSaved"/><n-button size="small" @click="navigate('test')">测试归档与迁移</n-button> <n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
             <div class="history-tools">
               <label>投递时段 <select class="archive-date" v-model="logSession" @change="loadSystem"><option value="">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label>
@@ -375,6 +381,10 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <template v-else><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="sectionTitle(key)" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
         <footer>FinanceDesk · 仅展示归档资料与数据提供方的核验声明，不代表实时行情或独立验证结果。</footer>
       </section>
+      <div class="mobile-links" aria-label="常用页面">
+        <button v-for="item in [{id:'home',label:'总览'},{id:'portfolio',label:'持仓'},{id:'stock',label:'研究'},{id:'verification',label:'验证'},{id:'history',label:'历史'}]" :key="item.id"
+          :aria-current="menu===item.id?'page':undefined" @click="navigate(item.id)">{{item.label}}</button>
+      </div>
     </main>
   </div>
 </div>

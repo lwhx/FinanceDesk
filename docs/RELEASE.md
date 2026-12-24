@@ -11,7 +11,7 @@
 | Actions 手动运行（main，输入 latest） | latest | 不创建 |
 | Actions 手动运行（main，输入与源码一致的 vX.Y.Z） | 对应版本标签 | 验证通过后创建 Git Tag 和 Release |
 
-手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.3.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
+手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v1.0.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
 
 原有 Git Tag 推送方式仍可使用。CI 通过后构建 linux/amd64、linux/arm64 候选镜像，以独立 build-提交SHA-运行ID-尝试次数 标签推送 GHCR，验证 manifest，并分别运行 AMD64 和 QEMU ARM64 候选容器检查依赖、迁移和备份。只有全部成功后才提升同一摘要到目标标签。latest 串行发布，提升前检查 main 是否仍为该提交，过期运行跳过提升；固定版本拒绝覆盖不同摘要。正式 Release 附部署压缩包和 SHA-256 校验文件，不额外更新 latest。
 
@@ -51,11 +51,11 @@ chmod 600 .env
 2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下列为首个预定版本的示例，须等对应 Release 实际创建后才能使用：
 
 ```sh
-docker pull ghcr.io/lwhx/financedesk:v0.3.0
-docker run --rm ghcr.io/lwhx/financedesk:v0.3.0 python -m backend.cli keygen
+docker pull ghcr.io/lwhx/financedesk:v1.0.0
+docker run --rm ghcr.io/lwhx/financedesk:v1.0.0 python -m backend.cli keygen
 ```
 
-把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.3.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
+把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v1.0.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
 
 3. 初始化宿主机目录权限并使用预构建镜像运行，不在 VPS 上编译：
 
@@ -69,6 +69,8 @@ docker compose ps
 默认单容器仅绑定回环地址 `127.0.0.1:18765`（Web 与 `/mcp` 共用同一端口与同一域名），数据库与备份持久化在部署目录的 `./data` 与 `./backups`（属主 `10001:10001`、权限 `0700`）。公网访问建议通过自有 HTTPS 反向代理统一转发，并禁止暴露 `/internal/` 路径。详见 `QUICKSTART.md`。真实数据入库前使用独立测试环境完成端到端验证，不在生产库导入演示样稿。
 
 ## 升级
+
+从 v0.4.0 升级前请查看 [v1.0.0 的数据库变更、授权范围与验收步骤](V1.md)。
 
 保留同一 Compose 项目名、原 `.env`（含 `FINANCEDESK_MASTER_KEY`）及历史数据，先读新版本发布说明，检查新旧数据库兼容性：
 

@@ -108,7 +108,7 @@ def test_oauth_discovery_consent_and_refresh_do_not_upgrade_older_grants(engine,
     assert "portfolio.sync" in page.text and "持仓快照" in page.text
     assert web.get("/oauth/authorize", params={**params, "scope": "portfolio.sync"}).status_code == 400
     full = issue(scope=" ".join(SCOPES) + " offline_access")
-    assert len(rpc(web, full["access_token"])) == 12
+    assert rpc(web, full["access_token"]).keys() == REQUIRES.keys()
 
     def renew(pair, **kwargs):
         return web.post("/oauth/token", auth=auth, data={"grant_type": "refresh_token",
@@ -276,7 +276,7 @@ def test_upgrade_preserves_old_credentials_and_backup(tmp_path):
     _run_alembic(path, "head")
     assert len(list(tmp_path.glob("*.pre-0012-*.bak"))) == 1
     with sqlite3.connect(path) as conn:
-        assert check_database(conn) == "0012_mcp_portfolio"
+        assert check_database(conn) == "0014_asset_types"
         assert conn.execute("SELECT scopes FROM mcp_tokens").fetchone() == ("reports.write",)
         assert conn.execute("SELECT default_scope FROM oauth_clients").fetchone() == ("reports.write",)
         assert conn.execute("SELECT digest,scope FROM oauth_credentials").fetchall() == [("old-digest", "reports.write")]

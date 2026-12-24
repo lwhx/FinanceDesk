@@ -41,6 +41,8 @@ SCHEMA_REVISIONS = (
     ("0010_reliable_reports", ("oauth_events","legacy_tests")),
     ("0011_market_sessions", ("publish_logs",)),
     ("0012_mcp_portfolio", ("portfolio_syncs",)),
+    ("0013_market_data", ("market_daily", "calendar_sources")),
+    ("0014_asset_types", ("trades",)),
 )
 
 
@@ -174,6 +176,8 @@ def check_database(conn):
             if table not in metadata.tables:
                 continue
             expected = set(metadata.tables[table].columns.keys())
+            if table == "trades" and revision < "0014_asset_types":
+                expected.difference_update({"asset_type", "industry"})
             if rev_order.index(revision) < rev_order.index("0012_mcp_portfolio"):
                 if table == "mcp_tokens":
                     expected.discard("scopes")

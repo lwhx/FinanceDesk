@@ -168,3 +168,89 @@ def test_api_auth_and_mcp_isolation(db):
         assert run.status_code==200,run.text
         assert c.get("/api/v1/backtests/runs/"+run.json()["id"]).json()["result"]==run.json()["result"]
         assert len(c.get("/api/v1/backtests/runs").json()["items"])==1
+
+
+def test_strategy_timing_and_blocked_buys():
+    result = simulate(make_data(), params(strategy="breakout"))
+    assert [(r["side"], r["signal_date"], r["trade_date"]) for r in result["fills"]] == [
+        ("buy", DAYS[3], DAYS[4]), ("sell", DAYS[4], DAYS[5])]
+    with pytest.raises(LedgerError, match="insufficient_warmup"):
+        simulate(make_data(), params(strategy="breakout", end_date=DAYS[2]))
+    flat = make_data([bar(day, 10) for day in DAYS])
+    assert simulate(flat, params(strategy="breakout"))["fills"] == []
+    flat.bars[1].buyable_open = False
+    result = simulate(flat, params(strategy="buy_hold", slow_window=20))
+    assert result["blocked_orders"][0]["reason"] == "open_blocked"
+    assert len(result["fills"]) == 1 and result["fills"][0]["trade_date"] == DAYS[2]
+    assert result["metrics"]["ending_quantity"] == 1000
+    with pytest.raises(ValidationError):
+        params(strategy="unknown")
+
+
+def test_sma_digest_compatibility_and_strategy_separation(db):
+    from backend.backtest import digest, ENGINE_VERSION
+    dataset = import_dataset(db, make_data())["dataset"]["id"]
+    legacy = params(dataset).model_dump(mode="json", exclude={"strategy"})
+    original = run_backtest(db, RunInput(**legacy))
+    assert original["id"] == digest({"engine": ENGINE_VERSION, "params": legacy})
+    assert original["result"]["parameters"] == legacy
+    assert run_backtest(db, params(dataset, strategy="sma"))["status"] == "duplicate"
+    ids = {run_backtest(db, params(dataset, strategy=s))["id"] for s in ("sma", "buy_hold", "breakout")}
+    assert len(ids) == 3
+
+
+def portfolio_input(ids, cash="2400.01", weights=("50", "50")):
+    from backend.backtest import PortfolioRun
+    return PortfolioRun(initial_cash_cny=cash, allocations=[
+        dict(run_id=key, weight_pct=weight) for key, weight in zip(ids, weights)])
+
+
+def test_portfolio_replays_lots_and_cash_without_writing(db):
+    from backend.backtest import simulate_portfolio
+    dataset = import_dataset(db, make_data())["dataset"]["id"]
+    ids = [run_backtest(db, params(dataset, strategy=s, minimum_commission_cny="5"))["id"]
+           for s in ("sma", "buy_hold")]
+    result = simulate_portfolio(db, portfolio_input(ids))
+    # The first 13 yuan open is unaffordable. Only the fresh signal can fill at 8.
+    assert result["components"][0]["blocked_count"] == 1
+    assert result["components"][0]["fill_count"] == 2
+    assert result["components"][0]["ending_equity_cny"] == "1090.00"
+    assert result["components"][1]["fill_count"] == 1
+    assert result["metrics"]["residual_cash_cny"] == "0.01"
+    assert result["metrics"]["total_fees_cny"] == "15.00"
+    assert result["metrics"]["ending_equity_cny"] == "2085.01"
+    assert result["equity"][0]["equity_cny"] == "2400.01"
+    assert [r["trade_date"] for r in result["equity"]] == DAYS
+    assert result["metrics"]["max_drawdown_pct"] == max(
+        (r["drawdown_pct"] for r in result["equity"]), key=Decimal)
+    assert simulate_portfolio(db, portfolio_input(ids[::-1]))["equity"] == result["equity"]
+    with db.connect() as c:
+        assert c.scalar(select(func.count()).select_from(backtest_runs)) == 2
+    with pytest.raises(ValidationError):
+        portfolio_input(ids, weights=("50", "49.99"))
+    with pytest.raises(ValidationError):
+        portfolio_input([ids[0], ids[0]])
+    with pytest.raises(LedgerError, match="allocation_too_small"):
+        simulate_portfolio(db, portfolio_input(ids, "0.01"))
+    with pytest.raises(LedgerError, match="run_not_found"):
+        simulate_portfolio(db, portfolio_input([ids[0], "b" * 64]))
+    other = run_backtest(db, params(dataset, end_date=DAYS[-2]))["id"]
+    with pytest.raises(LedgerError, match="period_mismatch"):
+        simulate_portfolio(db, portfolio_input([ids[0], other]))
+    with db.begin() as c:
+        c.execute(delete(calendar).where(calendar.c.trade_date == DAYS[3]))
+    with pytest.raises(LedgerError, match="calendar_missing"):
+        simulate_portfolio(db, portfolio_input(ids))
+
+
+def test_portfolio_auth(db):
+    path = "/api/v1/backtests/portfolio"
+    dataset = import_dataset(db, make_data())["dataset"]["id"]
+    ids = [run_backtest(db, params(dataset, strategy=s))["id"] for s in ("sma", "buy_hold")]
+    body = portfolio_input(ids).model_dump()
+    app = create_app(engine=db, origin=ORIGIN, admin_hash=password_hash("test-password"), internal_token=TOKEN)
+    with TestClient(app) as c:
+        assert c.post(path, json=body, headers=HEAD).status_code == 401
+        c.post("/api/v1/login", headers=HEAD, json={"username": "admin", "password": "test-password"})
+        assert c.post(path, json=body).status_code == 403
+        assert c.post(path, json=body, headers=HEAD).json()["metrics"]["ending_equity_cny"] == "2100.01"

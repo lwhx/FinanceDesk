@@ -1,15 +1,19 @@
 export interface Trade {
-  id:number; client_id:string; trade_date:string; trade_time:string; market:string; code:string; name:string;
+  asset_type:'stock'|'etf'; industry:string; id:number; client_id:string; trade_date:string; trade_time:string; market:string; code:string; name:string;
   side:'opening'|'buy'|'sell'; quantity:number; unit_price_cny:string; fee_cny:string; note:string;
   created_at:string; voided_at:string|null; void_reason:string|null
 }
 export interface TradePage {items:Trade[];has_more:boolean}
 export interface Position {
+  asset_type:'stock'|'etf';industry:string;net_unit_cost_cny:string;weight_pct:string|null; price_source:string|null
   market:string;code:string;name:string;quantity:number;cost_cny:string;average_cost_cny:string;
   close:string|null;price_status:string;market_value_cny:string|null;unrealized_pnl_cny:string|null;realized_pnl_cny:string
 }
 export interface Comparison {market:string;code:string;ledger_quantity:number;archive_quantity:number;difference:number;status:string}
+interface Bucket {label:string;weight_pct:string;market_value_cny:string}
 export interface Ledger {
+  exposure:{top_one_pct:string|null;top_three_pct:string|null;by_type:Bucket[];by_industry:Bucket[]}
+  intraday:{net_spread_cny:string|null;items:{market:string;code:string;first_side:string;quantity:number;fee_cny:string;net_spread_cny:string}[]}
   as_of:string;report_version:number|null;ledger_initialized:boolean;valuation_date:string|null;
   positions:Position[];valuation_coverage:{priced:number;total:number};totals:Record<string,string|null>;
   archive_comparison:{status:string;rows:Comparison[]}
@@ -20,6 +24,7 @@ export interface Snapshot {
 }
 export const sideLabels={opening:'期初持仓',buy:'买入',sell:'卖出'}
 export const ledgerErrors:Record<string,string>={
+  asset_type_conflict:'同一市场与代码已有不同证券类型，请核对先前记录。',
   insufficient_shares:'持仓数量不足，或变更会导致后续交易出现负持仓。',
   opening_must_be_first:'期初持仓必须是该股票最早的一条有效记录。',
   calendar_missing:'交易日历缺失，请先在系统管理导入已核实日期。',
