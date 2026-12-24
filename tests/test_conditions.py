@@ -49,3 +49,44 @@ def test_aggregate_only_requires_research_scope(web,engine):
     out=rpc(web,key,"get_research_performance")
     assert out["success"] and "items" not in out and out["performance"]==[]
     assert not rpc(web,bearer(engine,"reports.read"),"get_research_performance")["success"]
+
+
+@pytest.mark.parametrize("last,status", [("8","cancelled"), ("11","expired")])
+def test_ended_rules_do_not_request_unrelated_future_prices(db, last, status):
+    from backend.observations import verify_observations
+    from test_observations import NOW
+    save(db, daily(D1, "10", watch=[conditional()]))
+    save(db, daily(D2, "11"))
+    save(db, daily(D3, last))
+    assert pick(db)["condition_counts"] == {status:1}
+    pending = verify_observations(db, D1, D1, D4, "watch", now=NOW, pending_only=True)
+    assert not pending["items"] and pending["total"] == 0
+
+
+def test_missing_calendar_can_be_repaired_before_trigger(engine, web):
+    from backend.market_data import ingest, MarketBatch
+    from test_market_data import META, quote
+    from test_archive import DAY
+    from datetime import date
+    key = bearer(engine, "market.read", "research.read")
+    q = dict(start_date=DAY, end_date=DAY, as_of="2026-01-12")
+    empty = rpc(web, key, "get_market_data_gaps", **q)
+    assert empty["unknown_dates"] == [] and empty["missing_quotes"] == []
+    save(engine, daily(date.fromisoformat(DAY), "10", watch=[conditional()]))
+    gaps = rpc(web, key, "get_market_data_gaps", **q)
+    assert gaps["unknown_dates"] == ["2026-01-06"]
+    pending = rpc(web, key, "get_pending_observations", **q)
+    assert pending["condition_counts"] == {"calendar_missing":1}
+    ingest(engine, MarketBatch(**META, calendar=dict(start_date=DAY, end_date="2026-01-07",
+        coverage="complete", open_dates=[DAY, "2026-01-06", "2026-01-07"]),
+        prices=[quote("2026-01-06")], dry_run=False), "web")
+    pending = rpc(web, key, "get_pending_observations", **q)
+    check = pending["items"][0]["condition_check"]
+    assert check["event_source"] == "supplement" and check["status"] == "triggered"
+    gaps = rpc(web, key, "get_market_data_gaps", **q)
+    assert gaps["unknown_dates"] == ["2026-01-08"]
+    assert gaps["missing_quotes"] == [dict(trade_date="2026-01-07",market="SZ",code="000001")]
+    save(engine, daily(date(2026,1,6), "14"))
+    gaps = rpc(web, key, "get_market_data_gaps", **q)
+    assert gaps["conflicting_quotes"] == [dict(trade_date="2026-01-06",market="SZ",code="000001")]
+    assert gaps["missing_quotes"] == [] and gaps["unknown_dates"] == []

@@ -6,6 +6,7 @@ import secrets
 
 import httpx
 from backend.mcp_scoped import ScopedMCP
+from backend.mcp_permissions import bearer_value, normalize
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
@@ -151,16 +152,7 @@ def create_mcp_app(
                     message["headers"].append((b"cache-control", b"no-store"))
                 await original_send(message)
 
-            headers = dict(scope["headers"])
-            auth = headers.get(b"authorization", b"")
-            if not auth.startswith(b"Bearer ") or len(auth) > 512:
-                return await JSONResponse(
-                    {"error": "unauthorized"},
-                    status_code=401,
-                    headers={"WWW-Authenticate": "Bearer"},
-                )(scope, receive, send)
-
-            raw_token = auth[7:].decode("latin-1", errors="ignore").strip()
+            raw_token = bearer_value(scope["headers"])
             if not raw_token:
                 return await JSONResponse(
                     {"error": "unauthorized"},
@@ -212,13 +204,21 @@ def create_mcp_app(
 
             try:
                 meta = res.json()
+                if (not isinstance(meta, dict) or meta.get("valid") is not True
+                        or type(meta.get("token_id")) is not int or meta["token_id"] <= 0):
+                    raise ValueError("invalid authorization response")
+                # A valid earlier backend omitted scopes and only supported publishing.
+                scopes = meta.get("scopes", ["reports.write"])
+                if not isinstance(scopes, list) or not all(isinstance(s, str) for s in scopes):
+                    raise ValueError("invalid scope list")
+                scopes = normalize(scopes)
             except ValueError:
                 return await JSONResponse({"error": "backend_invalid_response"}, status_code=503)(
                     scope, receive, send
                 )
             ctx_token = _current_token_meta.set(
                 {"token_id": meta.get("token_id"), "token_name": meta.get("token_name"),
-                 "scopes": meta.get("scopes", ["reports.write"]), "digest": digest}
+                 "scopes": scopes, "digest": digest}
             )
             try:
                 return await self.app(scope, receive, send)

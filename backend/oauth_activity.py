@@ -6,6 +6,7 @@ from .db import oauth_clients, oauth_credentials as creds, oauth_events as event
 from .security import token_hash
 
 MAX_EVENTS = 2000
+ACCESS_LOG_INTERVAL = 60
 EXPIRY_WARNING = 7 * 86400
 FAILURE_LIMIT = 3
 
@@ -18,8 +19,12 @@ def record(conn, event, family=None, *, error=None, expires=None):
     now = int(time.time())
     ref = reference(family) if family else None
     if event == "access":
-        # Keep one last-use timestamp per grant instead of logging every MCP request.
-        conn.execute(delete(events).where(events.c.event == "access", events.c.grant_ref == ref))
+        # Throttle diagnostics only. Access validity and scopes are checked on every call.
+        match = (events.c.event == "access", events.c.grant_ref == ref)
+        last = conn.scalar(select(events.c.occurred_at).where(*match).order_by(events.c.id.desc()).limit(1))
+        if last is not None and 0 <= now - last < ACCESS_LOG_INTERVAL:
+            return
+        conn.execute(delete(events).where(*match))
     conn.execute(insert(events).values(event=event, occurred_at=now, grant_ref=ref,
                                       error_code=error, expires=expires))
     cutoff = conn.scalar(select(events.c.id).order_by(events.c.id.desc()).offset(MAX_EVENTS).limit(1))
@@ -58,13 +63,16 @@ def activity(conn, now=None):
             grant[kind] = row["occurred_at"]
     last = next((r["event"] for r in current
                  if r["event"] in ("issued", "refreshed", "revoked", "expired")), None)
-    valid_until = max((g["refresh_expires"] or 0 for g in grants.values()), default=0)
+    deadlines = [g["refresh_expires"] or 0 for g in grants.values()]
+    expiring_count = sum(0 < expiry - now <= EXPIRY_WARNING for expiry in deadlines)
+    valid_until = max(deadlines, default=0)
     connected = valid_until > now
     expired = not connected and (bool(valid_until) or last == "expired")
     return {"server_time": now, "grants": list(grants.values()), "events": [dict(r) for r in rows[:30]],
             "refresh_count": sum(r["event"] == "refreshed" for r in current),
             "failure_count": sum(r["event"] == "refresh_failed" for r in current),
             "consecutive_failures": failures, "expired": expired,
+            "expiring_count": expiring_count,
             "expiring": connected and valid_until - now <= EXPIRY_WARNING}
 
 

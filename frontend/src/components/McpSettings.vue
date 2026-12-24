@@ -240,7 +240,7 @@ onMounted(() => void load())
     <form class="create-grid" @submit.prevent="createNewToken">
       <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
       <n-input v-model:value="expiresInDays" size="small" placeholder="有效天数（默认 90，留空永不过期）" />
-      <n-input type="password" v-model:value="currentPassword" size="small" show-password-on="click" autocomplete="current-password" placeholder="管理员当前密码（二次确认）" />
+      <n-input type="password" v-model:value="currentPassword" size="small" show-password-on="click" :input-props="{autocomplete:'current-password'}" placeholder="管理员当前密码（二次确认）" />
       <n-button type="primary" size="small" attr-type="submit" :loading="creating" :disabled="!scopes.length">创建新令牌</n-button>
     </form>
     <div v-if="tokens.length" class="table-scroll">

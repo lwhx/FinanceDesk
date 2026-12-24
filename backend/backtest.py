@@ -235,7 +235,8 @@ def import_dataset(engine,data):
 
 def dataset_list(engine,limit,offset):
     with engine.connect() as conn:
-        rows=conn.execute(select(backtest_datasets).order_by(backtest_datasets.c.created_at.desc(),
+        fields = [c for c in backtest_datasets.c if c.name != "payload"]
+        rows=conn.execute(select(*fields).order_by(backtest_datasets.c.created_at.desc(),
             backtest_datasets.c.id).limit(limit+1).offset(offset)).mappings().all()
         return {"items":[dataset_public(x) for x in rows[:limit]],"has_more":len(rows)>limit}
 

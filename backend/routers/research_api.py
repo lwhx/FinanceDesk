@@ -30,7 +30,7 @@ from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_v
                              migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
-from ..portfolio_sync import PortfolioQuery, SyncInput, read_portfolio, summary, synchronize
+from ..portfolio_sync import PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
 from ..db import portfolio_syncs, market_daily
 from ..observations import verify_observations
 from ..period_reports import build_period_report
@@ -103,16 +103,30 @@ def internal_query(body: McpCall, ctx: AppContext = Depends(get_ctx)):
     return execute(ctx, info, body.name, body.arguments)
 
 
+def sync_history_page(conn, day, before=None):
+    # Do not read full holdings or confirmation values just to list versions.
+    c = portfolio_syncs.c
+    stmt = select(c.version, c.as_of, c.saved_at, c.source, c.actor, c.report_version).where(c.as_of <= day)
+    if before is not None:
+        stmt = stmt.where(c.version < before)
+    rows = conn.execute(stmt.order_by(c.version.desc()).limit(31)).mappings().all()
+    return {"history": [dict(summary(r), actor=r["actor"]) for r in rows[:30]], "history_more": len(rows) > 30}
+
+
+@router.get("/api/v1/portfolio/sync/history", dependencies=[Depends(require_session)])
+def sync_history(as_of: date | None = None, before: int | None = Query(None, ge=1, le=2147483647),
+                 ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return sync_history_page(conn, checked_day(as_of), before)
+
+
 @router.get("/api/v1/portfolio/sync", dependencies=[Depends(require_session)])
 def sync_details(as_of: date | None = None, version: int | None = Query(None, ge=1, le=2147483647),
                  ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
         view = read_portfolio(conn, PortfolioQuery(as_of=as_of, source="synced", version=version))
-        rows = conn.execute(select(portfolio_syncs).where(
-            portfolio_syncs.c.as_of <= view["requested_date"]
-        ).order_by(portfolio_syncs.c.version.desc()).limit(30)).mappings()
-        view["history"] = [dict(summary(r), actor=r["actor"]) for r in rows]
+        view.update(sync_history_page(conn, view["requested_date"]))
         return view
 
 
@@ -377,15 +391,13 @@ def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
         raise HTTPException(422, "invalid_calendar")
     with ctx.engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        for day in days:
-            conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date == day.trade_date.isoformat()))
-            stmt = sqlite_insert(calendar).values(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open))
-            conn.execute(
-                stmt.on_conflict_do_update(
-                    index_elements=[calendar.c.trade_date],
-                    set_={"is_open": stmt.excluded.is_open},
-                )
-            )
+        rows = [dict(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open)) for day in days]
+        dates = [row["trade_date"] for row in rows]
+        for i in range(0, len(dates), 900):
+            conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date.in_(dates[i:i + 900])))
+        stmt = sqlite_insert(calendar)
+        conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
+            set_={"is_open": stmt.excluded.is_open}), rows)
     return {"success": True, "count": len(days)}
 
 

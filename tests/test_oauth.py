@@ -271,3 +271,36 @@ def test_refresh_between_independent_sessions_and_retries(web, engine):
         assert len(rows)==8
         assert rows[-2:] == [("post_market","duplicate"),("pre_market","rejected")]
     assert web.get(SETTINGS + "/activity").json()["refresh_count"] == 3
+
+
+def test_access_telemetry_coalesces_without_caching_permissions(web, engine):
+    from backend.db import oauth_events
+    from backend.oauth_activity import ACCESS_LOG_INTERVAL
+    auth = (oauth.CLIENT, configure(web))
+    issued = web.post("/oauth/token", auth=auth, data=grant(web)).json()
+    access = issued["access_token"]
+    assert rpc(web, access).is_success
+    check = select(oauth_events).where(oauth_events.c.event == "access")
+    with engine.connect() as conn:
+        first = conn.execute(check).mappings().one()
+    assert rpc(web, access).is_success
+    with engine.begin() as conn:
+        assert conn.execute(check).mappings().one() == first
+        conn.execute(update(oauth_events).where(oauth_events.c.event == "access").values(
+            occurred_at=first["occurred_at"] - ACCESS_LOG_INTERVAL))
+    assert rpc(web, access).is_success
+    with engine.connect() as conn:
+        assert conn.execute(check).mappings().one()["occurred_at"] >= first["occurred_at"]
+    assert web.post("/oauth/revoke", auth=auth, data={"token": issued["refresh_token"]}).is_success
+    assert rpc(web, access).status_code == 401
+
+
+def test_activity_shows_one_expiring_grant_among_healthy_connections(web, engine):
+    auth = (oauth.CLIENT, configure(web))
+    credentials = [web.post("/oauth/token", auth=auth, data=grant(web)).json() for _ in range(2)]
+    with engine.begin() as c:
+        c.execute(update(oauth.creds).where(
+            oauth.creds.c.digest == token_hash(credentials[0]["refresh_token"])).values(expires=int(time.time())+3600))
+    state = web.get(SETTINGS + "/activity").json()
+    assert not state["expired"] and not state["expiring"]
+    assert state["expiring_count"] == 1 and len(state["grants"]) == 2

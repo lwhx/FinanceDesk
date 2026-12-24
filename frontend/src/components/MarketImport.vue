@@ -21,10 +21,17 @@ async function submit(save:boolean){
 }
 async function select(event:Event){
   const target=event.target as HTMLInputElement,file=target.files?.[0]
-  if(!file)return
+  if(!file||busy.value)return
   target.value='';input=undefined;result.value=undefined;error.value=''
   if(file.size>4*1024*1024){error.value='文件不能超过 4 MB。';return}
-  try{input=JSON.parse(await file.text());await submit(false)}catch{error.value='请提供有效的 JSON 文件。'}
+  busy.value=true
+  try{
+    const parsed:unknown=JSON.parse(await file.text())
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error('invalid_batch')
+    input=parsed as Record<string,unknown>
+  }catch{error.value='请提供一个包含补全数据的 JSON 对象。';return}
+  finally{busy.value=false}
+  await submit(false)
 }
 onMounted(load)
 </script>

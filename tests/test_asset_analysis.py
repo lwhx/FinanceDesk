@@ -66,3 +66,26 @@ def test_analysis_permissions(engine,web):
     token=bearer(engine,"portfolio.read","trades.read")
     out=rpc(web,token,"get_portfolio_analysis",as_of=D1)
     assert "private" not in str(out) and out["ledger_initialized"]
+
+
+def test_calendar_correction_prevents_report_valuation_and_preserves_history(ledger_db):
+    from sqlalchemy import delete, update
+    from backend.archive import publish
+    from backend.db import calendar
+    from backend.portfolio import snapshot_history
+    from test_portfolio import archived, ORIGIN
+
+    add_trade(ledger_db, trade())
+    assert publish(ledger_db, archived(), ORIGIN)["success"]
+    ingest(ledger_db, MarketBatch(**META, prices=[quote(close="12.34")], dry_run=False), "web")
+    before = portfolio(ledger_db, D1)
+    assert before["calendar_status"] == "open" and before["valuation_date"] == D1
+    for state, stmt in [("closed", update(calendar).values(is_open=0)), ("unknown", delete(calendar))]:
+        with ledger_db.begin() as c:
+            c.execute(stmt.where(calendar.c.trade_date == D1))
+        view = portfolio(ledger_db, D1)
+        assert view["calendar_status"] == state
+        assert view["valuation_date"] is None and view["positions"][0]["close"] is None
+        assert view["totals"]["total_pnl_cny"] is None and not view["exposure"]["by_type"]
+        assert view["totals"]["cost_cny"] == before["totals"]["cost_cny"]
+        assert snapshot_history(ledger_db, through=D1)[0]["market_value_cny"] == "1234.00"

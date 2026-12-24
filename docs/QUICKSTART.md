@@ -1,6 +1,6 @@
 # FinanceDesk 基础版本启动与验收
 
-当前源码版本为 1.0.0。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。数据来自已授权的 MCP 客户端或手动导入，项目不附带真实持仓和行情。
+当前源码版本为 1.0.1。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。数据来自已授权的 MCP 客户端或手动导入，项目不附带真实持仓和行情。
 
 ## 1. 本地或 VPS 启动
 
@@ -97,7 +97,7 @@ Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通
 ## 11. 开发与测试
 
 后端：Python 3.12、pip install -r backend/requirements.txt -r backend/requirements-dev.txt、python -m pytest -q（包含 MCP 初始化、工具列表和转发测试）；环境变量 FINANCEDESK_DB 指向独立测试目录；alembic upgrade head 后 uvicorn backend.main:create_app --factory --port 8000。
-前端：cd frontend && npm ci && npm run dev；本地开发设置 WEB_ORIGIN=http://localhost:5173。npm run build 执行类型检查及生产构建。
+前端使用 Node.js 22.6 及以上版本，运行 `cd frontend && npm ci && npm run dev`。本地开发设置 `WEB_ORIGIN=http://localhost:5173`。`npm run build` 依次运行图表测试、类型检查和生产构建。
 
 已实现：基础日报契约、不可变版本归档、并发幂等、交易日历导入、会话登录、按权限读写的 MCP、股票历史索引、日报模块页面、查询筛选、导入导出、手动一致性备份、Docker 配置及 CI。
 未完成：生产环境 ChatGPT 续期与定时投递验收、字段级精确数据模型和合并、盘中条件触发验证、Dot AI 周月报独立总结、回测公司行为模型、生产库自动恢复与外部独立可用性监测（本地监控、WebDAV 自动备份及可选通知已实现）。当前模块采用 JSON 投影与股票索引，不是开发规范中全部独立业务表。所有功能上线前须通过 CI 及实际部署验证。

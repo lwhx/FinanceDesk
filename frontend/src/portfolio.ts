@@ -12,6 +12,7 @@ export interface Position {
 export interface Comparison {market:string;code:string;ledger_quantity:number;archive_quantity:number;difference:number;status:string}
 interface Bucket {label:string;weight_pct:string;market_value_cny:string}
 export interface Ledger {
+  calendar_status:'open'|'closed'|'unknown'
   exposure:{top_one_pct:string|null;top_three_pct:string|null;by_type:Bucket[];by_industry:Bucket[]}
   intraday:{net_spread_cny:string|null;items:{market:string;code:string;first_side:string;quantity:number;fee_cny:string;net_spread_cny:string}[]}
   as_of:string;report_version:number|null;ledger_initialized:boolean;valuation_date:string|null;

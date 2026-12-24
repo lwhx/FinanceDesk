@@ -89,7 +89,7 @@ TOOLS = {
     "get_data_quality": (Edition, "Check section availability, quality and record counts for one authorized formal report."),
     "get_system_health": (StrictModel, "Read database availability and latest archive dates. Excludes credentials, settings and logs."),
     "get_trading_calendar": (Period, "Read Beijing trading calendar. Missing dates are unknown, never infer market closures."),
-    "get_market_data_gaps": (Observations, "List missing calendar dates and unadjusted closes for pending opinions. At most 31 origin days. Recheck after filling calendar or baseline gaps."),
+    "get_market_data_gaps": (Observations, "List first blocking calendar dates, missing unadjusted closes and conflicting quotes per page of pending opinions. At most 31 origin days. Recheck after filling gaps. Resolve conflicts separately."),
     "get_price_history": (History, "Read supplemental verified unadjusted daily quotes. Most recent page in chronological order."),
     "sync_market_data": (MarketBatch, "Fill verified complete calendar ranges and/or unadjusted daily prices. Never guess dates from partial data. Preview by default. Use dry_run=false to save. Existing manual dates win."),
     "sync_portfolio": (SyncInput, "Preview a full holdings snapshot from supplied positions, ledger or verified closing report. Show differences to the owner. Only after explicit approval repeat with dry_run=false and confirmation within 10 minutes. Never changes ledger, reports or orders."),
@@ -241,7 +241,7 @@ def read(engine, conn, name, q, scopes):
                                    report_type=q.report_type, pending_only=name in ("get_pending_observations", "get_market_data_gaps"))
         if name == "get_research_performance":
             return {k: v for k, v in observations.items() if k not in ("items","offset","limit","has_more")}
-        return gaps(conn, q, observations) if name == "get_market_data_gaps" else observations
+        return gaps(q, observations) if name == "get_market_data_gaps" else observations
     raise LedgerError("unknown_tool", 404)
 
 

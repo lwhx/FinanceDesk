@@ -336,7 +336,11 @@ def portfolio(engine, day, requested_version=None):
         payload, version=exact_report(conn,day,requested_version)
         if requested_version is not None and version is None:
             raise LedgerError("version_not_found",404)
-        known, archived = verified_closes(conn, payload, day)
+        # A manual calendar correction must invalidate all valuations for this date,
+        # including closes from reports that were valid at publication time.
+        opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
+        calendar_status = {1: "open", 0: "closed"}.get(opened, "unknown")
+        known, archived = verified_closes(conn, payload, day) if opened == 1 else ({}, set())
         archive=archive_quantities(payload)
     rows=[]
     total_cost,total_realized,total_sold,total_fees=ZERO,ZERO,ZERO,ZERO
@@ -382,6 +386,7 @@ def portfolio(engine, day, requested_version=None):
                         "archive_quantity":dot_quantity,"difference":quantity-dot_quantity,
                         "status":"matched" if quantity==dot_quantity else "different"})
         return {"as_of":day,"report_version":version,"ledger_initialized":has_ledger,
+                "calendar_status": calendar_status,
                 "valuation_date":day if complete and rows else None,
                 "exposure":exposure(rows, market_value, complete),
                 "intraday":intraday_matches(entries, day),
@@ -406,12 +411,12 @@ def snapshot_history(engine, limit=200, through=None):
         versions.c.report_type=="daily_market")
     if through:
         stmt=stmt.where(versions.c.trade_date<=through)
+    # Decode and discard each full report before reading the next one.
+    result = []
     with engine.connect() as conn:
-        records=conn.execute(stmt.order_by(versions.c.trade_date.desc()).limit(limit)).mappings().all()
-    result=[]
-    for record in reversed(records):
-        payload=json.loads(record["payload"])
-        result.append(snapshot_totals(payload, record["trade_date"], record["version"]))
+        for record in conn.execute(stmt.order_by(versions.c.trade_date.desc()).limit(limit)).mappings():
+            result.append(snapshot_totals(json.loads(record["payload"]), record["trade_date"], record["version"]))
+    result.reverse()
     return result
 
 

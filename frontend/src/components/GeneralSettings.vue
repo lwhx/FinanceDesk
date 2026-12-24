@@ -207,11 +207,11 @@ onMounted(() => void load())
         <h4>修改管理员账号</h4>
         <div class="field">
           <label>新管理员账号</label>
-          <n-input v-model:value="newUsername" autocomplete="username" />
+          <n-input v-model:value="newUsername" :input-props="{autocomplete:'username'}" />
         </div>
         <div class="field">
           <label>当前密码确认</label>
-          <n-input type="password" v-model:value="usernameCurrentPw" show-password-on="click" autocomplete="current-password" />
+          <n-input type="password" v-model:value="usernameCurrentPw" show-password-on="click" :input-props="{autocomplete:'current-password'}" />
         </div>
         <div>
           <n-button attr-type="submit" size="small" :loading="savingUser">更新账号</n-button>
@@ -222,15 +222,15 @@ onMounted(() => void load())
         <h4>修改管理员密码</h4>
         <div class="field">
           <label>当前密码</label>
-          <n-input type="password" v-model:value="oldPassword" show-password-on="click" autocomplete="current-password" />
+          <n-input type="password" v-model:value="oldPassword" show-password-on="click" :input-props="{autocomplete:'current-password'}" />
         </div>
         <div class="field">
           <label>新密码（至少 10 位）</label>
-          <n-input type="password" v-model:value="newPassword" show-password-on="click" autocomplete="new-password" />
+          <n-input type="password" v-model:value="newPassword" show-password-on="click" :input-props="{autocomplete:'new-password'}" />
         </div>
         <div class="field">
           <label>确认新密码</label>
-          <n-input type="password" v-model:value="confirmPassword" show-password-on="click" autocomplete="new-password" />
+          <n-input type="password" v-model:value="confirmPassword" show-password-on="click" :input-props="{autocomplete:'new-password'}" />
         </div>
         <div>
           <n-button type="primary" attr-type="submit" size="small" :loading="savingPw">更新密码</n-button>

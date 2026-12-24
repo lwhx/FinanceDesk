@@ -237,3 +237,31 @@ def test_oauth_alerts_recover_and_do_not_repeat(db):
         conn.execute(update(oauth_credentials).values(expires=int(now.timestamp())))
     monitor.tick(now+timedelta(minutes=3))
     assert states(monitor)["oauth_expired"] == "active" and len(sent) == 2
+
+
+@pytest.mark.parametrize("keep_backup_alert", [True, False])
+def test_retry_drops_resolved_incidents_even_after_restart(db, keep_backup_alert):
+    calls = []
+    def sender(*args):
+        calls.append(args[2])
+        if len(calls) == 1:
+            raise NotificationError("provider_transport_error", True)
+
+    backup = SimpleNamespace(enabled=True, config=None)
+    monitor = build(db, True, sender, backup=backup)
+    monitor.tick(NOW)
+    assert "日报" in calls[0] and "WebDAV" in calls[0]
+    with db.begin() as conn:
+        conn.execute(insert(reports).values(trade_date=DAY, report_type="daily_market", latest_version=1))
+
+    backup.enabled = keep_backup_alert
+    resumed = build(db, True, sender, backup=backup)
+    resumed.tick(NOW + timedelta(minutes=16))
+    status = resumed.status(NOW + timedelta(minutes=16))
+    if keep_backup_alert:
+        assert len(calls) == 2 and "WebDAV" in calls[1] and "日报" not in calls[1]
+        assert status["notifications"][0]["status"] == "accepted"
+    else:
+        assert len(calls) == 1
+        assert status["channels"]["telegram"]["attempts_today"] == 1
+        assert status["notifications"][0]["last_error"] == "incidents_cleared"

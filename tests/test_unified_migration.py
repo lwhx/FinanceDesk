@@ -337,3 +337,33 @@ def test_upgrade_from_040_preserves_scopes_archives_positions_and_ledger(tmp_pat
         assert not conn.execute("SELECT * FROM market_daily").fetchall()
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+@pytest.mark.parametrize("mode", ["cli", "pre_upgrade"])
+def test_local_backup_rejects_orphaned_version_without_touching_source(tmp_path, monkeypatch, mode):
+    from backend import cli
+    from backend.db import metadata
+    from backend.legacy_migration import create_pre_upgrade_backup
+
+    path = tmp_path / "bad.sqlite3"
+    engine = make_engine(path)
+    metadata.create_all(engine)
+    engine.dispose()
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("INSERT INTO report_versions VALUES (?,?,?,?,?,?,?)",
+                     ("2026-01-05", "daily_market", 1, "a" * 64, "t", "t", "{}"))
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("PRAGMA foreign_key_check").fetchone()[0] == "report_versions"
+
+    monkeypatch.setenv("FINANCEDESK_DB", str(path))
+    monkeypatch.setattr(cli, "drop_privileges", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["cli", "backup", "--output", str(tmp_path / "archive.bak")])
+    with pytest.raises(RuntimeError, match="integrity"):
+        if mode == "cli":
+            cli.main()
+        else:
+            create_pre_upgrade_backup(path)
+    assert not list(tmp_path.glob("*.bak*"))
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM report_versions").fetchone()[0] == 1

@@ -304,3 +304,53 @@ def test_pending_filter_runs_before_pagination(engine, web):
     pending = rpc(web, token, "get_pending_observations", as_of=DAY, limit=1)
     assert pending["total"] == 1 and pending["items"][0]["code"] == "000001"
     assert not pending["has_more"]
+
+
+def test_snapshot_cursor_preserves_history_without_reading_newer_dates(web, engine):
+    def revision(i):
+        return dict(version=i, as_of=DAY if i < 33 else "2026-01-06", saved_at=DAY+"T18:00:00+08:00",
+                    source="provided", actor="web", positions=json.dumps([{**POSITION, "quantity": i}]),
+                    confirmation=str(i).zfill(64))
+    with engine.begin() as conn:
+        conn.execute(insert(portfolio_syncs), [revision(i) for i in range(1, 34)])
+    page = web.get(SYNC+"?as_of="+DAY).json()
+    assert page["history_more"] and len(page["history"]) == 30
+    assert page["history"][0]["version"] == 32 and page["history"][-1]["version"] == 3
+    with engine.begin() as conn:
+        conn.execute(insert(portfolio_syncs), revision(34))
+    path = SYNC + "/history"
+    older = web.get(path+"?as_of="+DAY+"&before=3").json()
+    assert [r["version"] for r in older["history"]] == [2, 1] and not older["history_more"]
+    assert "positions" not in str(older) and "confirmation" not in str(older)
+    assert web.get(SYNC+"?as_of="+DAY+"&version=1").json()["positions"][0]["quantity"] == 1
+    assert web.get(path+"?before=0").status_code == 422
+    web.cookies.clear()
+    assert web.get(path).status_code == 401
+
+
+def test_consistent_bearer_headers_and_incomplete_bridge_metadata(web, engine, monkeypatch):
+    token = bearer(engine, "portfolio.read")
+    body = {"jsonrpc":"2.0","method":"tools/list","id":1}
+    headers = [("Accept","application/json, text/event-stream"), ("Authorization","bearer " + token)]
+    assert web.post("/mcp", json=body, headers=headers).is_success
+    duplicate = headers + [("Authorization","Bearer " + token)]
+    assert web.post("/mcp", json=body, headers=duplicate).status_code == 401
+
+    response = {}
+    class Bridge:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def post(self, *args, **kwargs):
+            return httpx.Response(200, json=response)
+
+    monkeypatch.setattr(standalone.httpx, "AsyncClient", Bridge)
+    app = standalone.create_mcp_app(backend_url="http://archive:8000", internal_token=TOKEN)
+    with TestClient(app) as c:
+        assert c.post("/mcp", json=body, headers=duplicate).status_code == 401
+        for response in ({}, {"valid":False, "token_id":2}, {"valid":True, "token_id":2, "scopes":[]},
+                         {"valid":True, "token_id":2, "scopes":"reports.write"}):
+            assert c.post("/mcp", json=body, headers=headers).status_code == 503
+        response = {"valid":True, "token_id":2, "token_name":"legacy"}
+        assert [t["name"] for t in c.post("/mcp", json=body, headers=headers).json()["result"]["tools"]] == [
+            "publish_daily_report"]

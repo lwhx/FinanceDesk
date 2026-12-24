@@ -96,13 +96,13 @@ async function submit() {
       <p class="muted">欢迎使用 FinanceDesk，请创建管理员账号并确认基础参数。完成后安装入口将自动永久关闭。</p>
       <form @submit.prevent="submit">
         <label>管理员账号</label>
-        <n-input v-model:value="username" autocomplete="username" placeholder="admin" />
+        <n-input v-model:value="username" :input-props="{autocomplete:'username'}" placeholder="admin" />
 
         <label>管理员密码（至少 10 位）</label>
-        <n-input type="password" v-model:value="password" show-password-on="click" autocomplete="new-password" />
+        <n-input type="password" v-model:value="password" show-password-on="click" :input-props="{autocomplete:'new-password'}" />
 
         <label>确认密码</label>
-        <n-input type="password" v-model:value="confirmPassword" show-password-on="click" autocomplete="new-password" />
+        <n-input type="password" v-model:value="confirmPassword" show-password-on="click" :input-props="{autocomplete:'new-password'}" />
 
         <label>系统名称</label>
         <n-input v-model:value="siteName" placeholder="FinanceDesk" />

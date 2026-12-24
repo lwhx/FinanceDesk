@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
+import { dailySeries } from './marketSeries'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
 import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Receipt, type Stock, type StockEntry } from './api'
@@ -53,6 +54,8 @@ function clearSession(){
 }
 function sessionExpired(){if(logged.value){clearSession();error.value='登录已失效，请重新登录。'}}
 const r=computed(()=>detail.value?.report)
+const indices=computed(()=>dailySeries(r.value,'market_indices'))
+const sectors=computed(()=>dailySeries(r.value,'sector_rankings'))
 const currentTitle=computed(()=>nav.flatMap(x=>x.items).find(x=>x.id===menu.value)?.label||'市场总览')
 const summary=computed(()=>{
   const value=r.value?.market_summary
@@ -290,7 +293,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
   <div v-else-if="!logged" class="login-shell">
     <n-card class="login-card"><div class="brand-mark">FD</div><h1>{{siteName}}</h1><p class="muted">个人 AI 投研工作台 · 私有日报档案</p>
       <n-alert v-if="notice" type="success" :show-icon="false" style="margin-bottom:10px">{{notice}}</n-alert>
-      <form @submit.prevent="login"><label>账户</label><n-input v-model:value="username" autocomplete="username"/><label>密码</label><n-input type="password" v-model:value="password" show-password-on="click" autocomplete="current-password"/>
+      <form @submit.prevent="login"><label for="login-name">账户</label><n-input v-model:value="username" :input-props="{id:'login-name',autocomplete:'username'}"/><label for="login-password">密码</label><n-input type="password" v-model:value="password" show-password-on="click" :input-props="{id:'login-password',autocomplete:'current-password'}"/>
       <n-alert v-if="error" type="error" :show-icon="false">{{error}}</n-alert><n-button type="primary" attr-type="submit" block :loading="busy">登录</n-button></form>
       <p class="muted small">仅授权访问。所有财经数据来自已归档报告。</p>
     </n-card>
@@ -335,10 +338,10 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
                 <span>{{card.title}}</span><strong>{{card.count}}</strong>
               </div>
             </div>
-            <MarketOverview :key="r.trade_date+selectedSession+version" :report="r"/>
+            <MarketOverview :key="r.trade_date+selectedSession+version" :indices="indices" :sectors="sectors"/>
             <div v-if="showCharts" class="charts">
-              <MarketChart :data="r.market_indices" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
-              <MarketChart :data="r.sector_rankings" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
+              <MarketChart :data="indices" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
+              <MarketChart :data="sectors" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
             </div>
             <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>

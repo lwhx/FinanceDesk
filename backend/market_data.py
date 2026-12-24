@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field, StrictBool, field_validator, model_validator
-from sqlalchemy import insert, select, update
+from sqlalchemy import bindparam, insert, select, tuple_, update
 
 from .db import calendar, calendar_sources, market_daily as daily
 from .portfolio import LedgerError, positive_decimal
@@ -92,6 +92,18 @@ class History(Symbol):
     offset: int = Field(0, strict=True, ge=0, le=1_000_000)
 
 
+def existing_quotes(conn, quotes):
+    # Three bindings per key. Stay below SQLite's legacy 999-variable limit.
+    keys = [(q.market, q.code, q.trade_date.isoformat()) for q in quotes]
+    identity = tuple_(daily.c.market, daily.c.code, daily.c.trade_date)
+    rows = {}
+    for offset in range(0, len(keys), 300):
+        stmt = select(daily).where(identity.in_(keys[offset:offset + 300]))
+        for row in conn.execute(stmt).mappings():
+            rows[row["market"], row["code"], row["trade_date"]] = row
+    return rows
+
+
 def ingest(engine, batch, actor):
     days = batch.calendar.expand() if batch.calendar else {}
     meta = dict(provider=batch.provider.strip(), tool=batch.tool.strip(),
@@ -109,14 +121,14 @@ def ingest(engine, batch, actor):
             elif known[ds] != opened:
                 # Explicit manual decisions always win. Never replace an existing session.
                 conflicts.append(ds)
+        existing = existing_quotes(conn, batch.prices)
         for quote in batch.prices:
             ds = quote.trade_date.isoformat()
             if known.get(ds) != 1:
                 raise LedgerError("market_closed" if ds in known else "calendar_missing")
             values = quote.model_dump(mode="json", exclude={"price_basis"})
             key = (quote.market, quote.code, ds)
-            where = (daily.c.market == key[0], daily.c.code == key[1], daily.c.trade_date == ds)
-            row = conn.execute(select(daily).where(*where)).mappings().first()
+            row = existing.get(key)
             if not row:
                 bars.append({**values, **meta})
                 continue
@@ -127,15 +139,19 @@ def ingest(engine, batch, actor):
                         raise LedgerError("price_conflict")
                     missing[field] = values[field]
             if missing:
-                upgrades.append((where, missing))
+                # Supply a uniform shape so all enrichments share one executemany.
+                upgrades.append({"k_market": key[0], "k_code": key[1], "k_date": ds,
+                    **{k: missing.get(k, row[k]) for k in ("open", "high", "low", "volume")}})
         if not batch.dry_run:
             if additions:
                 conn.execute(insert(calendar), additions)
                 conn.execute(insert(calendar_sources), [dict(trade_date=d["trade_date"], **meta) for d in additions])
             if bars:
                 conn.execute(insert(daily), bars)
-            for where, missing in upgrades:
-                conn.execute(update(daily).where(*where).values(**missing, **meta))
+            if upgrades:
+                stmt = update(daily).where(daily.c.market == bindparam("k_market"),
+                    daily.c.code == bindparam("k_code"), daily.c.trade_date == bindparam("k_date"))
+                conn.execute(stmt.values(**meta), upgrades)
     changed = additions or bars or upgrades
     return {"status": "preview" if batch.dry_run else "saved" if changed else "duplicate",
             "calendar_added": len(additions), "calendar_conflicts": conflicts,
@@ -159,29 +175,42 @@ def history(conn, q):
             "has_more": len(rows) > q.limit, "offset": q.offset, "limit": q.limit}
 
 
-def gaps(conn, query, observation_result):
-    # Only disclose dates and symbols of authorized research, never include holdings.
-    required = set()
+def gaps(query, observation_result):
+    """Return just the next blocking dates and due quotes on this page."""
+    missing, conflicts, unknown = set(), set(), set()
+
+    def collect(item, day, status):
+        key = (day, item["market"], item["code"])
+        if status in ("price_missing", "target_price_missing"):
+            missing.add(key)
+        elif status in ("price_conflict", "target_price_conflict"):
+            conflicts.add(key)
+
     for item in observation_result["items"]:
         if not item["code"]:
             continue
-        if item["base_price_status"] == "price_missing":
-            required.add((item["origin_date"], item["market"], item["code"]))
-        condition = item.get("condition_check", {})
-        if condition.get("status") == "price_missing":
-            required.add((condition["missing_date"], item["market"], item["code"]))
-        for outcome in (*item["results"].values(), *condition.get("results", {}).values()):
-            if outcome["status"] == "target_price_missing":
-                required.add((outcome["target_date"], item["market"], item["code"]))
-    start = date.fromisoformat(observation_result["start_date"])
-    end = min(date.fromisoformat(observation_result["end_date"]) + timedelta(days=366),
-              date.fromisoformat(observation_result["effective_as_of"]))
-    known = set(conn.scalars(select(calendar.c.trade_date).where(
-        calendar.c.trade_date.between(start.isoformat(), end.isoformat()))))
-    days = [(start + timedelta(days=i)).isoformat() for i in range((end-start).days+1)]
-    return {"unknown_dates": [day for day in days if day not in known],
-            "missing_quotes": [dict(trade_date=d, market=m, code=c) for d, m, c in sorted(required)],
-            "has_more": observation_result["has_more"], "offset": query.offset, "limit": query.limit}
+        condition = item.get("condition_check")
+        if condition:
+            gap = condition.get("missing_date")
+            if gap and condition["status"] in ("calendar_missing", "triggered"):
+                unknown.add(gap)
+            elif gap:
+                collect(item, gap, condition["status"])
+            results = condition.get("results", {})
+        else:
+            if item["missing_calendar_date"]:
+                unknown.add(item["missing_calendar_date"])
+            collect(item, item["origin_date"], item["base_price_status"])
+            results = item["results"]
+        for outcome in results.values():
+            collect(item, outcome["target_date"], outcome["status"])
+
+    def quotes(values):
+        return [dict(trade_date=d, market=m, code=c) for d, m, c in sorted(values)]
+
+    return {"unknown_dates": sorted(unknown), "missing_quotes": quotes(missing),
+            "conflicting_quotes": quotes(conflicts), "has_more": observation_result["has_more"],
+            "offset": query.offset, "limit": query.limit}
 
 
 def chart(conn, symbol, limit, end):
