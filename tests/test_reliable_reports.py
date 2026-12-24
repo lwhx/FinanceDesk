@@ -148,7 +148,8 @@ def test_legacy_0009_quarantine_and_confirmed_migration(tmp_path, formal):
         with engine.connect() as conn:
             assert exact_report(conn, DAY)[1] == formal
             assert exact_report(conn, DAY, target) == (None, None)
-            assert conn.scalars(select(logs.c.is_test).order_by(logs.c.id)).all() == [int(n in marked) for n in (1, 2)]
+            historical = select(logs.c.is_test).where(logs.c.status == "created").order_by(logs.c.id)
+            assert conn.scalars(historical).all() == [int(n in marked) for n in (1, 2)]
         assert period(engine)["coverage"]["archived_days"] == int(formal is not None)
         observations = verify_observations(engine, DATE, DATE, DATE, "watch", now=NOW)
         assert [item["origin_version"] for item in observations["items"]] == ([formal] if formal else [])
@@ -169,6 +170,9 @@ def test_legacy_0009_quarantine_and_confirmed_migration(tmp_path, formal):
         assert client.get("/api/v1/reports/"+DAY+f"?test=true&version={target}").json()["report"] == json.loads(raw)
         assert len(client.get("/api/v1/stocks?q=000001").json()) == int(formal is not None)
     check_formal()
+    with engine.connect() as conn:
+        assert conn.scalars(select(logs.c.error_code).where(logs.c.status == "rejected")).all() == [
+            "test_migration_pending"]
     with sqlite3.connect(db) as c:
         assert check_database(c) == "0010_reliable_reports"
         assert c.execute("SELECT payload FROM report_versions WHERE report_type='daily_market_test' AND version=?", (target,)).fetchone()[0] == raw
