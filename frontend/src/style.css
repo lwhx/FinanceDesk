@@ -25,3 +25,12 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 }
 @media(prefers-reduced-motion:reduce){aside{transition:none}}
 .system-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:4px}
+.mobile-links{display:none}
+@media(max-width:850px){
+  .content{padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+  .mobile-links{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;bottom:0;inset-inline:0;z-index:10;padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--border);box-shadow:0 -4px 16px #12253a08}
+  .mobile-links button{font-size:14px;min-height:44px;color:var(--muted);border:0;background:none;border-radius:8px}
+  .mobile-links button[aria-current]{color:var(--accent);background:var(--bg);font-weight:700}
+  .table-scroll{max-width:100%;scrollbar-width:thin}
+  .n-card-header{flex-wrap:wrap;gap:6px}.n-card-header__main{overflow-wrap:anywhere}
+}

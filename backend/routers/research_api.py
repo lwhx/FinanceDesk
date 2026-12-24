@@ -29,7 +29,7 @@ from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_v
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
 from ..portfolio_sync import PortfolioQuery, SyncInput, read_portfolio, summary, synchronize
-from ..db import portfolio_syncs
+from ..db import portfolio_syncs, market_daily
 from ..observations import verify_observations
 from ..period_reports import build_period_report
 from ..portfolio import (
@@ -275,7 +275,14 @@ def stocks(q: str = Query(min_length=1, max_length=50), limit: int = Query(50, g
             .order_by(case((ranked.c.code == q, 0), else_=1), ranked.c.market, ranked.c.code)
             .limit(limit)
         ).mappings()
-        return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+        if len(result) < limit and q.isascii() and q.isdigit():
+            known = {(r["market"], r["code"]) for r in result}
+            codes = conn.execute(select(market_daily.c.market, market_daily.c.code)
+                .where(market_daily.c.code.contains(q, autoescape=True)).distinct()
+                .order_by(market_daily.c.market, market_daily.c.code).limit(limit))
+            result.extend(dict(market=m, code=c, name="") for m, c in codes if (m, c) not in known)
+        return result[:limit]
 
 
 @router.get("/api/v1/stocks/{market}/{code}", dependencies=[Depends(require_session)])

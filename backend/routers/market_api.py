@@ -1,11 +1,13 @@
 """Authenticated Web access to the same data used for MCP verification."""
-from datetime import date
+from datetime import date, datetime
+from pydantic import Field
+from ..schemas import SH
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func
 
 from ..db import calendar_sources, market_daily
-from ..market_data import MarketBatch, History, ingest, history
+from ..market_data import Symbol, chart, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
 router = APIRouter(prefix="/api/v1/market", dependencies=[Depends(require_session)])
@@ -24,7 +26,25 @@ def status(ctx: AppContext = Depends(get_ctx)):
                 for key, table in (("calendar", calendar_sources), ("prices", market_daily))}
 
 
+class ArchiveQuery(History):
+    limit: int = Field(default=120, ge=1, le=500)
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+
+
 @router.get("/history")
-def candles(q: History = Query(), ctx: AppContext = Depends(get_ctx)):
+def candles(q: ArchiveQuery = Query(), ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.connect() as conn:
         return history(conn, q)
+
+
+class ChartQuery(Symbol):
+    end_date: date | None = None
+    limit: int = Field(default=120, ge=5, le=500)
+
+
+@router.get("/chart")
+def prices(q: ChartQuery = Query(), ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return chart(conn, Symbol(market=q.market,code=q.code), q.limit,
+                     min(q.end_date or datetime.now(SH).date(),datetime.now(SH).date()).isoformat())

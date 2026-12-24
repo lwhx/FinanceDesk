@@ -182,3 +182,57 @@ def gaps(conn, query, observation_result):
     return {"unknown_dates": [day for day in days if day not in known],
             "missing_quotes": [dict(trade_date=d, market=m, code=c) for d, m, c in sorted(required)],
             "has_more": observation_result["has_more"], "offset": query.offset, "limit": query.limit}
+
+
+def chart(conn, symbol, limit, end):
+    """Select exact daily closes without inventing intraday extremes or filling missing sessions."""
+    import json
+    from pydantic import ValidationError
+    from sqlalchemy import and_
+    from .db import stock_refs
+    from .report_spaces import live_reports as reports, live_versions as versions
+    from .portfolio import verified_section
+
+    dates = list(conn.scalars(select(calendar.c.trade_date).where(
+        calendar.c.is_open == 1, calendar.c.trade_date <= end).order_by(calendar.c.trade_date.desc()).limit(limit)))
+    if not dates:
+        return {"items": [], "conflicts": [], "price_basis": "unadjusted"}
+    candidates = {d: [] for d in dates}
+    stmt = select(daily).where(daily.c.market == symbol.market, daily.c.code == symbol.code,
+                               daily.c.trade_date.in_(dates))
+    for row in conn.execute(stmt).mappings():
+        candidates[row["trade_date"]].append(dict(source="supplement",
+            **{k:row[k] for k in ("open","high","low","close","volume")}))
+    v, r, ref = versions.c, reports.c, stock_refs.c
+    stmt = select(v.trade_date,v.version,v.payload).join_from(versions,reports,and_(
+        v.report_type == r.report_type, v.trade_date == r.trade_date, v.version == r.latest_version
+    )).where(v.trade_date.in_(dates), select(ref.code).where(
+        ref.market == symbol.market, ref.code == symbol.code, ref.trade_date == v.trade_date,
+        ref.report_type == v.report_type, ref.version == v.version, ref.section == "stock_daily").exists())
+    for day, version, raw in conn.execute(stmt):
+        report = json.loads(raw)
+        if not verified_section(report, "stock_daily"):
+            continue
+        for row in report["stock_daily"]:
+            if (row.get("market") != symbol.market or row.get("code") != symbol.code
+                    or row.get("price_basis") != "unadjusted" or row.get("trade_date",day) != day):
+                continue
+            values = {k:str(row[k]) for k in ("open","high","low","close") if row.get(k) is not None}
+            try:
+                quote = Quote(**symbol.model_dump(),trade_date=day,price_basis="unadjusted",**values)
+            except ValidationError:
+                price = positive_decimal(row.get("close"), Decimal("1000000"),4)
+                if price is None:
+                    continue
+                quote = Quote(**symbol.model_dump(),trade_date=day,price_basis="unadjusted",close=str(price))
+            candidates[day].append(dict(source="report",version=version,
+                **quote.model_dump(include={"open","high","low","close","volume"})))
+    conflicts, result = [], []
+    for ds in reversed(dates):
+        bars = candidates[ds]
+        if any(len({b[k] for b in bars if b[k] is not None}) > 1 for k in ("open","high","low","close")):
+            conflicts.append(ds)
+            bars = []
+        best = max(bars, key=lambda b: b["open"] is not None, default=None)
+        result.append({"trade_date":ds, "bar":best})
+    return {"items":result, "conflicts":conflicts, "price_basis":"unadjusted"}
