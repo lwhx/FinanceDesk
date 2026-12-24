@@ -160,6 +160,18 @@ def main():
     if not verify_persistence:
         days = json.loads((ROOT / "examples/calendar.demo.json").read_text(encoding="utf-8"))
         assert obj(WEB + "/api/v1/calendar", days, csrf, browser)["success"]
+        check = rpc(mcp_token, "tools/call", {"name": "publish_daily_report",
+                    "arguments": {"report": payload, "dry_run": True}}, 20)
+        info = check.get("structuredContent") or json.loads(check["content"][0]["text"])
+        assert info["status"] == "preview" and info["is_test"] and info["quality"]["counts"]
+        assert not obj(WEB + "/api/v1/reports?test=true", opener=browser)
+        trial = rpc(mcp_token, "tools/call", {"name": "publish_daily_report",
+                    "arguments": {"report": payload}}, 21)
+        info = trial.get("structuredContent") or json.loads(trial["content"][0]["text"])
+        assert info["version"] == 1 and info["report_url"].endswith("&test=1")
+        assert not obj(WEB + "/api/v1/reports", opener=browser)
+        # The same day's production archive still starts at V1 in this isolated CI database.
+        payload.pop("is_test")
         for i, expected_status in enumerate(("created", "duplicate"), 2):
             result = rpc(
                 mcp_token,
@@ -172,6 +184,7 @@ def main():
             assert data["status"] == expected_status and data["version"] == 1
             assert data["report_url"].endswith("&version=1")
 
+    assert len(obj(WEB + "/api/v1/reports?test=true", opener=browser)) == 1
     assert len(obj(WEB + "/api/v1/reports", opener=browser)) == 1
     detail = obj(WEB + "/api/v1/reports/" + day + "?version=1", opener=browser)
     assert detail["version"] == 1 and detail["latest_version"] == 1

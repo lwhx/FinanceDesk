@@ -13,7 +13,8 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import and_, insert, select, update
-from .db import trades, calendar, reports, versions
+from .db import trades, calendar
+from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
 
 CENT = Decimal("0.01")

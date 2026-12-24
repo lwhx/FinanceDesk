@@ -2,9 +2,12 @@
 import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
-import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Stock, type StockEntry } from './api'
+import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Receipt, type Stock, type StockEntry } from './api'
 import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
+const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
+const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
+const ReportQuality=defineAsyncComponent(()=>import('./components/ReportQuality.vue'))
 const MarketChart=defineAsyncComponent(()=>import('./components/MarketChart.vue'))
 const BackupPanel=defineAsyncComponent(()=>import('./components/BackupPanel.vue'))
 const TradeJournal=defineAsyncComponent(()=>import('./components/TradeJournal.vue'))
@@ -73,12 +76,18 @@ async function loadDetail(){
     const data=await api<ReportEnvelope>('/reports/'+encodeURIComponent(day)+(v?'?version='+encodeURIComponent(v):''))
     if(seq!==reportRequest)return
     detail.value=data;version.value=String(data.version)
-    history.replaceState(null,'','?date='+encodeURIComponent(day)+'&version='+data.version)
+    if(menu.value!=='test')history.replaceState(null,'','?date='+encodeURIComponent(day)+'&version='+data.version)
   }catch(e){if(seq===reportRequest)fail(e)}
   finally{if(seq===reportRequest)reportBusy.value=false}
 }
 function chooseDate(){version.value='';void loadDetail()}
-function loadLinkedReport(){const q=new URLSearchParams(location.search);return loadReports(q.get('date')||undefined,q.get('date')?q.get('version')||undefined:undefined)}
+function loadLinkedReport(){
+  const q=new URLSearchParams(location.search)
+  if(q.get('test')==='1'){
+    menu.value='test'
+    return loadReports()
+  }
+  return loadReports(q.get('date')||undefined,q.get('date')?q.get('version')||undefined:undefined)}
 async function loadHistory(reset=false){
   if(reset)historyPage.value=0
   if(historyStart.value&&historyEnd.value&&historyStart.value>historyEnd.value){error.value='开始日期不能晚于结束日期';return}
@@ -153,9 +162,17 @@ async function loadCalendar(){
   const epoch=sessionEpoch,requestedYear=year.value
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
-function navigate(id:string){if(id!=='stock'){searchRequest++;searchBusy.value=false}menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
+function navigate(id:string){
+  if(menu.value==='test'&&id!=='test')history.replaceState(null,'',location.pathname)
+  if(id!=='stock'){searchRequest++;searchBusy.value=false}menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
 function closeMobileNav(e:KeyboardEvent){if(e.key==='Escape')mobileNav.value=false}
-async function upload(event:Event,kind:'report'|'calendar'){
+async function reportSaved(result:Receipt){
+  try{
+    if(!result.is_test)await loadReports(result.trade_date)
+    await loadSystem()
+  }catch(e){fail(e)}
+}
+async function uploadCalendar(event:Event){
   const target=event.target as HTMLInputElement, file=target.files?.[0];target.value=''
   if(!file)return
   error.value='';notice.value=''
@@ -163,10 +180,10 @@ async function upload(event:Event,kind:'report'|'calendar'){
   busy.value=true
   try{
     const payload=JSON.parse(await file.text())
-    const result=await api<Record<string,unknown>>(kind==='report'?'/reports/import':'/calendar',payload)
+    const result=await api<Record<string,unknown>>('/calendar',payload)
     if(result.success!==true){error.value=String(result.error_code||'导入被拒绝');return}
-    notice.value=kind==='report'?'日报已归档：'+String(result.status)+' · V'+String(result.version):'交易日历已导入'
-    if(kind==='report'){await loadReports(String(result.trade_date));await loadSystem()}else await loadCalendar()
+    notice.value='交易日历已导入'
+    await loadCalendar()
   }catch(e){fail(e)}finally{busy.value=false}
 }
 function exportReport(){
@@ -228,14 +245,16 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
         <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
-        <div v-if="!['stock','system','trades','verification','period','backtest','monitor','history'].includes(menu)" class="datebar">
+        <div v-if="!['stock','system','trades','verification','period','backtest','monitor','history','test'].includes(menu)" class="datebar">
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
           <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新最新版本</n-button>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
           <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:siteTimezone})}} ({{siteTimezone}})</span>
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
         </div>
-        <template v-if="menu==='home'">
+        <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
+        <template v-if="menu==='test'"><TestArchive @migrated="loadReports().catch(fail)"/></template>
+        <template v-else-if="menu==='home'">
           <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?'所选日期暂无可用日报':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
           <template v-else-if="r">
             <section class="hero"><div class="eyebrow">当日市场结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
@@ -269,7 +288,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
           <BackupPanel v-else-if="systemTab==='backup'"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>
-            <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'calendar')"></label><label>日报 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="upload($event,'report')"></label></div><n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
+            <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="uploadCalendar"></label></div><ReportImport @saved="reportSaved"/><n-button size="small" @click="navigate('test')">测试归档与迁移</n-button> <n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
             <SectionPanel title="最近投递记录" :data="logs"/>
             <n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card>
           </template>

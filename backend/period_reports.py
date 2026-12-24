@@ -10,7 +10,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from sqlalchemy import and_, select
-from .db import calendar, reports, versions, trades
+from .db import calendar, versions, trades
+from .report_spaces import live_reports as reports
 from .schemas import SECTION_NAMES, SH, valid_symbol
 from .portfolio import LedgerError, active_rows, replay, fmt, snapshot_totals
 from .observations import verify_observations
@@ -84,6 +85,10 @@ def series_id(row, section):
     key=identifier(row.get("series_id"))
     if key:
         return key
+    if section == "sector_rankings" and "series_id" not in row:
+        code = row.get("thscode")
+        if isinstance(code, str) and re.fullmatch(r"[0-9]{6}\.TI", code, re.IGNORECASE):
+            return "ths:" + code.upper()
     if section=="market_indices":
         market,code=row.get("market"),row.get("code")
         if market in ("SH","SZ","BJ") and isinstance(code,str) and re.fullmatch(r"[0-9]{6}",code):
@@ -146,6 +151,13 @@ def series_summary(records, section, expected, calendar_complete):
             "items":items[:100],"truncated":len(items)>100}
 
 
+def turnover_value(row):
+    # Only market_funds has this alias. Never aggregate individual index amounts.
+    keys = [key for key in ("turnover_cny", "amount_cny") if key in row]
+    values = {amount(row[key], signed=False) for key in keys}
+    return next(iter(values)) if len(values) == 1 else None
+
+
 def daily_flow(record):
     row=record["payload"].get("market_funds",{})
     day=record["trade_date"]
@@ -153,7 +165,7 @@ def daily_flow(record):
         return {"scope":None,"method":None,"turnover_cny":None,"net_inflow_cny":None}
     scope=identifier(row.get("market_scope"))
     method=identifier(row.get("net_inflow_method"))
-    turnover=amount(row.get("turnover_cny"),signed=False) if scope else None
+    turnover=turnover_value(row) if scope else None
     net=amount(row.get("net_inflow_cny")) if scope and method else None
     return {"scope":scope,"method":method,"turnover_cny":fmt(turnover) if turnover is not None else None,
             "net_inflow_cny":fmt(net) if net is not None else None}

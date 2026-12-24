@@ -22,6 +22,7 @@ interface TokenMeta {
   revoked_at: string | null
 }
 interface PublishLog {
+  is_test: number
   id: number
   saved_at: string
   trade_date: string
@@ -265,11 +266,11 @@ onMounted(() => void load())
   <n-card title="最近 MCP 投递日志" class="panel">
     <div v-if="logs.length" class="table-scroll">
       <table>
-        <thead><tr><th>时间</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误码</th></tr></thead>
+        <thead><tr><th>时间</th><th>分区</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误码</th></tr></thead>
         <tbody>
           <tr v-for="r in logs" :key="r.id">
             <td>{{ fmtTime(r.saved_at) }}</td>
-            <td>{{ r.trade_date }}</td>
+            <td>{{ r.is_test?'测试':'正式' }}</td><td>{{ r.trade_date }}</td>
             <td><n-tag size="small" :type="['created', 'updated', 'duplicate'].includes(r.status) ? 'success' : 'error'">{{ r.status }}</n-tag></td>
             <td>{{ r.version ? 'V' + r.version : '—' }}</td>
             <td>{{ r.token_name || '—' }}</td>

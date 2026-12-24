@@ -1,6 +1,6 @@
 # FinanceDesk 基础版本启动与验收
 
-当前为 0.2.0 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
+当前为 0.2.1 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
 
 ## 1. 本地或 VPS 启动
 
@@ -38,11 +38,13 @@ docker compose exec app python -m backend.cli setup-code
 ## 2. 试用
 
 登录系统管理，先导入 examples/calendar.demo.json，再导入 examples/report.demo.json。这两个文件只用于测试，不是真实市场数据，不应在生产库导入。生产交易日历需要用户维护已核实的开闭市日期。缺失日历拒绝投递，不把工作日默认为交易日。
-重复导入相同样稿应返回 duplicate，版本仍为 1。通过历史报告和日期筛选检查归档，尝试未登录访问 /api/v1/reports，应返回 401。
+日报样稿已标记为测试。预检后点击「确认导入测试区」，在「测试归档」核对 V1，正式历史列表应保持不变。重复导入相同样稿应返回 duplicate，版本仍为 1。尝试未登录访问 /api/v1/reports，应返回 401。
+
+从 v0.2.0 升级时，请核对[历史测试版本迁移预览和质量回执](RELIABLE_REPORTS.md)。
 
 ## 3. MCP
 
-服务入口 `/mcp`（与 Web 同域名同端口，例如 `https://desk.example.com/mcp`），仅开放只写工具 `publish_daily_report(report)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销、过期与启停均即时生效）。也可单独启用 [ChatGPT Pro OAuth 与令牌续期](CHATGPT_OAUTH.md)。
+服务入口 `/mcp`（与 Web 同域名同端口，例如 `https://desk.example.com/mcp`），仅开放只写工具 `publish_daily_report(report, dry_run=False)`。请在网页「系统管理 → MCP 服务」中创建并管理 Bearer Token（吊销、过期与启停均即时生效）。也可单独启用 [ChatGPT Pro OAuth 与令牌续期](CHATGPT_OAUTH.md)。
 可用 MCP Inspector 或兼容客户端测试，HTTP 请求携带 `Authorization: Bearer <网页生成的 fdm_... 令牌>`。
 
 公网 HTTPS 反向代理注意事项：
@@ -84,7 +86,7 @@ docker compose cp app:/backups/manual-20260105.sqlite3 ./manual-20260105.sqlite3
 
 ## 10. 系统健康与异常通知
 
-Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通知。支持日报缺失、交易日历、MCP 最近投递、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
+Compose 默认启用本地监控，可选 Server酱（Turbo/³）、Telegram 通知。支持日报缺失、交易日历、MCP 最近正式投递、OAuth 刷新失败与到期提醒、WebDAV 备份及磁盘预警；告警去重、队列重试、每日上限和手动通道测试。详见 [监控配置与边界](MONITORING.md)。
 
 ## 11. 开发与测试
 

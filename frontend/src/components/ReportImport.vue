@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { ref, shallowRef } from 'vue'
+import { NAlert, NButton } from 'naive-ui'
+import { api, type Receipt } from '../api'
+import ReportQuality from './ReportQuality.vue'
+
+const busy = ref(false)
+const error = ref('')
+const receipt = ref<Receipt>()
+const pending = shallowRef<unknown>()
+const emit = defineEmits<{ saved:[r:Receipt] }>()
+const status: Record<string,string> = { created:'新建', updated:'补更', duplicate:'重复，不新增版本' }
+const problems: Record<string,string> = {
+  test_migration_pending: '请先在「测试归档」确认该日历史版本迁移。',
+  market_closed: '所选日期为休市日。', calendar_missing:'请先导入当日交易日历。',
+  base_version_mismatch:'版本已变化，请核对最新报告后再提交。',
+  validation_failed:'日报格式校验失败，请检查模块、来源、日期和测试标记。',
+  stale_generation:'生成时间必须晚于上一版本。',
+}
+function reset() { error.value=''; receipt.value=undefined; pending.value=undefined }
+async function preflight(event:Event) {
+  const input=event.target as HTMLInputElement
+  const file=input.files?.[0]
+  input.value=''
+  if(!file)return
+  reset()
+  if(file.size>4*1024*1024){error.value='文件超过 4 MiB';return}
+  busy.value=true
+  try {
+    const report=JSON.parse(await file.text())
+    const result=await api<Receipt>('/reports/preview',report)
+    receipt.value=result
+    if(result.success) pending.value=report
+    else error.value=problems[result.error_code||''] || result.error_code || '预检失败'
+  } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '预检失败' }
+  finally { busy.value=false }
+}
+async function save() {
+  if(!pending.value || busy.value) return
+  busy.value=true
+  try{
+    const result=await api<Receipt>('/reports/import',pending.value)
+    pending.value=undefined
+    receipt.value=result
+    if(result.success) emit('saved',result)
+    else error.value=problems[result.error_code||''] || result.error_code || '归档失败'
+  } catch(e) { error.value=e instanceof Error?e.message:'导入失败' }
+  finally {busy.value=false}
+}
+</script>
+<template>
+  <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy" @change="preflight"></label></div>
+  <n-alert v-if="error" type="error">{{ error }}</n-alert>
+  <template v-if="receipt">
+    <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}}</strong>
+      {{pending?'预检通过，尚未入库':receipt.success?'已处理':'未入库'}} · {{status[receipt.projected_status||receipt.status]||receipt.status}}
+      <span v-if="receipt.version">V{{receipt.version}}</span></p>
+    <ReportQuality :quality="receipt.quality"/>
+    <div class="table-tools">
+      <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">确认导入{{receipt.is_test?'测试区':'正式区'}}</n-button>
+      <n-button :disabled="busy" size="small" @click="reset">{{ pending?'取消':'关闭' }}</n-button>
+    </div>
+  </template>
+</template>

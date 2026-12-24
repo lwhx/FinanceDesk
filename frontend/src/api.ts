@@ -4,7 +4,7 @@ export interface Report {
   data_quality:Record<string,Quality>; data_sources:unknown[];
   [key:string]:unknown
 }
-export interface ReportEnvelope {version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
+export interface ReportEnvelope {quality:ReportQuality;is_test:boolean;version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
 export interface ReportIndex {trade_date:string; report_type:string; latest_version:number}
 export interface Stock {market:string;code:string;name:string}
 export interface StockEntry {trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
@@ -30,4 +30,28 @@ export function api<T>(path:string,body?:unknown):Promise<T>{
 }
 export function apiPut<T>(path:string,body:unknown):Promise<T>{
   return request<T>(path,'PUT',body)
+}
+
+type Coverage = { total: number; usable: number }
+export interface ReportQuality {
+  modules: Record<string,string>
+  counts: Record<string,number>
+  statistics: {
+    sector_rankings: Coverage
+    market_indices: Coverage
+    closes: Coverage
+    turnover: boolean
+    net_inflow: boolean
+  }
+  warnings: string[]
+}
+export interface Receipt {
+  trade_date: string
+  success: boolean
+  status: string
+  projected_status: string | null
+  is_test: boolean
+  version: number | null
+  error_code: string | null
+  quality: ReportQuality
 }

@@ -15,6 +15,7 @@ from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
 from .schemas import DailyReport, SH
+from .report_spaces import test_marker
 
 _current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "financedesk_inproc_mcp_token_meta", default=None
@@ -24,15 +25,20 @@ _tool_invoked: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-def _record_validation_failure(engine, info: dict) -> None:
+def _record_validation_failure(engine, info: dict, raw: bytes) -> None:
     """当 tools/call 在进入 publish_daily_report 前因 Schema 校验失败时，补记投递日志以驱动审计与监控告警。"""
     try:
+        args = json.loads(raw)["params"].get("arguments")
+        if not isinstance(args, dict):
+            args = {}
+        if args.get("dry_run") is True:
+            return
         with engine.begin() as conn:
             conn.execute(
                 insert(logs).values(
                     saved_at=datetime.now(SH).isoformat(),
                     trade_date="unknown",
-                    status="rejected",
+                    status="rejected", is_test=int(test_marker(args.get("report"))),
                     error_code="validation_failed",
                     source="mcp",
                     token_id=info.get("id"),
@@ -78,8 +84,9 @@ def build_mcp_gateway(ctx):
     )
 
     @mcp.tool()
-    async def publish_daily_report(report: DailyReport) -> dict:
-        """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
+        """Archive a daily report. Use dry_run=true to check without saving.
+        Set report.is_test=true for test data. Returns quality counts, never holdings."""
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
@@ -87,7 +94,7 @@ def build_mcp_gateway(ctx):
                 ctx.engine,
                 report,
                 ctx.current_origin(),
-                source="mcp",
+                source="mcp", dry_run=dry_run,
                 token_id=meta.get("token_id"),
                 token_name=meta.get("token_name"),
             )
@@ -108,7 +115,7 @@ def build_mcp_gateway(ctx):
                 "version",
                 "report_url",
                 "error_code",
-                "retryable",
+                "retryable", "is_test", "quality", "dry_run", "projected_status",
             )
         }
 
@@ -184,6 +191,6 @@ def build_mcp_gateway(ctx):
                     and _is_publish_tool_call(bytes(req_chunks))
                     and _response_indicates_error(bytes(res_chunks))
                 ):
-                    _record_validation_failure(ctx.engine, info)
+                    _record_validation_failure(ctx.engine, info, bytes(req_chunks))
 
     return InProcessBearerAuth(inner_app), mcp.session_manager

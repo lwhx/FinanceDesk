@@ -53,8 +53,9 @@ def create_mcp_app(
     )
 
     @mcp.tool()
-    async def publish_daily_report(report: DailyReport) -> dict:
-        """Archive a validated daily report. Does not fetch data, trade, or read holdings."""
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
+        """Archive a daily report. Use dry_run=true to check without saving.
+        Set report.is_test=true for test data. Returns quality counts, never holdings."""
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -70,7 +71,7 @@ def create_mcp_app(
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
                 res = await client.post(
-                    backend + "/internal/v1/reports/publish",
+                    backend + ("/internal/v1/reports/preview" if dry_run else "/internal/v1/reports/publish"),
                     json=report.model_dump(mode="json"),
                     headers=req_headers,
                 )
@@ -81,8 +82,8 @@ def create_mcp_app(
                     or type(result.get("success")) is not bool
                     or result.get("trade_date") != report.trade_date.isoformat()
                     or result.get("status")
-                    not in ("created", "duplicate", "updated", "rejected", "conflict", "error")
-                    or result["success"] != (result["status"] in ("created", "duplicate", "updated"))
+                    not in ("created", "duplicate", "updated", "preview", "rejected", "conflict", "error")
+                    or result["success"] != (result["status"] in ("created", "duplicate", "updated", "preview"))
                     or (result["success"] and (type(result.get("version")) is not int or result["version"] < 1))
                 ):
                     return {
@@ -100,7 +101,7 @@ def create_mcp_app(
                         "version",
                         "report_url",
                         "error_code",
-                        "retryable",
+                        "retryable", "is_test", "quality", "dry_run", "projected_status",
                     )
                 }
             return {

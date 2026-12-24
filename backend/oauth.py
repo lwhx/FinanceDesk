@@ -11,6 +11,7 @@ from sqlalchemy import delete, insert, select, update
 
 from .db import oauth_clients as clients, oauth_credentials as creds
 from .security import token_hash
+from .oauth_activity import record, reference
 
 CLIENT = "financedesk-chatgpt"
 CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -49,6 +50,7 @@ def configure(ctx, redirect_uri):
         # A change of client configuration always invalidates every old grant.
         conn.execute(delete(creds))
         conn.execute(delete(clients))
+        record(conn, "configured" if secret else "disabled")
         if secret:
             conn.execute(insert(clients).values(client_id=CLIENT, issuer=issuer,
                 redirect_uri=redirect_uri, secret_hash=token_hash(secret)))
@@ -68,10 +70,14 @@ def valid_access(ctx, digest):
     with ctx.engine.connect() as conn:
         if not client(conn, ctx):
             return False
-        return conn.execute(select(creds.c.digest).where(
+        family = conn.scalar(select(creds.c.family).where(
             creds.c.digest == digest, creds.c.kind == "access",
             creds.c.expires > int(time.time()), creds.c.scope.in_([SCOPE, SCOPE + " offline_access"])
-        )).first() is not None
+        ))
+    if family:
+        with ctx.engine.begin() as conn:
+            record(conn, "access", family)
+    return family is not None
 
 
 @contextmanager
@@ -82,6 +88,9 @@ def transaction(ctx, expected):
         if client(conn, ctx) != expected:
             raise OAuthError("invalid_grant")
         now = int(time.time())
+        for family in conn.scalars(select(creds.c.family).where(
+                creds.c.kind == "refresh", creds.c.expires <= now)):
+            record(conn, "expired", family)
         conn.execute(delete(creds).where(creds.c.expires <= now))
         yield conn, now
 
@@ -187,6 +196,8 @@ def exchange(ctx, cfg, params):
             raise OAuthError("invalid_scope")
         access = secrets.token_urlsafe(32)
         add(conn, access, "access", row["family"], now + ACCESS_TTL, scope)
+        record(conn, "issued" if grant == "authorization_code" else "refreshed",
+               row["family"], expires=now + REFRESH_TTL)
         return {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL,
                 "scope": scope, "refresh_token": refresh}
 
@@ -200,3 +211,15 @@ def revoke(ctx, cfg, token):
         )).scalar_one_or_none()
         if family:
             conn.execute(delete(creds).where(creds.c.family == family))
+            record(conn, "revoked", family)
+
+
+def disconnect(ctx, grant_ref):
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        families = conn.scalars(select(creds.c.family).where(creds.c.kind == "refresh"))
+        family = next((f for f in families if reference(f) == grant_ref), None)
+        if not family:
+            raise OAuthError("grant_not_found", 404)
+        conn.execute(delete(creds).where(creds.c.family == family))
+        record(conn, "revoked", family)

@@ -2,7 +2,9 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
-from .db import reports, versions, stock_refs, calendar, logs
+from .db import reports, versions, stock_refs, calendar, logs, legacy_tests
+from .report_quality import assess
+from .report_spaces import TEST, LIVE, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
 
 
@@ -11,7 +13,7 @@ def now():
 
 
 def canonical_hash(payload):
-    business = {k: v for k, v in payload.items() if k not in ("generated_at", "base_version")}
+    business = {k: v for k, v in payload.items() if k not in ("generated_at", "base_version", "is_test")}
     # Source acquisition times are transport provenance, not changes to evidence.
     business["data_sources"] = [
         {k: v for k, v in source.items() if k != "acquired_at"}
@@ -23,23 +25,31 @@ def canonical_hash(payload):
 
 
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
-            token_id: int | None=None, token_name: str | None=None):
+            token_id: int | None=None, token_name: str | None=None, dry_run: bool=False):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
-    kind = report.report_type
+    is_test = test_marker(payload)
+    kind = TEST if is_test else LIVE
+    quality = assess(payload)
     digest = canonical_hash(payload)
     key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
         def result(status, version=None, code=None):
-            conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
-                         status=status, version=version, error_code=code, source=source,
-                         token_id=token_id, token_name=token_name))
+            if not dry_run:
+                conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
+                             status=status, version=version, error_code=code, source=source,
+                             token_id=token_id, token_name=token_name, is_test=int(is_test)))
             success = status in ("created", "duplicate", "updated")
-            return {"success": success, "status": status, "trade_date": day,
+            url = f"{origin}/?date={day}&version={version}" + ("&test=1" if is_test else "")
+            return {"success": success, "status": "preview" if dry_run and success else status,
+                    "dry_run": dry_run, "projected_status": status if dry_run else None,
+                    "is_test": is_test, "quality": quality, "trade_date": day,
                     "version": version, "error_code": code, "retryable": False,
-                    "report_url": f"{origin}/?date={day}&version={version}" if success else None}
+                    "report_url": url if success and not dry_run else None}
+        if conn.scalar(select(legacy_tests.c.version).where(legacy_tests.c.trade_date == day).limit(1)):
+            return result("rejected", code="test_migration_pending")
         current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
         duplicate = conn.execute(select(versions.c.version).where(
             version_key, versions.c.content_hash == digest)).scalar_one_or_none()
@@ -56,13 +66,15 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
                 version_key, versions.c.version == current)).scalar_one())
             if report.generated_at <= datetime.fromisoformat(previous["generated_at"]):
                 return result("conflict", current, "stale_generation")
-            for section, quality in previous["data_quality"].items():
+            for section, old_quality in previous["data_quality"].items():
                 new_status = payload["data_quality"][section]["status"]
-                if quality["status"] == "verified" and new_status != "verified":
+                if old_quality["status"] == "verified" and new_status != "verified":
                     return result("rejected", current, "verified_section_downgrade")
-                if quality["status"] == "partial" and new_status not in ("verified", "partial"):
+                if old_quality["status"] == "partial" and new_status not in ("verified", "partial"):
                     return result("rejected", current, "partial_section_downgrade")
         version = (current or 0) + 1
+        if dry_run:
+            return result("created" if current is None else "updated", version)
         if current is None:
             conn.execute(insert(reports).values(trade_date=day, report_type=kind, latest_version=version))
         conn.execute(insert(versions).values(trade_date=day, report_type=kind, version=version,

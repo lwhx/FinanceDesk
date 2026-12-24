@@ -49,7 +49,8 @@ logs = Table("publish_logs", metadata,
     Column("error_code", String(64), nullable=True),
     Column("source", String(16), nullable=False, server_default="unknown"),
     Column("token_id", Integer, nullable=True),
-    Column("token_name", String(100), nullable=True))
+    Column("token_name", String(100), nullable=True),
+    Column("is_test", Integer, nullable=False, server_default="0"))
 Index("ix_publish_source_id", logs.c.source, logs.c.id)
 
 backup_runs = Table("backup_runs", metadata,
@@ -186,6 +187,19 @@ oauth_credentials = Table("oauth_credentials", metadata,
     Column("scope", String(64), nullable=False),
     Column("challenge", String(43)),
     Column("state", Text))
+
+
+oauth_events = Table("oauth_events", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("occurred_at", Integer, nullable=False),
+    Column("event", String(32), nullable=False),
+    Column("grant_ref", String(16)),
+    Column("error_code", String(64)),
+    Column("expires", Integer))
+
+legacy_tests = Table("legacy_tests", metadata,
+    Column("trade_date", String(10), primary_key=True),
+    Column("version", Integer, primary_key=True))
 
 
 def db_path():

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from .. import oauth
+from ..oauth_activity import activity, record
 from ..security import verify_password
 from .deps import AppContext, browser_write, client_key, get_ctx, require_session, trusted_host
 
@@ -59,6 +60,20 @@ def active(ctx: AppContext = Depends(get_ctx)):
     if not cfg:
         raise oauth.OAuthError("oauth_unavailable", 404)
     return cfg
+
+
+@router.get(SETTINGS + "/activity", dependencies=[Depends(require_session)])
+def oauth_activity(ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return activity(conn)
+
+
+@router.post(SETTINGS + "/grants/{grant_ref}/revoke",
+             dependencies=[Depends(require_session), Depends(browser_write)])
+def disconnect(grant_ref: str, ctx: AppContext = Depends(get_ctx)):
+    oauth.disconnect(ctx, grant_ref)
+    return {"success": True}
 
 
 @router.head("/.well-known/oauth-protected-resource")
@@ -160,7 +175,18 @@ def authenticated(request: Request, cfg=Depends(active), data=Depends(form), _=D
 
 @router.post("/oauth/token")
 def token(auth=Depends(authenticated), ctx: AppContext = Depends(get_ctx)):
-    return oauth.exchange(ctx, *auth)
+    cfg, data = auth
+    try:
+        return oauth.exchange(ctx, cfg, data)
+    except oauth.OAuthError as exc:
+        # Failed exchange transactions have rolled back. Only record attempts
+        # from the authenticated client, never secrets or the submitted body.
+        if data.get("grant_type") == "refresh_token":
+            with ctx.engine.begin() as conn:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                if oauth.client(conn, ctx) == cfg:
+                    record(conn, "refresh_failed", error=exc.error)
+        raise
 
 
 @router.post("/oauth/revoke")
