@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import insert, select, update
 
 from .db import mcp_tokens
+from .mcp_permissions import DEFAULT_SCOPE, normalize
 from .security import token_hash
 from .settings import SettingsError
 
@@ -81,6 +82,7 @@ def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
                 mcp_tokens.c.id,
                 mcp_tokens.c.legacy_id,
                 mcp_tokens.c.name,
+                mcp_tokens.c.scopes,
                 mcp_tokens.c.kind,
                 mcp_tokens.c.token_prefix,
                 mcp_tokens.c.status,
@@ -96,12 +98,17 @@ def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
         result = []
         for r in rows:
             item = dict(r)
+            item["scopes"] = item["scopes"].split()
             item["expired"] = item["status"] == "active" and _is_expired(item["expires_at"], now)
             result.append(item)
         return result
 
 
-def create_token(engine, name: str, expires_in_days: int | None = 90) -> dict:
+def create_token(engine, name: str, expires_in_days: int | None = 90, *, scopes=None) -> dict:
+    try:
+        scopes = normalize([DEFAULT_SCOPE] if scopes is None else scopes)
+    except ValueError:
+        raise SettingsError("invalid_scope") from None
     clean = (name or "").strip()
     if not clean or len(clean) > 100 or any(ord(c) < 32 for c in clean):
         raise SettingsError("invalid_token_name")
@@ -124,7 +131,7 @@ def create_token(engine, name: str, expires_in_days: int | None = 90) -> dict:
             raise SettingsError("mcp_token_limit_reached", status=409)
         token_id = conn.execute(
             insert(mcp_tokens).values(
-                name=clean,
+                name=clean, scopes=" ".join(scopes),
                 kind="bearer",
                 token_prefix=prefix,
                 token_hash=digest,
@@ -138,7 +145,7 @@ def create_token(engine, name: str, expires_in_days: int | None = 90) -> dict:
         "meta": {
             "id": token_id,
             "legacy_id": None,
-            "name": clean,
+            "name": clean, "scopes": scopes,
             "kind": "bearer",
             "token_prefix": prefix,
             "status": "active",
@@ -181,6 +188,7 @@ def authorize_token_hash(engine, settings_store, digest: str) -> tuple[str, dict
             select(
                 mcp_tokens.c.id,
                 mcp_tokens.c.name,
+                mcp_tokens.c.scopes,
                 mcp_tokens.c.status,
                 mcp_tokens.c.expires_at,
                 mcp_tokens.c.last_used_at,
@@ -201,4 +209,9 @@ def authorize_token_hash(engine, settings_store, digest: str) -> tuple[str, dict
                 .where(mcp_tokens.c.id == row["id"])
                 .values(last_used_at=now.isoformat())
             )
-        return "ok", {"id": row["id"], "name": row["name"]}
+        try:
+            scopes = normalize(row["scopes"].split())
+        except ValueError:
+            return "unauthorized", None
+        return "ok", {"id": row["id"], "name": row["name"], "scopes": scopes,
+                      "actor": f"bearer:{row['id']}"}

@@ -192,6 +192,27 @@ def main():
             assert data["status"] == expected_status and data["version"] == 1
             assert data["report_url"].endswith("&version=1")
 
+    if not verify_persistence:
+        scoped = obj(WEB + "/api/v1/settings/mcp/tokens",
+            {"name": "CI scoped token", "current_password": "compose-smoke-password",
+             "scopes": ["portfolio.read", "portfolio.sync", "reports.read"]}, csrf, browser)
+        token = scoped["token"]
+        assert "publish_daily_report" not in [t["name"] for t in rpc(token, "tools/list")["tools"]]
+        assert rpc(mcp_token, "tools/call", {"name": "get_portfolio", "arguments": {}})["isError"]
+        def call(name, **kwargs):
+            result = rpc(token, "tools/call", {"name": name, "arguments": kwargs})
+            assert not result.get("isError", False)
+            return json.loads(result["content"][0]["text"])
+        assert call("get_report_status", trade_date=day)["missing"] == ["pre_market", "intraday"]
+        data = {"as_of": day, "positions": [{"market": "SZ", "code": "000823", "quantity": 100}]}
+        preview = call("sync_portfolio", **data)
+        assert preview["status"] == "preview" and call("get_portfolio")["positions"] is None
+        for status in ("saved", "duplicate"):
+            assert call("sync_portfolio", **data, confirmation=preview["confirmation"], dry_run=False)["status"] == status
+        assert call("get_portfolio")["positions"][0]["code"] == "000823"
+        obj(WEB + "/api/v1/settings/mcp/tokens/" + str(scoped["meta"]["id"]) + "/revoke", {}, csrf, browser)
+    assert obj(WEB + "/api/v1/portfolio/sync", opener=browser)["sync"]["version"] == 1
+
     archive = obj(WEB + "/api/v1/reports?test=true&report_type=all", opener=browser)
     assert [r["report_type"] for r in archive] == ["post_market", "intraday", "pre_market"]
     assert len(obj(WEB + "/api/v1/reports?test=true", opener=browser)) == 1

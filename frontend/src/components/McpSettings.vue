@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import McpScopePicker from './McpScopePicker.vue'
 import OAuthSettings from './OAuthSettings.vue'
 import { ref, onMounted } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
@@ -9,6 +10,7 @@ interface McpConfig {
   public_url: string
 }
 interface TokenMeta {
+  scopes: string[]
   id: number
   legacy_id?: string | null
   name: string
@@ -36,6 +38,7 @@ interface PublishLog {
 const config = ref<McpConfig>({ enabled: true, public_url: '' })
 const tokens = ref<TokenMeta[]>([])
 const logs = ref<PublishLog[]>([])
+const scopes = ref(['reports.write'])
 const newTokenName = ref('')
 const expiresInDays = ref<string>('90')
 const currentPassword = ref('')
@@ -49,6 +52,7 @@ const error = ref('')
 const notice = ref('')
 const errorLabels: Record<string, string> = {
   invalid_public_url: '访问地址必须为合法的 http:// 或 https:// URL',
+  invalid_scope: '请选择有效权限，同步持仓需同时允许读取持仓',
   invalid_token_name: '令牌名称不能为空且不超过 100 个字符',
   invalid_token_expiry: '有效期须为 1–3650 之间的整数天数，或留空表示永不过期',
   invalid_current_password: '管理员当前密码不正确',
@@ -121,10 +125,12 @@ async function createNewToken() {
     const res = await api<{ token: string; meta: TokenMeta }>('/settings/mcp/tokens', {
       name: newTokenName.value.trim(),
       expires_in_days: parsedDays,
+      scopes: scopes.value,
       current_password: currentPassword.value,
     })
     createdPlainToken.value = res.token
     newTokenName.value = ''
+    scopes.value = ['reports.write']
     currentPassword.value = ''
     tokens.value = [res.meta, ...tokens.value]
     notice.value = '已创建新 MCP Token。明文仅展示这一次，请立即复制保存。'
@@ -136,7 +142,7 @@ async function createNewToken() {
 }
 
 async function revoke(id: number, name: string) {
-  if (!window.confirm(`确定立即吊销令牌「${name}」？吊销后使用该令牌的投递将立即返回 401。`)) return
+  if (!window.confirm(`确定立即吊销令牌「${name}」？吊销后使用该令牌的请求将立即返回 401。`)) return
   revokingId.value = id
   error.value = ''
   notice.value = ''
@@ -208,7 +214,7 @@ onMounted(() => void load())
     <form class="form-grid" @submit.prevent="saveConfig">
       <label class="toggle-row">
         <input type="checkbox" v-model="config.enabled" />
-        <span>启用独立 MCP 投递鉴权（停用后所有外部投递将立即返回 503，无需重启容器）</span>
+        <span>启用 MCP 服务（停用后所有外部 MCP 调用将立即返回 503，无需重启容器）</span>
       </label>
       <div class="field">
         <label>外部访问地址（便于复制给 Dot 等客户端）</label>
@@ -216,7 +222,7 @@ onMounted(() => void load())
           <n-input v-model:value="config.public_url" placeholder="https://desk.example.com/mcp" />
           <n-button size="small" :disabled="!config.public_url" @click="copyText(config.public_url)">复制地址</n-button>
         </div>
-        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），支持独立 Bearer Token 和 OAuth 访问令牌，不读取登录 Cookie，仅暴露只写工具 <code>publish_daily_report</code>。通过 <code>report_type</code> 指定盘前 <code>pre_market</code>、盘中 <code>intraday</code> 或盘后 <code>post_market</code>。省略时沿用盘后归档。</small>
+        <small class="muted">MCP 网关与 Web 共用同一域名与端口（路径 <code>/mcp</code>），支持独立 Bearer Token 和 OAuth 访问令牌，不读取登录 Cookie，按每个连接的权限开放工具。默认仅允许 <code>publish_daily_report</code>。通过 <code>report_type</code> 指定盘前 <code>pre_market</code>、盘中 <code>intraday</code> 或盘后 <code>post_market</code>。省略时沿用盘后归档。</small>
       </div>
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存 MCP 设置</n-button>
@@ -229,20 +235,22 @@ onMounted(() => void load())
   <OAuthSettings :enabled="config.enabled" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
+    <p class="muted">只为新令牌选择需要的权限。已有令牌保持原权限，调整时请新建令牌并在客户端切换后吊销旧令牌。</p>
+    <McpScopePicker v-model="scopes" />
     <form class="create-grid" @submit.prevent="createNewToken">
       <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
       <n-input v-model:value="expiresInDays" size="small" placeholder="有效天数（默认 90，留空永不过期）" />
       <n-input type="password" v-model:value="currentPassword" size="small" show-password-on="click" autocomplete="current-password" placeholder="管理员当前密码（二次确认）" />
-      <n-button type="primary" size="small" attr-type="submit" :loading="creating">创建新令牌</n-button>
+      <n-button type="primary" size="small" attr-type="submit" :loading="creating" :disabled="!scopes.length">创建新令牌</n-button>
     </form>
     <div v-if="tokens.length" class="table-scroll">
       <table>
         <thead>
-          <tr><th>名称</th><th>前缀</th><th>状态</th><th>创建时间</th><th>到期时间</th><th>最近使用</th><th>操作</th></tr>
+          <tr><th>名称</th><th>权限</th><th>前缀</th><th>状态</th><th>创建时间</th><th>到期时间</th><th>最近使用</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="t in tokens" :key="t.id">
-            <td>{{ t.name }}</td>
+            <td>{{ t.name }}</td><td><div v-for="s in t.scopes" :key="s"><code>{{s}}</code></div></td>
             <td><code>{{ t.token_prefix }}...</code></td>
             <td>
               <n-tag size="small" :type="t.status === 'active' && !t.expired ? 'success' : t.expired ? 'warning' : 'default'">

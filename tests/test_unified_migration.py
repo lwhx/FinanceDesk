@@ -108,7 +108,7 @@ def test_upgrade_from_main_0007_preserves_settings_tokens_and_business_data(tmp_
     # 验证旧表已清理、版本已统一、完整性通过
     with sqlite3.connect(db_file) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0011_market_sessions"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "system_settings" not in tables
 
@@ -231,7 +231,7 @@ def test_upgrade_from_feature_branch_0006_preserves_data_and_adds_columns(tmp_pa
     _run_alembic(db_file, "head", extra_env={"FINANCEDESK_MASTER_KEY": master_key})
 
     with sqlite3.connect(db_file) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0011_market_sessions"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
         cols = {r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")}
         assert {"legacy_id", "kind", "expires_at"}.issubset(cols)
         assert conn.execute("SELECT name FROM mcp_tokens").fetchone()[0] == "Feat Token"
@@ -258,7 +258,7 @@ def test_upgrade_0008_preserves_bearer_and_does_not_repeatedly_backup(tmp_path):
     _run_alembic(db_file, "head")
     assert len(list(tmp_path.glob("v010.sqlite3.pre-0009-*.bak"))) == 1
     with sqlite3.connect(db_file) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0011_market_sessions"
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_mcp_portfolio"
         assert conn.execute("SELECT count(*) FROM oauth_clients").fetchone()[0] == 0
     app = create_app(engine=make_engine(db_file), origin=ORIGIN, admin_hash=password_hash("test-password"),
                      internal_token=secrets.token_urlsafe(32))
@@ -266,3 +266,31 @@ def test_upgrade_0008_preserves_bearer_and_does_not_repeatedly_backup(tmp_path):
         response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             headers={"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"})
         assert response.json()["result"]["tools"][0]["name"] == "publish_daily_report"
+
+
+def test_schema_check_distinguishes_inline_unique_from_missing_constraint(tmp_path):
+    path = tmp_path / "scoped.db"
+    _run_alembic(path, "head")
+
+    def check_schema():
+        return subprocess.run([sys.executable, "-m", "alembic", "check"],
+                              env={**os.environ, "FINANCEDESK_DB": str(path)},
+                              capture_output=True, text=True)
+
+    valid = check_schema()
+    assert valid.returncode == 0, valid.stdout + valid.stderr
+    with sqlite3.connect(path) as conn:
+        for table, column in (("mcp_tokens", "token_hash"), ("admin_users", "username")):
+            indexes = conn.execute(f"PRAGMA index_list({table})").fetchall()
+            assert any(row[2] and row[3] == "u" and not row[4] and
+                       [info[2] for info in conn.execute("SELECT * FROM pragma_index_info(?)", (row[1],))]
+                       == [column] for row in indexes)
+        # Keep the column and an unrelated composite constraint, lose token uniqueness.
+        statement = conn.execute("SELECT sql FROM sqlite_master WHERE name='mcp_tokens'").fetchone()[0]
+        conn.execute("DROP TABLE mcp_tokens")
+        conn.execute(statement.replace("token_hash VARCHAR(64) NOT NULL UNIQUE",
+                                       "token_hash VARCHAR(64) NOT NULL").rstrip().removesuffix(")")
+                     + ", UNIQUE (token_hash, name))")
+        conn.execute("CREATE INDEX ix_mcp_tokens_status ON mcp_tokens (status, id)")
+    invalid = check_schema()
+    assert invalid.returncode != 0 and "add_constraint" in invalid.stdout and "token_hash" in invalid.stdout

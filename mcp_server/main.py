@@ -1,11 +1,11 @@
-"""独立只写 MCP 服务：支持由 app 配置中心动态鉴权与吊销，同时兼容旧静态 Bearer 测试模式。"""
+"""独立分权 MCP 服务：支持由 app 配置中心动态鉴权与吊销，同时兼容旧静态 Bearer 测试模式。"""
 import contextvars
 import hashlib
 import os
 import secrets
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from backend.mcp_scoped import ScopedMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 
@@ -45,8 +45,25 @@ def create_mcp_app(
             return explicit_internal
         return read_mcp_bridge_token(bridge_file)
 
-    mcp = FastMCP(
-        "FinanceDesk",
+    async def dispatch(identity, name, arguments):
+        bridge = get_internal_token()
+        if not bridge:
+            return {"success": False, "error_code": "bridge_token_missing"}
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+                res = await client.post(backend + "/internal/v1/mcp/call",
+                    json={"token_hash": identity["digest"], "name": name, "arguments": arguments},
+                    headers={"Authorization": "Bearer " + bridge})
+                if res.status_code == 200:
+                    result = res.json()
+                    if isinstance(result, dict) and type(result.get("success")) is bool:
+                        return result
+        except (httpx.RequestError, ValueError):
+            pass
+        return {"success": False, "error_code": "backend_unavailable"}
+
+    mcp = ScopedMCP(
+        "FinanceDesk", identity=_current_token_meta.get, dispatch=dispatch,
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -127,6 +144,13 @@ def create_mcp_app(
             if scope["type"] != "http":
                 return await self.app(scope, receive, send)
 
+            original_send = send
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    message["headers"].append((b"cache-control", b"no-store"))
+                await original_send(message)
+
             headers = dict(scope["headers"])
             auth = headers.get(b"authorization", b"")
             if not auth.startswith(b"Bearer ") or len(auth) > 512:
@@ -147,7 +171,7 @@ def create_mcp_app(
             # 1) 兼容旧版静态 Bearer 环境变量模式
             if legacy_bearer:
                 if secrets.compare_digest(raw_token.encode(), legacy_bearer.encode()):
-                    ctx_token = _current_token_meta.set(None)
+                    ctx_token = _current_token_meta.set({"scopes": ["reports.write"]})
                     try:
                         return await self.app(scope, receive, send)
                     finally:
@@ -169,7 +193,7 @@ def create_mcp_app(
                 async with httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False) as client:
                     res = await client.post(
                         backend + "/internal/v1/mcp/authorize",
-                        json={"token_hash": digest},
+                        json={"token_hash": digest, "supports_scopes": True},
                         headers={"Authorization": "Bearer " + bridge},
                     )
             except httpx.RequestError:
@@ -193,7 +217,8 @@ def create_mcp_app(
                     scope, receive, send
                 )
             ctx_token = _current_token_meta.set(
-                {"token_id": meta.get("token_id"), "token_name": meta.get("token_name")}
+                {"token_id": meta.get("token_id"), "token_name": meta.get("token_name"),
+                 "scopes": meta.get("scopes", ["reports.write"]), "digest": digest}
             )
             try:
                 return await self.app(scope, receive, send)

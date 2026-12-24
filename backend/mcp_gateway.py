@@ -1,16 +1,18 @@
-"""进程内独立鉴权的只写 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
+"""进程内独立鉴权的分权 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
 import contextvars
 import hashlib
 import json
 from datetime import datetime
 
-from mcp.server.fastmcp import FastMCP
+from starlette.concurrency import run_in_threadpool
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import insert
 from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
 from . import oauth
+from .mcp_scoped import ScopedMCP
+from .mcp_queries import execute
 from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
@@ -75,9 +77,12 @@ def _response_indicates_error(raw_body: bytes) -> bool:
 
 
 def build_mcp_gateway(ctx):
-    """构建挂载在 /mcp 的只写 Streamable HTTP MCP 子应用及其 session_manager。"""
-    mcp = FastMCP(
-        "FinanceDesk",
+    """构建挂载在 /mcp 的分权 Streamable HTTP MCP 子应用及其 session_manager。"""
+    async def dispatch(identity, name, arguments):
+        return await run_in_threadpool(execute, ctx, identity, name, arguments)
+
+    mcp = ScopedMCP(
+        "FinanceDesk", identity=_current_token_meta.get, dispatch=dispatch,
         stateless_http=True,
         json_response=True,
         streamable_http_path="/mcp",
@@ -97,8 +102,8 @@ def build_mcp_gateway(ctx):
                 report,
                 ctx.current_origin(),
                 source="mcp", dry_run=dry_run,
-                token_id=meta.get("token_id"),
-                token_name=meta.get("token_name"),
+                token_id=meta.get("id"),
+                token_name=meta.get("name"),
             )
         except OperationalError:
             return {
@@ -154,8 +159,10 @@ def build_mcp_gateway(ctx):
             state, info = authorize_token_hash(ctx.engine, ctx.settings_store, digest)
             if state == "disabled":
                 return await JSONResponse({"error": "mcp_disabled"}, status_code=503)(scope, receive, send)
-            if state != "ok" and oauth.valid_access(ctx, digest):
-                state, info = "ok", {"id": None, "name": "ChatGPT OAuth"}
+            if state != "ok":
+                info = oauth.access_identity(ctx, digest)
+                if info:
+                    state = "ok"
             if state != "ok" or info is None:
                 return await JSONResponse(
                     {"error": "unauthorized"},
@@ -177,7 +184,7 @@ def build_mcp_gateway(ctx):
                     res_chunks.extend(message.get("body", b""))
                 await send(message)
 
-            ctx_token = _current_token_meta.set({"token_id": info["id"], "token_name": info["name"]})
+            ctx_token = _current_token_meta.set(info)
             invoked_token = _tool_invoked.set(False)
             try:
                 if scope.get("path") == "/mcp/":
@@ -189,6 +196,7 @@ def build_mcp_gateway(ctx):
                 _current_token_meta.reset(ctx_token)
                 if (
                     scope.get("method") == "POST"
+                    and "reports.write" in info["scopes"]
                     and not tool_ran
                     and _is_publish_tool_call(bytes(req_chunks))
                     and _response_indicates_error(bytes(res_chunks))

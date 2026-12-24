@@ -176,7 +176,8 @@ def summarize(summary, item):
 
 
 def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
-                        symbol=None, now=None, connection=None, origin_days=None, report_type="daily_market"):
+                        symbol=None, now=None, connection=None, origin_days=None, report_type="daily_market",
+                        pending_only=False):
     session = session_name(report_type)
     if session not in SESSIONS:
         raise LedgerError("invalid_report_type", 422)
@@ -222,6 +223,9 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
                     continue
                 item = evaluate(row,record,index,origin,targets,gap,effective,prices,kind,days.get(origin.isoformat()))
                 item["origin_quality"] = quality
+                if pending_only and not any(outcome["status"] not in ("evaluated", "unsupported")
+                                            for outcome in item["results"].values()):
+                    continue
                 summarize(summary,item)
                 if offset <= total < offset+limit:
                     items.append(item)
