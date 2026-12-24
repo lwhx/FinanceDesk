@@ -1,24 +1,11 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
 import {NCard,NButton} from 'naive-ui'
-import type {Report} from '../api'
-const props=defineProps<{report:Report}>()
+import type {DailySeries} from '../marketSeries'
+const props=defineProps<{indices:DailySeries;sectors:DailySeries}>()
 const order=ref<'leaders'|'laggards'|'all'>('leaders')
-function records(section:string){
-  const rows=props.report[section],quality=props.report.data_quality[section]
-  if(!Array.isArray(rows)||quality?.status!=='verified')return []
-  return rows.flatMap((row,i)=>{
-    const id=row?.name||row?.thscode||row?.code
-    const raw=row?.pct_change
-    if(typeof id!=='string'||(row.trade_date&&row.trade_date!==props.report.trade_date))return []
-    if(typeof raw!=='number'&&!(typeof raw==='string'&&/^-?[0-9]+([.][0-9]+)?$/.test(raw)))return []
-    const change=Number(raw)
-    if(!Number.isFinite(change)||change < -100||change>10000)return []
-    return [{name:id,change,id:id+'-'+i,label:(change>0?'+':'')+change.toFixed(2)+'%'}]
-  })
-}
-const indices=computed(()=>records('market_indices').slice(0,8))
-const sectors=computed(()=>records('sector_rankings').sort((a,b)=>b.change-a.change))
+const indices=computed(()=>props.indices.slice(0,8))
+const sectors=computed(()=>[...props.sectors].sort((a,b)=>b.change-a.change))
 const up=computed(()=>sectors.value.filter(x=>x.change>0).length)
 const down=computed(()=>sectors.value.filter(x=>x.change<0).length)
 const shown=computed(()=>order.value==='all'?sectors.value:order.value==='leaders'

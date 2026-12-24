@@ -6,8 +6,9 @@ import { amount, errorText, beijingToday } from '../portfolio'
 
 interface Holding { asset_type:string;industry:string; market:string; code:string; name:string; quantity:number; average_cost_cny:string|null }
 interface Revision { version:number; as_of:string; source:string; report_version:number|null; actor:string; saved_at:string }
-interface Saved {
-  positions:Holding[]|null; sync:Revision|null; history:Revision[]
+interface History { history:Revision[]; history_more:boolean }
+interface Saved extends History {
+  positions:Holding[]|null; sync:Revision|null
   quantity_comparison:'matched'|'different'|'unavailable'
 }
 interface Preview {
@@ -39,12 +40,33 @@ function reset(){ preview.value=undefined;notice.value='';error.value='' }
 function add(){ draft.value.push({asset_type:'stock',industry:'',market:'SZ',code:'',name:'',quantity:100,average_cost_cny:null}) }
 async function load(version?:number){
   const id=++requestId
-  preview.value=undefined;error.value='';current.value=undefined
+  const previous=version?current.value:undefined
+  reset();current.value=undefined
   if(!props.asOf || props.asOf>beijingToday()){loading.value=false;return}
   loading.value=true
   try{
     const response=await api<Saved>(url+'?as_of='+props.asOf+(version?'&version='+version:''))
-    if(id===requestId)current.value=response
+    if(id!==requestId)return
+    if(previous){
+      // Keep the selected older revision in the dropdown until a full refresh.
+      response.history=previous.history
+      response.history_more=previous.history_more
+    }
+    current.value=response
+  }catch(e){if(id===requestId)error.value=errorText(e)}
+  finally{if(id===requestId)loading.value=false}
+}
+async function loadOlder(){
+  const view=current.value
+  const before=view?.history.at(-1)?.version
+  if(!view||!before||loading.value||busy.value)return
+  const id=++requestId
+  loading.value=true;error.value=''
+  try{
+    const page=await api<History>(url+'/history?as_of='+props.asOf+'&before='+before)
+    if(id!==requestId)return
+    view.history.push(...page.history)
+    view.history_more=page.history_more
   }catch(e){if(id===requestId)error.value=errorText(e)}
   finally{if(id===requestId)loading.value=false}
 }
@@ -80,11 +102,12 @@ watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.l
         <select aria-label="同步版本" :value="current.sync.version" :disabled="busy" @change="load(Number(($event.target as HTMLSelectElement).value))">
           <option v-for="r in current.history" :key="r.version" :value="r.version">V{{r.version}} · {{r.as_of}} · {{sourceLabels[r.source]}} · {{r.actor}}</option>
         </select>
+        <n-button v-if="current.history_more" size="small" :disabled="busy||loading" @click="loadOlder">加载更早版本</n-button>
         <n-tag size="small" :type="current.quantity_comparison==='different'?'warning':'default'">{{comparison[current.quantity_comparison]}}</n-tag>
       </div>
       <div v-if="current.positions?.length" class="table-scroll"><table>
-        <thead><tr><th>市场与代码</th><th>类型</th><th>名称</th><th>数量</th><th>平均成本（元）</th></tr></thead>
-        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.asset_type==='etf'?'ETF':'股票'}}</td><td>{{p.name||'—'}}</td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td></tr></tbody>
+        <thead><tr><th>市场与代码</th><th>类型</th><th>行业或类别</th><th>名称</th><th>数量</th><th>平均成本（元）</th></tr></thead>
+        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.asset_type==='etf'?'ETF':'股票'}}</td><td>{{p.industry||'—'}}</td><td>{{p.name||'—'}}</td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td></tr></tbody>
       </table></div>
       <p v-else>此版本已确认为空仓。</p>
     </template>

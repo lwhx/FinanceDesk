@@ -1,10 +1,12 @@
 {
   "name": "financedesk-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --experimental-strip-types --test test/marketSeries.test.mjs",
+    "prebuild": "npm test",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"
   },

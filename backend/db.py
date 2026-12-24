@@ -218,6 +218,12 @@ legacy_tests = Table("legacy_tests", metadata,
     Column("version", Integer, primary_key=True))
 
 
+def backup_integrity_ok(conn):
+    """Check a SQLite backup, including references omitted by integrity_check."""
+    return (conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            and conn.execute("PRAGMA foreign_key_check").fetchone() is None)
+
+
 def db_path():
     return Path(os.environ.get("FINANCEDESK_DB", "data/financedesk.sqlite3")).resolve()
 

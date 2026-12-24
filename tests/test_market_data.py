@@ -86,3 +86,54 @@ def test_missing_prices_follow_first_formal_observations(web, engine):
     assert out["missing_quotes"]==[dict(trade_date="2026-01-06",market="SZ",code="000001")]
     ingest(engine,MarketBatch(**META,prices=[quote("2026-01-06")],dry_run=False),"web")
     assert not rpc(web,token,"get_market_data_gaps",**q)["missing_quotes"]
+
+
+def test_large_batch_has_bounded_queries_and_atomic_enrichment(engine):
+    from sqlalchemy import event
+
+    statements = []
+    def track(conn, cursor, sql, params, context, many):
+        statements.append(sql.split()[0])
+
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        quotes = [quote(code=f"{n:06d}") for n in range(2000)]
+        batch = MarketBatch(**META, prices=quotes, dry_run=False)
+        assert ingest(engine, batch, "web")["prices_added"] == 2000
+        assert statements.count("SELECT") <= 10
+        statements.clear()
+        assert ingest(engine, batch, "web")["prices_unchanged"] == 2000
+        assert statements.count("SELECT") <= 10
+
+        updates = [{**row, "volume": i} for i, row in enumerate(quotes)]
+        updates[0].update(open="10", high="14", low="9")
+        updates[-1]["close"] = "13"
+        with pytest.raises(LedgerError, match="price_conflict"):
+            ingest(engine, MarketBatch(**META, prices=updates, dry_run=False), "web")
+        with engine.connect() as conn:
+            assert conn.scalar(select(func.count(market_daily.c.volume))) == 0
+        updates[-1]["close"] = "12"
+        statements.clear()
+        result = ingest(engine, MarketBatch(**META, prices=updates, dry_run=False), "web")
+        assert result["prices_enriched"] == 2000 and statements.count("UPDATE") == 1
+        with engine.connect() as conn:
+            assert conn.scalar(select(func.count(market_daily.c.volume))) == 2000
+            assert conn.execute(select(market_daily.c.high, market_daily.c.volume).where(
+                market_daily.c.code == "000000")).one() == ("14.0000", 0)
+        assert ingest(engine, batch, "web")["status"] == "duplicate"
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+
+
+def test_manual_calendar_spans_sql_parameter_batches(web, engine):
+    from datetime import timedelta
+    origin = date.fromisoformat(DAY)
+    ingest(engine, MarketBatch(**META, calendar=CAL, dry_run=False), "web")
+    manual = [dict(trade_date=(origin+timedelta(days=i)).isoformat(), is_open=False)
+              for i in range(2000)]
+    response = web.post("/api/v1/calendar", headers=HEAD, json=manual)
+    assert response.json() == {"success": True, "count": 2000}
+    assert web.get("/api/v1/market/status").json()["calendar"]["count"] == 1
+    with engine.connect() as conn:
+        assert conn.scalar(select(func.count()).select_from(calendar)) == 2001
+        assert conn.scalar(select(func.sum(calendar.c.is_open))) == 0

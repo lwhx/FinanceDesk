@@ -12,6 +12,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .crypto import ConfigCrypto, CryptoError, master_key_from_env
+from .db import backup_integrity_ok
 from .settings import (
     MONITOR_RULE_KEYS,
     SECRET_KEYS,
@@ -60,10 +61,13 @@ def create_pre_upgrade_backup(db_file: Path, target="0008") -> Path | None:
         src = sqlite3.connect(db_file.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
         dst = sqlite3.connect(backup_path, timeout=10)
         src.backup(dst)
-        if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        if not backup_integrity_ok(dst):
             raise RuntimeError("pre_upgrade_backup_integrity_failed")
         return backup_path
     except Exception:
+        if dst is not None:
+            dst.close()
+            dst = None
         backup_path.unlink(missing_ok=True)
         raise
     finally:

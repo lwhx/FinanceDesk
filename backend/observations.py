@@ -156,6 +156,9 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
         "reason":excerpt(row.get("reason") or row.get("analysis") or row.get("summary") or row.get("conclusion")),
         "trigger":excerpt(row.get("trigger") or row.get("trigger_condition")),
         "invalidation":excerpt(row.get("invalidation") or row.get("invalidation_condition")),
+        "missing_calendar_date": (
+            origin.isoformat() if is_stock and origin_open is None and origin <= effective else
+            gap.isoformat() if is_stock and origin_open == 1 and gap and gap <= effective else None),
         "base_close":format(baseline,"f") if baseline is not None else None,
         "base_price_status":baseline_status,"base_price_version":baseline_version,
         "base_price_source": ("report" if baseline_version else "supplement") if baseline else None,
@@ -203,7 +206,15 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
     with (engine.connect() if connection is None else nullcontext(connection)) as conn:
         if connection is None:
             conn.exec_driver_sql("BEGIN")
-        days = dict(conn.execute(select(calendar.c.trade_date,calendar.c.is_open)).all())
+        # Two consecutive schedules at most (trigger, then outcome). Share the
+        # resulting calendar searches across all symbols on the same date.
+        days = dict(conn.execute(select(calendar.c.trade_date, calendar.c.is_open).where(
+            calendar.c.trade_date.between(start.isoformat(), (end + timedelta(days=732)).isoformat()))).all())
+        schedules = {}
+        def for_date(day):
+            if day not in schedules:
+                schedules[day] = schedule(day, days)
+            return schedules[day]
         prices = PriceIndex(conn)
         # A legacy V1 may have been a test. Always use the first formal record,
         # even while a mixed date is waiting for administrator confirmation.
@@ -223,7 +234,7 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
             report_count += 1
             payload = json.loads(record["payload"])
             origin = date.fromisoformat(record["trade_date"])
-            targets, gap = schedule(origin, days)
+            targets, gap = for_date(origin)
             quality = payload.get("data_quality",{}).get(section,{}).get("status","unverified")
             for index, row in enumerate(payload.get(section,[])):
                 if symbol and (row.get("market"),row.get("code"))!=symbol:
@@ -232,13 +243,16 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
                 item["origin_quality"] = quality
                 check = None
                 if row.get("verification_mode") == "conditional":
-                    check = evaluate_condition(row, item, origin, days, effective, prices, schedule)
+                    check = evaluate_condition(row, item, origin, days, effective, prices, for_date)
                     item["condition_check"] = check
-                unresolved = any(o["status"] not in ("evaluated", "unsupported")
-                                 for o in item["results"].values())
                 if check:
-                    unresolved |= (check["status"] in ("waiting", "calendar_missing", "price_missing", "price_conflict")
-                                   or any(o["status"] != "evaluated" for o in check.get("results", {}).values()))
+                    # Raw report-date returns are still visible in the full archive.
+                    # Once a rule ends, they must not reopen its monitoring window.
+                    unresolved = (check["status"] in ("waiting", "calendar_missing", "price_missing", "price_conflict")
+                                  or any(o["status"] != "evaluated" for o in check.get("results", {}).values()))
+                else:
+                    unresolved = any(o["status"] not in ("evaluated", "unsupported")
+                                     for o in item["results"].values())
                 if pending_only and not unresolved:
                     continue
                 if check:

@@ -36,7 +36,7 @@ watch(()=>props.fixedDate,(value)=>{if(value){start.value=value;end.value=value;
 onMounted(()=>void load(true))
 onBeforeUnmount(()=>{sequence++})
 function pct(v:string|null){if(v===null)return '—';return (Number(v)>0?'+':'')+Number(v).toFixed(2)+'%'}
-const checkLabels:Record<string,string>={waiting:'等待触发',triggered:'已触发',cancelled:'触发前失效',expired:'到期未触发',unsupported:'缺少可验证的结构化条件',not_prospective:'非事前归档',price_missing:'缺日线',price_conflict:'价格冲突',calendar_missing:'缺少日历'}
+const checkLabels:Record<string,string>={waiting:'等待触发',triggered:'已触发',cancelled:'触发前失效',expired:'到期未触发',unsupported:'缺少可验证的结构化条件',not_prospective:'非事前归档',price_missing:'缺日线',price_conflict:'价格冲突',calendar_missing:'缺少日历',calendar_closed:'报告日已改为休市'}
 function detail(result:HorizonResult){
   if(result.direction_result)return scoreLabels[result.direction_result]
   if(result.status==='evaluated')return scoreReasonLabels[result.score_reason||'']||'仅价格表现'

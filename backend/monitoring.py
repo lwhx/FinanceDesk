@@ -90,6 +90,32 @@ def disk_info(directory):
     return {"total_bytes":d.total,"free_bytes":d.free,"used_pct":round(d.used/d.total*100,2) if d.total else None}
 
 
+def alert_text(now, timezone, site, entries):
+    body = "\n".join("· " + message for _, message in entries)
+    return f"{now:%Y-%m-%d %H:%M} ({timezone}) 检测到异常\n\n{body}\n\n请登录 {site} 核查当前状态。"
+
+
+def filter_pending_alerts(conn, now, cfg, site):
+    """Do not retry resolved episodes, including batches queued before a restart."""
+    pending = conn.execute(select(batches.c.id, batches.c.incident_ids).where(
+        batches.c.status == "pending", batches.c.kind == "alert")).all()
+    if not pending:
+        return
+    active = {row.id: row.message for row in conn.execute(
+        select(incidents.c.id, incidents.c.kind, incidents.c.message).where(incidents.c.state == "active"))
+        if row.kind not in MONITOR_RULE_KEYS or row.kind in cfg.notify_events}
+    for batch_id, encoded in pending:
+        ids = json.loads(encoded)
+        remaining = [(i, active[i]) for i in ids if i in active]
+        stmt = update(batches).where(batches.c.id == batch_id)
+        if not remaining:
+            conn.execute(stmt.values(status="expired", finished_at=int(now.timestamp()),
+                                     last_error="incidents_cleared"))
+        elif len(remaining) < len(ids):
+            conn.execute(stmt.values(incident_ids=json.dumps([i for i, _ in remaining]),
+                                     message=alert_text(now, cfg.timezone, site, remaining)))
+
+
 def make_checks(conn,now,config,backup,disk,active):
     """Returns explicit states: active, resolved, expired, or None (unknown)."""
     checks={}
@@ -327,12 +353,13 @@ class Monitor:
                 elif state in ("resolved","expired") and existing:
                     conn.execute(update(incidents).where(incidents.c.id==existing["id"]).values(
                         state=state,finished_at=ts,last_seen=ts))
+            filter_pending_alerts(conn, now, cfg, site_name)
             # Combine each check's new episodes into one message per enabled provider.
             if new:
                 for channel in channels:
                     for index in range(0,len(new),12):
                         chunk=new[index:index+12]
-                        text=now.strftime("%Y-%m-%d %H:%M")+" ("+cfg.timezone+") 检测到异常：\n\n"+"\n".join("· "+msg for _,msg in chunk)+"\n\n请登录 "+site_name+" 核查当前状态。"
+                        text = alert_text(now, cfg.timezone, site_name, chunk)
                         self.enqueue(conn,channel,"alert",[i for i,_ in chunk],text,ts)
         with self.guard:
             self.last_check=ts

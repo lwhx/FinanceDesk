@@ -301,14 +301,14 @@ onBeforeUnmount(() => {
       <div class="two-col">
         <div class="field">
           <label>WebDAV 用户名</label>
-          <n-input v-model:value="form.webdav_username" autocomplete="off" />
+          <n-input v-model:value="form.webdav_username" :input-props="{autocomplete:'off'}" />
         </div>
         <div class="field">
           <label>
             WebDAV 密码
             <span class="muted small">{{ form.webdav_password_set ? '（已加密保存，留空保持不变）' : '（未设置）' }}</span>
           </label>
-          <n-input type="password" v-model:value="passwordInput" show-password-on="click" autocomplete="new-password" placeholder="输入新密码以更新" />
+          <n-input type="password" v-model:value="passwordInput" show-password-on="click" :input-props="{autocomplete:'new-password'}" placeholder="输入新密码以更新" />
           <label v-if="form.webdav_password_set" class="small muted">
             <input type="checkbox" v-model="clearPassword" /> 清除已保存密码
           </label>

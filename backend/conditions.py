@@ -22,10 +22,15 @@ def parse_rule(row):
     return op, days, target, cancel
 
 
-def evaluate_condition(row, item, origin, calendar, effective, prices, schedule):
+def evaluate_condition(row, item, origin, calendar, effective, prices, for_date):
     rule = parse_rule(row)
     if not rule or item["type"] != "stock" or item["direction"] not in ("bullish", "bearish"):
         return {"status": "unsupported"}
+    if calendar.get(origin.isoformat()) == 0:
+        return {"status": "calendar_closed"}
+    if item["timing"] == "calendar_unknown":
+        gap = item["missing_calendar_date"]
+        return {"status": "calendar_missing", "missing_date": gap} if gap else {"status": "waiting"}
     if item["timing"] != "on_time":
         return {"status": "not_prospective"}
     op, within, target, cancel = rule
@@ -51,7 +56,7 @@ def evaluate_condition(row, item, origin, calendar, effective, prices, schedule)
             return dict(result, status="cancelled", event_date=ds, event_close=str(close))
         reached = close >= target if op == "gte" else close <= target
         if reached:
-            targets, gap = schedule(day, calendar)
+            targets, gap = for_date(day)
             outcomes = {}
             for horizon in (1, 3, 5, 10, 20):
                 date = targets.get(horizon)
@@ -69,11 +74,13 @@ def evaluate_condition(row, item, origin, calendar, effective, prices, schedule)
                         change = ((price / close - 1) * 100).quantize(Decimal(".0001"), rounding=ROUND_HALF_UP)
                         match = (price > close) == (item["direction"] == "bullish")
                         outcome.update(status="evaluated", target_close=str(price), target_version=v,
+                            target_source="report" if v else "supplement",
                             return_pct=str(change), direction_result="flat" if close == price else
                             "match" if match else "opposite")
                 outcomes[str(horizon)] = outcome
             return dict(result, status="triggered", event_date=ds, event_close=str(close),
-                        event_version=version, results=outcomes)
+                        event_version=version, event_source="report" if version else "supplement",
+                        missing_date=gap.isoformat() if gap and gap <= effective else None, results=outcomes)
         if count == within:
             return dict(result, status="expired", event_date=ds)
     return dict(result, status="calendar_missing")

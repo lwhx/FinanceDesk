@@ -4,6 +4,7 @@ import getpass
 import json
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .crypto import ConfigCrypto, CryptoError, generate_master_key, master_key_from_env
-from .db import admin_users, app_settings, db_path, make_engine, sessions
+from .db import admin_users, app_settings, backup_integrity_ok, db_path, make_engine, sessions
 from .entrypoint import drop_privileges
 from .security import password_hash
 from .settings import SettingsError, SettingsStore, validate_origin, validate_password_strength, validate_username
@@ -77,9 +78,10 @@ def main():
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
         try:
-            with sqlite3.connect(source) as src, sqlite3.connect(target) as dst:
+            with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as src, \
+                    closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
-                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                if not backup_integrity_ok(dst):
                     raise RuntimeError("Backup integrity check failed")
         except Exception:
             target.unlink(missing_ok=True)

@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from . import oauth
 from .mcp_scoped import ScopedMCP
 from .mcp_queries import execute
+from .mcp_permissions import bearer_value
 from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
@@ -78,6 +79,19 @@ def _response_indicates_error(raw_body: bytes) -> bool:
 
 def build_mcp_gateway(ctx):
     """构建挂载在 /mcp 的分权 Streamable HTTP MCP 子应用及其 session_manager。"""
+    def authenticate_request(raw_token):
+        # Blocking SQLite reads and last-use writes must not stall the HTTP event loop.
+        if raw_token:
+            digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+            state, info = authorize_token_hash(ctx.engine, ctx.settings_store, digest)
+            if state == "disabled":
+                return state, None, None
+            if state != "ok":
+                info = oauth.access_identity(ctx, digest)
+            if info:
+                return "ok", info, None
+        return "unauthorized", None, oauth.challenge(ctx)
+
     async def dispatch(identity, name, arguments):
         return await run_in_threadpool(execute, ctx, identity, name, arguments)
 
@@ -97,8 +111,8 @@ def build_mcp_gateway(ctx):
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
-            result = publish(
-                ctx.engine,
+            result = await run_in_threadpool(
+                publish, ctx.engine,
                 report,
                 ctx.current_origin(),
                 source="mcp", dry_run=dry_run,
@@ -138,37 +152,16 @@ def build_mcp_gateway(ctx):
             if scope["type"] != "http":
                 return await self.app(scope, receive, send)
 
-            headers = dict(scope["headers"])
-            auth = headers.get(b"authorization", b"")
-            if auth[:7].lower() != b"bearer " or len(auth) > 512:
-                return await JSONResponse(
-                    {"error": "unauthorized"},
-                    status_code=401,
-                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
-                )(scope, receive, send)
-
-            raw_token = auth[7:].decode("latin-1", errors="ignore").strip()
-            if not raw_token:
-                return await JSONResponse(
-                    {"error": "unauthorized"},
-                    status_code=401,
-                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
-                )(scope, receive, send)
-
-            digest = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-            state, info = authorize_token_hash(ctx.engine, ctx.settings_store, digest)
+            raw_token = bearer_value(scope["headers"])
+            try:
+                state, info, challenge = await run_in_threadpool(authenticate_request, raw_token)
+            except OperationalError:
+                return await JSONResponse({"error": "database_unavailable"}, status_code=503)(scope, receive, send)
             if state == "disabled":
                 return await JSONResponse({"error": "mcp_disabled"}, status_code=503)(scope, receive, send)
-            if state != "ok":
-                info = oauth.access_identity(ctx, digest)
-                if info:
-                    state = "ok"
-            if state != "ok" or info is None:
-                return await JSONResponse(
-                    {"error": "unauthorized"},
-                    status_code=401,
-                    headers={"WWW-Authenticate": oauth.challenge(ctx)},
-                )(scope, receive, send)
+            if not info:
+                return await JSONResponse({"error": "unauthorized"}, status_code=401,
+                    headers={"WWW-Authenticate": challenge})(scope, receive, send)
 
             req_chunks = bytearray()
             res_chunks = bytearray()
@@ -201,6 +194,6 @@ def build_mcp_gateway(ctx):
                     and _is_publish_tool_call(bytes(req_chunks))
                     and _response_indicates_error(bytes(res_chunks))
                 ):
-                    _record_validation_failure(ctx.engine, info, bytes(req_chunks))
+                    await run_in_threadpool(_record_validation_failure, ctx.engine, info, bytes(req_chunks))
 
     return InProcessBearerAuth(inner_app), mcp.session_manager

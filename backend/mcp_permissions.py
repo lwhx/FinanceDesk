@@ -32,6 +32,17 @@ REQUIRES = {
 }
 
 
+def bearer_value(headers):
+    """Read one unambiguous Authorization field on either MCP transport."""
+    values = [value for key, value in headers if key.lower() == b"authorization"]
+    if len(values) != 1:
+        return ""
+    auth = values[0]
+    if auth[:7].lower() != b"bearer " or len(auth) > 512:
+        return ""
+    return auth[7:].decode("latin-1").strip()
+
+
 def normalize(scopes, *, oauth=False):
     values = set(scopes)
     offline = oauth and "offline_access" in values

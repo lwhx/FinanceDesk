@@ -125,7 +125,7 @@ onMounted(load)
           <p class="muted small">保存后在 ChatGPT 重新授权。客户端明确指定范围时，以授权页列出的权限为准。自动续期不会扩大已授权范围，移除原授权请在下方单独撤销。</p>
           <McpScopePicker v-model="scopes" />
         </div>
-        <n-input v-model:value="password" type="password" autocomplete="current-password" placeholder="FinanceDesk 管理员当前密码" />
+        <n-input v-model:value="password" type="password" :input-props="{autocomplete:'current-password'}" placeholder="FinanceDesk 管理员当前密码" />
         <div class="actions">
           <n-button v-if="config.configured" type="primary" size="small" :loading="pending"
             :disabled="!password || !scopes.length" @click="saveScopes">保存默认权限</n-button>
