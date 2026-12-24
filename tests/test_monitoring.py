@@ -209,3 +209,31 @@ def test_monitor_api_and_source_log_auth(db,monkeypatch):
         assert c.post("/api/v1/reports/import",headers=HEAD,json=body).json()["status"]=="created"
         assert c.post("/internal/v1/reports/publish",headers={"Authorization":"Bearer "+TOKEN},json=body).json()["status"]=="duplicate"
         assert [r["source"] for r in c.get("/api/v1/publish-logs").json()][:2]==["mcp","manual"]
+
+
+def test_oauth_alerts_recover_and_do_not_repeat(db):
+    from backend.db import oauth_clients, oauth_credentials
+    from backend.oauth_activity import record
+    sent = []
+    monitor = build(db, True, lambda *args: sent.append(args))
+    now = NOW.replace(hour=15)
+    with db.begin() as conn:
+        conn.execute(insert(oauth_clients).values(client_id="fixture", issuer="site",
+            redirect_uri="callback", secret_hash="fixture"))
+        conn.execute(insert(oauth_credentials).values(digest="fixture", family="family",
+            kind="refresh", expires=int(now.timestamp()) + 2 * 86400, scope="reports.write"))
+        for _ in range(3):
+            record(conn, "refresh_failed", error="invalid_grant")
+    monitor.tick(now)
+    monitor.tick(now+timedelta(minutes=1))
+    assert states(monitor) == {"oauth_expiring": "active", "oauth_refresh": "active"}
+    assert len(sent) == 1
+    with db.begin() as conn:
+        record(conn, "refreshed", "family")
+        conn.execute(update(oauth_credentials).values(expires=int(now.timestamp()) + 90*86400))
+    monitor.tick(now+timedelta(minutes=2))
+    assert states(monitor) == {"oauth_expiring": "resolved", "oauth_refresh": "resolved"}
+    with db.begin() as conn:
+        conn.execute(update(oauth_credentials).values(expires=int(now.timestamp())))
+    monitor.tick(now+timedelta(minutes=3))
+    assert states(monitor)["oauth_expired"] == "active" and len(sent) == 2

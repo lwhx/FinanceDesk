@@ -10,12 +10,14 @@ from threading import Event,Thread,Lock
 from zoneinfo import ZoneInfo
 from sqlalchemy import select,insert,update,func
 from filelock import FileLock,Timeout
-from .db import (reports,calendar,logs,backup_runs,monitor_incidents as incidents,
+from .report_spaces import live_reports as reports
+from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
 from .notifications import CHANNELS,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
 from .settings import MONITOR_RULE_KEYS
+from .oauth_activity import checks as oauth_checks
 
 RETRY_SECONDS=900
 MAX_ATTEMPTS=3
@@ -36,6 +38,7 @@ class MonitorConfig:
     rules: dict[str,bool]=field(default_factory=lambda:{k:True for k in MONITOR_RULE_KEYS})
     notify_events: tuple[str,...]=MONITOR_RULE_KEYS
     timezone: str="Asia/Shanghai"
+    mcp_enabled: bool=True
 
     @classmethod
     def from_settings(cls, snap):
@@ -52,6 +55,7 @@ class MonitorConfig:
             rules=dict(mon.rules),
             notify_events=tuple(noti.events),
             timezone=tz,
+            mcp_enabled=snap.mcp.enabled,
         )
 
     @classmethod
@@ -114,7 +118,7 @@ def make_checks(conn,now,config,backup,disk,active):
         missing="resolved" if exists or is_open==0 else "active" if is_open==1 else None
         check(keys[1],"report_missing",ds,missing,ds+" 日报超过截止时间仍未归档")
     # Check the last authenticated MCP attempt; all individual attempts remain in publish_logs.
-    last=conn.execute(select(logs.c.saved_at,logs.c.status).where(logs.c.source=="mcp")
+    last=conn.execute(select(logs.c.saved_at,logs.c.status).where(logs.c.source=="mcp",logs.c.is_test==0)
                       .order_by(logs.c.id.desc()).limit(1)).mappings().one_or_none()
     state="expired"
     if last:
@@ -127,6 +131,8 @@ def make_checks(conn,now,config,backup,disk,active):
         except (ValueError,TypeError):
             pass
     check("mcp_publish","mcp_publish","mcp",state,"最近一次已记录的 MCP 投递失败；请检查投递记录")
+    for kind, status, message in oauth_checks(conn, now, config.mcp_enabled):
+        check(kind, kind, "chatgpt", status, message)
     if disk is not None:
         low=(disk["used_pct"] is not None and disk["used_pct"]>=config.disk_used_pct) or disk["free_bytes"]<config.min_free_mib*MIB
         # Hysteresis prevents repeated notifications near the threshold.
@@ -206,7 +212,7 @@ class Monitor:
         self.last_disk=None
 
     def _on_settings_change(self,section,snap):
-        if section in ("monitor","notify","system"):
+        if section in ("monitor","notify","system","mcp"):
             self.reload(snap)
 
     def reload(self,snap):

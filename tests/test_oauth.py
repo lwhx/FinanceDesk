@@ -179,3 +179,59 @@ def test_expired_code_and_refresh_and_duplicate_fields(web, engine):
         conn.execute(update(oauth.creds).where(oauth.creds.c.kind == "refresh").values(expires=1))
     renewal = dict(grant_type="refresh_token", refresh_token=refresh)
     assert web.post("/oauth/token", auth=auth, data=renewal).json()["error"] == "invalid_grant"
+
+
+def test_activity_authenticated_failures_recovery_and_individual_revocation(web, engine):
+    auth = (oauth.CLIENT, configure(web))
+    first = web.post("/oauth/token", auth=auth, data=grant(web)).json()
+    second = web.post("/oauth/token", auth=auth, data=grant(web)).json()
+    endpoint = SETTINGS + "/activity"
+    assert rpc(web, first["access_token"]).is_success
+    bad = dict(grant_type="refresh_token", refresh_token="not-a-token")
+    assert web.post("/oauth/token", data=bad).status_code == 401
+    for _ in range(3):
+        assert web.post("/oauth/token", auth=auth, data=bad).status_code == 400
+    status = web.get(endpoint).json()
+    assert status["failure_count"] == status["consecutive_failures"] == 3
+    assert status["events"][0]["error_code"] == "invalid_grant"
+    grant_ref = next(g["ref"] for g in status["grants"] if g["access"])
+    renewed = web.post("/oauth/token", auth=auth, data={**bad, "refresh_token": first["refresh_token"]}).json()
+    status = web.get(endpoint).json()
+    assert status["refresh_count"] == 1 and status["consecutive_failures"] == 0
+    assert any(g["refreshed"] and g["issued"] for g in status["grants"])
+    for secret in (auth[1], first["refresh_token"], renewed["access_token"], "not-a-token", PW):
+        assert secret not in json.dumps(status)
+    route = SETTINGS + "/grants/" + grant_ref + "/revoke"
+    assert web.post(route, json={}).status_code == 403
+    assert web.post(route, headers=HEAD, json={}).is_success
+    assert rpc(web, first["access_token"]).status_code == 401
+    assert rpc(web, renewed["access_token"]).status_code == 401
+    assert rpc(web, second["access_token"]).status_code == 200
+    assert web.post("/api/v1/logout", headers=HEAD, json={}).is_success
+    assert web.get(endpoint).status_code == 401
+
+
+def test_mcp_preview_quality_and_test_partition(web, engine):
+    from backend.db import logs, versions
+    auth = (oauth.CLIENT, configure(web))
+    access = web.post("/oauth/token", auth=auth, data=grant(web)).json()["access_token"]
+    headers = {"Authorization": "Bearer " + access, "Accept": "application/json, text/event-stream"}
+    report_data = report(is_test=True).model_dump(mode="json")
+    args = {"report": report_data, "dry_run": True}
+    body = {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "publish_daily_report", "arguments": args}}
+
+    def send():
+        res = web.post("/mcp", headers=headers, json=body).json()["result"]
+        return res.get("structuredContent") or json.loads(res["content"][0]["text"])
+
+    result = send()
+    assert result["dry_run"] and result["status"] == "preview"
+    assert result["quality"]["counts"]["verified"] == 1
+    assert report_data["market_summary"]["conclusion"] not in json.dumps(result)
+    with engine.connect() as conn:
+        assert conn.execute(select(logs)).first() is None and conn.execute(select(versions)).first() is None
+    args["dry_run"] = False
+    assert send()["status"] == "created" and send()["status"] == "duplicate"
+    with engine.connect() as conn:
+        assert conn.scalars(select(logs.c.is_test)).all() == [1, 1]

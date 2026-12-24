@@ -2,6 +2,8 @@
 import { onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NInput, NTag } from 'naive-ui'
 import { api } from '../api'
+import OAuthActivity from './OAuthActivity.vue'
+const revision = ref(0)
 
 interface Registration {
   client_id: string
@@ -48,6 +50,7 @@ async function configure(disable: boolean) {
     })
     secret.value = result.client_secret || ''
     notice.value = disable ? 'OAuth 已停用，原有独立 Bearer Token 仍可使用。' : ''
+    revision.value++
     await load()
   } catch (e) {
     error.value = (e instanceof Error && messages[e.message]) || '保存失败，请刷新核对当前状态。'
@@ -106,6 +109,7 @@ onMounted(load)
       </template>
     </div>
   </n-card>
+  <OAuthActivity :key="revision"/>
 </template>
 
 <style scoped>

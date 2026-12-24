@@ -1,6 +1,7 @@
 {
   "schema_version": "1.0",
   "report_type": "daily_market",
+  "is_test": true,
   "trade_date": "2026-01-05",
   "timezone": "Asia/Shanghai",
   "generated_at": "2026-01-05T20:30:00+08:00",

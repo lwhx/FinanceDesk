@@ -21,7 +21,9 @@ from ..backtest import (
     run_detail,
     run_list,
 )
-from ..db import calendar, logs, mcp_tokens, reports, stock_refs, versions
+from ..db import calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
+from ..report_quality import assess
+from ..report_spaces import LIVE, TEST, live_reports as reports, live_versions as versions, migrate, preview
 from ..mcp_tokens import authorize_token_hash
 from ..observations import verify_observations
 from ..period_reports import build_period_report
@@ -49,13 +51,13 @@ class McpAuthorizeInput(BaseModel):
     token_hash: str = Field(min_length=64, max_length=64)
 
 
-def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None):
+def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False):
     try:
         return publish(
             ctx.engine,
             body,
             ctx.current_origin(),
-            source=source,
+            source=source, dry_run=dry_run,
             token_id=token_id,
             token_name=token_name,
         )
@@ -76,6 +78,11 @@ def internal_mcp_authorize(body: McpAuthorizeInput, ctx: AppContext = Depends(ge
     return {"valid": True, "token_id": info["id"], "token_name": info["name"]}
 
 
+@router.post("/internal/v1/reports/preview", dependencies=[Depends(require_internal)])
+def internal_preview(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body, "mcp", dry_run=True)
+
+
 @router.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
 def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depends(get_ctx)):
     raw_tid = request.headers.get("x-mcp-token-id", "").strip()
@@ -85,6 +92,30 @@ def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depe
         with ctx.engine.connect() as conn:
             tname = conn.execute(select(mcp_tokens.c.name).where(mcp_tokens.c.id == tid)).scalar_one_or_none()
     return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname)
+
+
+@router.post("/api/v1/reports/preview", dependencies=[Depends(require_session), Depends(browser_write)])
+def check_report(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body, "manual", dry_run=True)
+
+
+class MigrationRequest(BaseModel):
+    trade_date: date
+    confirmation: str = Field(min_length=64, max_length=64)
+
+
+@router.get("/api/v1/test-migrations", dependencies=[Depends(require_session)])
+def preview_tests(ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return preview(conn)
+
+
+@router.post("/api/v1/test-migrations", dependencies=[Depends(require_session), Depends(browser_write)])
+def move_tests(body: MigrationRequest, ctx: AppContext = Depends(get_ctx)):
+    try:
+        return migrate(ctx.engine, body.trade_date.isoformat(), body.confirmation)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -98,53 +129,59 @@ def list_reports(
     offset: int = Query(0, ge=0),
     start_date: date | None = None,
     end_date: date | None = None,
+    test: bool = False,
     ctx: AppContext = Depends(get_ctx),
 ):
     if start_date and end_date and start_date > end_date:
         raise HTTPException(422, "invalid_date_range")
-    stmt = select(reports).where(reports.c.report_type == "daily_market")
+    table = all_reports if test else reports
+    stmt = select(table).where(table.c.report_type == (TEST if test else LIVE))
     if start_date:
-        stmt = stmt.where(reports.c.trade_date >= start_date.isoformat())
+        stmt = stmt.where(table.c.trade_date >= start_date.isoformat())
     if end_date:
-        stmt = stmt.where(reports.c.trade_date <= end_date.isoformat())
+        stmt = stmt.where(table.c.trade_date <= end_date.isoformat())
     with ctx.engine.connect() as conn:
         return [
             dict(r)
-            for r in conn.execute(stmt.order_by(reports.c.trade_date.desc()).limit(limit).offset(offset)).mappings()
+            for r in conn.execute(stmt.order_by(table.c.trade_date.desc()).limit(limit).offset(offset)).mappings()
         ]
 
 
 @router.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])
-def report_detail(day: date, version: int | None = Query(None, ge=1), ctx: AppContext = Depends(get_ctx)):
+def report_detail(day: date, version: int | None = Query(None, ge=1), test: bool = False,
+                  ctx: AppContext = Depends(get_ctx)):
+    index, archive, kind = (all_reports, all_versions, TEST) if test else (reports, versions, LIVE)
     with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
         current = conn.execute(
-            select(reports.c.latest_version).where(
-                reports.c.trade_date == day.isoformat(),
-                reports.c.report_type == "daily_market",
+            select(index.c.latest_version).where(
+                index.c.trade_date == day.isoformat(),
+                index.c.report_type == kind,
             )
         ).scalar_one_or_none()
         if current is None:
             raise HTTPException(404, "report_not_found")
         row = conn.execute(
-            select(versions).where(
-                versions.c.trade_date == day.isoformat(),
-                versions.c.report_type == "daily_market",
-                versions.c.version == (version or current),
+            select(archive).where(
+                archive.c.trade_date == day.isoformat(),
+                archive.c.report_type == kind,
+                archive.c.version == (version or current),
             )
         ).mappings().one_or_none()
         if row is None:
             raise HTTPException(404, "version_not_found")
         history = conn.execute(
-            select(versions.c.version, versions.c.saved_at)
-            .where(versions.c.trade_date == day.isoformat(), versions.c.report_type == "daily_market")
-            .order_by(versions.c.version.desc())
+            select(archive.c.version, archive.c.saved_at)
+            .where(archive.c.trade_date == day.isoformat(), archive.c.report_type == kind)
+            .order_by(archive.c.version.desc())
         ).mappings().all()
+        payload = json.loads(row["payload"])
         return {
             "version": row["version"],
             "latest_version": current,
             "saved_at": row["saved_at"],
             "history": [dict(h) for h in history],
-            "report": json.loads(row["payload"]),
+            "report": payload, "is_test": test, "quality": assess(payload),
         }
 
 

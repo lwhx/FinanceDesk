@@ -6,8 +6,9 @@ import json
 from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
-from sqlalchemy import select
-from .db import calendar, versions
+from sqlalchemy import func, select
+from .db import calendar
+from .report_spaces import live_versions as versions
 from .portfolio import closes, exact_report, LedgerError
 from .schemas import SH, valid_symbol
 
@@ -132,7 +133,7 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
         outcomes[str(horizon)] = result
     return {
         "id":origin.isoformat()+":"+kind+":"+str(row_index),
-        "origin_date":origin.isoformat(), "origin_version":1, "row_index":row_index,
+        "origin_date":origin.isoformat(), "origin_version":record["version"], "row_index":row_index,
         "generated_at":record["generated_at"], "saved_at":record["saved_at"],
         "type":"stock" if is_stock else ("sector" if row.get("type")=="sector" else "event"),
         "market":key[0] if key else None, "code":key[1] if key else None,
@@ -183,9 +184,15 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
             conn.exec_driver_sql("BEGIN")
         days = dict(conn.execute(select(calendar.c.trade_date,calendar.c.is_open)).all())
         prices = PriceIndex(conn)
-        stmt = select(versions.c.trade_date,versions.c.payload,
+        # A legacy V1 may have been a test. Always use the first formal record,
+        # even while a mixed date is waiting for administrator confirmation.
+        candidates = versions.alias("candidates")
+        first = select(func.min(candidates.c.version)).where(
+            candidates.c.trade_date == versions.c.trade_date
+        ).correlate(versions).scalar_subquery()
+        stmt = select(versions.c.trade_date,versions.c.version,versions.c.payload,
                 versions.c.generated_at,versions.c.saved_at).where(
-                    versions.c.report_type=="daily_market",versions.c.version==1,
+                    versions.c.version==first,
                     versions.c.trade_date>=start.isoformat(),versions.c.trade_date<=end.isoformat()
                 )
         if origin_days is not None:

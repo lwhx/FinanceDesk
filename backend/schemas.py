@@ -2,7 +2,7 @@ from datetime import date, datetime
 import math
 from typing import Literal
 from zoneinfo import ZoneInfo
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 SH = ZoneInfo("Asia/Shanghai")
 SECTION_NAMES = (
@@ -49,6 +49,7 @@ class DailyReport(StrictModel):
     timezone: Literal["Asia/Shanghai"] = "Asia/Shanghai"
     generated_at: datetime
     base_version: int | None = Field(default=None, ge=1)
+    is_test: StrictBool | None = Field(default=None, exclude_if=lambda v: v is None)
     market_summary: Record
     market_indices: list[Record] = Field(max_length=100)
     market_funds: Record
@@ -69,6 +70,10 @@ class DailyReport(StrictModel):
 
     @model_validator(mode="after")
     def validate_contract(self):
+        if "is_test" in self.market_summary:
+            marker = self.market_summary["is_test"]
+            if type(marker) is not bool or (self.is_test is not None and self.is_test != marker):
+                raise ValueError("is_test must be a consistent boolean")
         if self.generated_at.utcoffset() is None:
             raise ValueError("generated_at requires timezone offset")
         if self.generated_at.astimezone(SH).date() < self.trade_date:
