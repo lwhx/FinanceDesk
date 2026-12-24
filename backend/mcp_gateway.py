@@ -15,7 +15,7 @@ from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
 from .schemas import DailyReport, SH
-from .report_spaces import test_marker
+from .report_spaces import log_session, test_marker
 
 _current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "financedesk_inproc_mcp_token_meta", default=None
@@ -39,6 +39,7 @@ def _record_validation_failure(engine, info: dict, raw: bytes) -> None:
                     saved_at=datetime.now(SH).isoformat(),
                     trade_date="unknown",
                     status="rejected", is_test=int(test_marker(args.get("report"))),
+                    report_type=log_session(args.get("report")),
                     error_code="validation_failed",
                     source="mcp",
                     token_id=info.get("id"),
@@ -86,7 +87,8 @@ def build_mcp_gateway(ctx):
     @mcp.tool()
     async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
         """Archive a daily report. Use dry_run=true to check without saving.
-        Set report.is_test=true for test data. Returns quality counts, never holdings."""
+        Use report.report_type pre_market (09:00), intraday (10:00) or post_market
+        (20:30, also daily_market) in Beijing time. Set report.is_test=true for test data. Returns quality counts, never holdings."""
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
@@ -115,7 +117,7 @@ def build_mcp_gateway(ctx):
                 "version",
                 "report_url",
                 "error_code",
-                "retryable", "is_test", "quality", "dry_run", "projected_status",
+                "retryable", "is_test", "report_type", "quality", "dry_run", "projected_status",
             )
         }
 

@@ -28,6 +28,8 @@ from .security import password_hash, token_hash
 
 MONITOR_RULE_KEYS = (
     "report_missing",
+    "pre_market_missing",
+    "intraday_missing",
     "calendar_missing",
     "mcp_publish",
     "oauth_refresh",
@@ -277,13 +279,18 @@ def validate_telegram_chat_id(value: str) -> str:
     return text
 
 
+def default_rules() -> dict[str, bool]:
+    # Keep existing installations quiet until each new delivery is configured.
+    return {k: k not in ("pre_market_missing", "intraday_missing") for k in MONITOR_RULE_KEYS}
+
+
 def validate_rules_map(value: Any) -> dict[str, bool]:
     if not isinstance(value, dict):
         raise SettingsError("invalid_monitor_rules")
     unknown = set(value) - set(MONITOR_RULE_KEYS)
     if unknown:
         raise SettingsError("invalid_monitor_rules")
-    result = {k: True for k in MONITOR_RULE_KEYS}
+    result = default_rules()
     for k, v in value.items():
         if not isinstance(v, bool):
             raise SettingsError("invalid_monitor_rules")
@@ -345,9 +352,11 @@ class NotifySettings:
 class MonitorSettings:
     enabled: bool = True
     report_deadline: str = "21:30"
+    pre_market_deadline: str = "09:15"
+    intraday_deadline: str = "10:15"
     disk_used_pct: int = 90
     min_free_mib: int = 512
-    rules: dict[str, bool] = field(default_factory=lambda: {k: True for k in MONITOR_RULE_KEYS})
+    rules: dict[str, bool] = field(default_factory=default_rules)
 
 
 @dataclass(frozen=True)
@@ -462,12 +471,14 @@ class SettingsStore:
         )
         rules_raw = raw.get("monitor.rules")
         try:
-            rules = validate_rules_map(rules_raw) if rules_raw is not None else {k: True for k in MONITOR_RULE_KEYS}
+            rules = validate_rules_map(rules_raw) if rules_raw is not None else default_rules()
         except SettingsError:
-            rules = {k: True for k in MONITOR_RULE_KEYS}
+            rules = default_rules()
         monitor = MonitorSettings(
             enabled=bool(raw.get("monitor.enabled", True)),
             report_deadline=str(raw.get("monitor.report_deadline", "21:30") or "21:30"),
+            pre_market_deadline=str(raw.get("monitor.pre_market_deadline", "09:15") or "09:15"),
+            intraday_deadline=str(raw.get("monitor.intraday_deadline", "10:15") or "10:15"),
             disk_used_pct=int(raw.get("monitor.disk_used_pct", 90)),
             min_free_mib=int(raw.get("monitor.min_free_mib", 512)),
             rules=rules,
@@ -870,6 +881,8 @@ class SettingsStore:
         return {
             "enabled": m.enabled,
             "report_deadline": m.report_deadline,
+            "pre_market_deadline": m.pre_market_deadline,
+            "intraday_deadline": m.intraday_deadline,
             "disk_used_pct": m.disk_used_pct,
             "min_free_mib": m.min_free_mib,
             "rules": dict(m.rules),
@@ -880,6 +893,8 @@ class SettingsStore:
         *,
         enabled: bool | None = None,
         report_deadline: str | None = None,
+        pre_market_deadline: str | None = None,
+        intraday_deadline: str | None = None,
         disk_used_pct: int | None = None,
         min_free_mib: int | None = None,
         rules: dict[str, bool] | None = None,
@@ -893,13 +908,17 @@ class SettingsStore:
             if report_deadline is None
             else validate_hhmm(report_deadline, "invalid_report_deadline")
         )
+        pre = current.pre_market_deadline if pre_market_deadline is None else validate_hhmm(
+            pre_market_deadline, "invalid_pre_market_deadline")
+        intra = current.intraday_deadline if intraday_deadline is None else validate_hhmm(
+            intraday_deadline, "invalid_intraday_deadline")
         new_disk = current.disk_used_pct if disk_used_pct is None else disk_used_pct
         if isinstance(new_disk, bool) or not isinstance(new_disk, int) or not 50 <= new_disk <= 99:
             raise SettingsError("invalid_disk_used_pct")
         new_free = current.min_free_mib if min_free_mib is None else min_free_mib
         if isinstance(new_free, bool) or not isinstance(new_free, int) or not 0 <= new_free <= 1000000:
             raise SettingsError("invalid_min_free_mib")
-        new_rules = dict(current.rules) if rules is None else validate_rules_map(rules)
+        new_rules = dict(current.rules) if rules is None else validate_rules_map({**current.rules, **rules})
 
         with self.engine.begin() as conn:
             self._upsert_entries(
@@ -907,6 +926,8 @@ class SettingsStore:
                 {
                     "monitor.enabled": new_enabled,
                     "monitor.report_deadline": new_deadline,
+                    "monitor.pre_market_deadline": pre,
+                    "monitor.intraday_deadline": intra,
                     "monitor.disk_used_pct": new_disk,
                     "monitor.min_free_mib": new_free,
                     "monitor.rules": new_rules,

@@ -1,6 +1,7 @@
 """日报归档、内部 MCP 投递、股票索引、交易账本、观点验证、周月报与回测路由。"""
 import json
 from datetime import date, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -23,7 +24,8 @@ from ..backtest import (
 )
 from ..db import calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
 from ..report_quality import assess
-from ..report_spaces import LIVE, TEST, live_reports as reports, live_versions as versions, migrate, preview
+from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
+                             migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
 from ..observations import verify_observations
 from ..period_reports import build_period_report
@@ -36,7 +38,7 @@ from ..portfolio import (
     snapshot_history,
     void_trade,
 )
-from ..schemas import DailyReport, SH
+from ..schemas import DailyReport, ReportType, SH
 from .deps import AppContext, browser_write, get_ctx, require_internal, require_session
 
 router = APIRouter()
@@ -123,6 +125,10 @@ def import_report(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
     return _persist_report(ctx, body, "manual")
 
 
+def session_order(column, test=False):
+    return case({storage_key(name, test): i for i, name in enumerate(SESSIONS)}, value=column).desc()
+
+
 @router.get("/api/v1/reports", dependencies=[Depends(require_session)])
 def list_reports(
     limit: int = Query(100, ge=1, le=200),
@@ -130,27 +136,33 @@ def list_reports(
     start_date: date | None = None,
     end_date: date | None = None,
     test: bool = False,
+    report_type: ReportType | Literal["all"] = "daily_market",
     ctx: AppContext = Depends(get_ctx),
 ):
     if start_date and end_date and start_date > end_date:
         raise HTTPException(422, "invalid_date_range")
     table = all_reports if test else reports
-    stmt = select(table).where(table.c.report_type == (TEST if test else LIVE))
+    selected = SESSIONS if report_type == "all" else (report_type,)
+    keys = [storage_key(name, test) for name in selected]
+    stmt = select(table).where(table.c.report_type.in_(keys))
     if start_date:
         stmt = stmt.where(table.c.trade_date >= start_date.isoformat())
     if end_date:
         stmt = stmt.where(table.c.trade_date <= end_date.isoformat())
+    stmt = stmt.order_by(table.c.trade_date.desc(), session_order(table.c.report_type, test)).limit(limit).offset(offset)
     with ctx.engine.connect() as conn:
-        return [
-            dict(r)
-            for r in conn.execute(stmt.order_by(table.c.trade_date.desc()).limit(limit).offset(offset)).mappings()
-        ]
+        rows = [dict(row) for row in conn.execute(stmt).mappings()]
+    if report_type != LIVE:
+        for row in rows:
+            row["report_type"] = session_name(row["report_type"].removesuffix("_test"))
+    return rows
 
 
 @router.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])
 def report_detail(day: date, version: int | None = Query(None, ge=1), test: bool = False,
-                  ctx: AppContext = Depends(get_ctx)):
-    index, archive, kind = (all_reports, all_versions, TEST) if test else (reports, versions, LIVE)
+                  report_type: ReportType = "daily_market", ctx: AppContext = Depends(get_ctx)):
+    index, archive = (all_reports, all_versions) if test else (reports, versions)
+    kind = storage_key(report_type, test)
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
         current = conn.execute(
@@ -181,7 +193,7 @@ def report_detail(day: date, version: int | None = Query(None, ge=1), test: bool
             "latest_version": current,
             "saved_at": row["saved_at"],
             "history": [dict(h) for h in history],
-            "report": payload, "is_test": test, "quality": assess(payload),
+            "report": payload, "report_type": session_name(report_type), "is_test": test, "quality": assess(payload),
         }
 
 
@@ -206,6 +218,7 @@ def stocks(q: str = Query(min_length=1, max_length=50), limit: int = Query(50, g
                 order_by=(
                     case((stock_refs.c.name == "", 1), else_=0),
                     stock_refs.c.trade_date.desc(),
+                    session_order(stock_refs.c.report_type),
                     stock_refs.c.section,
                     stock_refs.c.row_index,
                 ),
@@ -256,7 +269,8 @@ def stock_detail(
             )
             .select_from(join)
             .where(stock_refs.c.market == market, stock_refs.c.code == code)
-            .order_by(stock_refs.c.trade_date.desc(), stock_refs.c.section, stock_refs.c.row_index)
+            .order_by(stock_refs.c.trade_date.desc(), session_order(stock_refs.c.report_type),
+                      stock_refs.c.section, stock_refs.c.row_index)
             .limit(limit)
             .offset(offset)
         ).mappings().all()
@@ -275,6 +289,7 @@ def stock_detail(
             result.append(
                 {
                     "trade_date": r["trade_date"],
+                    "report_type": session_name(r["report_type"]),
                     "section": r["section"],
                     "version": r["version"],
                     "quality": payload["data_quality"][r["section"]],
@@ -285,9 +300,15 @@ def stock_detail(
 
 
 @router.get("/api/v1/publish-logs", dependencies=[Depends(require_session)])
-def publish_logs(limit: int = Query(100, ge=1, le=200), ctx: AppContext = Depends(get_ctx)):
+def publish_logs(limit: int = Query(100, ge=1, le=200), report_type: ReportType | None = None,
+                 test: bool | None = None, ctx: AppContext = Depends(get_ctx)):
+    stmt = select(logs)
+    if report_type:
+        stmt = stmt.where(logs.c.report_type == session_name(report_type))
+    if test is not None:
+        stmt = stmt.where(logs.c.is_test == int(test))
     with ctx.engine.connect() as conn:
-        return [dict(r) for r in conn.execute(select(logs).order_by(logs.c.id.desc()).limit(limit)).mappings()]
+        return [dict(r) for r in conn.execute(stmt.order_by(logs.c.id.desc()).limit(limit)).mappings()]
 
 
 @router.get("/api/v1/calendar", dependencies=[Depends(require_session)])
@@ -371,6 +392,7 @@ def observation_verification(
     start_date: date,
     end_date: date,
     kind: str = "watch",
+    report_type: ReportType = "daily_market",
     as_of: date | None = None,
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0, le=50000),
@@ -392,6 +414,7 @@ def observation_verification(
         limit,
         offset,
         symbol,
+        report_type=report_type,
     )
 
 

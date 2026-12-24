@@ -5,9 +5,11 @@ import { api, apiPut } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp } from '../monitor'
 
 const EVENT_LABELS: Record<string, string> = {
-  report_missing: '日报超时未归档',
+  pre_market_missing: '盘前简报缺失',
+  intraday_missing: '开盘分析缺失',
+  report_missing: '盘后复盘缺失',
   calendar_missing: '交易日历缺失',
-  mcp_publish: 'MCP 最近投递失败',
+  mcp_publish: 'MCP 各时段投递失败',
   oauth_refresh: 'OAuth 连续刷新失败',
   oauth_expiring: 'OAuth 刷新期限不足 7 天',
   oauth_expired: 'OAuth 授权已过期',

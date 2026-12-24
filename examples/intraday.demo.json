@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.0",
+  "report_type": "intraday",
+  "is_test": true,
+  "trade_date": "2026-01-05",
+  "timezone": "Asia/Shanghai",
+  "generated_at": "2026-01-05T10:00:00+08:00",
+  "base_version": null,
+  "market_summary": {
+    "conclusion": "开盘分析测试样稿，仅用于验证投递和版本隔离。"
+  },
+  "market_indices": [],
+  "market_funds": {},
+  "sector_rankings": [],
+  "market_sentiment": {
+    "summary": "演示开盘观察，不含实际行情"
+  },
+  "portfolio_snapshot": [],
+  "tomorrow_watchlist": [],
+  "announcements": [],
+  "dragon_tiger_list": [],
+  "news": [],
+  "market_events": [],
+  "stock_daily": [],
+  "stock_research": [
+    {
+      "market": "SZ",
+      "code": "000001",
+      "name": "演示标的",
+      "reason": "只验证个股观点归档和检索",
+      "direction": "neutral"
+    }
+  ],
+  "risk_alerts": [],
+  "ai_analysis": {
+    "summary": "演示盘中观点与盘后复盘独立存档。"
+  },
+  "data_sources": [],
+  "data_quality": {
+    "market_summary": {
+      "status": "unverified",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_indices": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_funds": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "sector_rankings": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_sentiment": {
+      "status": "unverified",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "portfolio_snapshot": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "tomorrow_watchlist": {
+      "status": "not_applicable",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "announcements": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "dragon_tiger_list": {
+      "status": "not_applicable",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "news": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "market_events": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "stock_daily": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "stock_research": {
+      "status": "unverified",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "risk_alerts": {
+      "status": "pending",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    },
+    "ai_analysis": {
+      "status": "unverified",
+      "source_ids": [],
+      "note": "示例，非真实数据"
+    }
+  }
+}

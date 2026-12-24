@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from sqlalchemy import func, select
 from .db import calendar
-from .report_spaces import live_versions as versions
+from .report_spaces import SESSIONS, formal_versions as versions, session_name, storage_key
 from .portfolio import closes, exact_report, LedgerError
 from .schemas import SH, valid_symbol
 
@@ -38,15 +38,22 @@ def schedule(day, trading_days):
 
 
 def archive_timing(record, next_session):
-    if next_session is None:
+    session = session_name(record["report_type"])
+    if session == "post_market" and next_session is None:
         return "calendar_unknown"
     try:
         generated = datetime.fromisoformat(record["generated_at"])
         saved = datetime.fromisoformat(record["saved_at"])
         if generated.utcoffset() is None or saved.utcoffset() is None:
             return "timestamp_unknown"
-        # Before the opening auction, not merely before the regular session.
-        cutoff = datetime.combine(next_session, time(9, 15), tzinfo=SH)
+        # Fixed scoring cutoffs are independent of user-configured delivery reminders.
+        if session == "post_market":
+            cutoff = datetime.combine(next_session, time(9, 15), tzinfo=SH)
+        else:
+            day = date.fromisoformat(record["trade_date"])
+            cutoff = datetime.combine(day, time(9, 15) if session == "pre_market" else time(10, 15), tzinfo=SH)
+            if generated.astimezone(SH).date() != day or saved.astimezone(SH).date() != day:
+                return "late"
         return "on_time" if generated < cutoff and saved < cutoff else "late"
     except (ValueError, TypeError):
         return "timestamp_unknown"
@@ -131,8 +138,10 @@ def evaluate(row, record, row_index, origin, targets, gap, effective, prices, ki
                         matched = (close > baseline) == (direction == "bullish")
                         result["direction_result"] = "match" if matched else "opposite"
         outcomes[str(horizon)] = result
+    session = session_name(record["report_type"])
+    prefix = "" if session == "post_market" else session + ":"
     return {
-        "id":origin.isoformat()+":"+kind+":"+str(row_index),
+        "id":prefix+origin.isoformat()+":"+kind+":"+str(row_index), "report_type":session,
         "origin_date":origin.isoformat(), "origin_version":record["version"], "row_index":row_index,
         "generated_at":record["generated_at"], "saved_at":record["saved_at"],
         "type":"stock" if is_stock else ("sector" if row.get("type")=="sector" else "event"),
@@ -167,7 +176,11 @@ def summarize(summary, item):
 
 
 def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
-                        symbol=None, now=None, connection=None, origin_days=None):
+                        symbol=None, now=None, connection=None, origin_days=None, report_type="daily_market"):
+    session = session_name(report_type)
+    if session not in SESSIONS:
+        raise LedgerError("invalid_report_type", 422)
+    key = storage_key(session)
     now = now or datetime.now(SH)
     if kind not in SECTIONS:
         raise LedgerError("invalid_observation_kind",422)
@@ -188,11 +201,11 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
         # even while a mixed date is waiting for administrator confirmation.
         candidates = versions.alias("candidates")
         first = select(func.min(candidates.c.version)).where(
-            candidates.c.trade_date == versions.c.trade_date
+            candidates.c.trade_date == versions.c.trade_date, candidates.c.report_type == key
         ).correlate(versions).scalar_subquery()
-        stmt = select(versions.c.trade_date,versions.c.version,versions.c.payload,
+        stmt = select(versions.c.trade_date,versions.c.report_type,versions.c.version,versions.c.payload,
                 versions.c.generated_at,versions.c.saved_at).where(
-                    versions.c.version==first,
+                    versions.c.report_type==key, versions.c.version==first,
                     versions.c.trade_date>=start.isoformat(),versions.c.trade_date<=end.isoformat()
                 )
         if origin_days is not None:
@@ -217,7 +230,7 @@ def verify_observations(engine, start, end, as_of, kind, limit=50, offset=0,
         denominator = counts["match"] + counts["opposite"]
         counts["hit_rate_pct"] = (format((Decimal(counts["match"])*100/denominator).quantize(
             Decimal("0.01"),rounding=ROUND_HALF_UP),"f") if denominator else None)
-    return {"kind":kind,"start_date":start.isoformat(),"end_date":end.isoformat(),
+    return {"kind":kind,"report_type":session,"start_date":start.isoformat(),"end_date":end.isoformat(),
             "as_of":as_of.isoformat(),"effective_as_of":effective.isoformat(),
             "origin_policy":"first_archived_version","price_policy":"latest_verified_unadjusted_close",
             "horizons":list(HORIZONS),"report_count":report_count,"total":total,

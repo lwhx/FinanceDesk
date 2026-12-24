@@ -39,6 +39,7 @@ SCHEMA_REVISIONS = (
     ("0008_unify_config_center", ("admin_users","app_settings","mcp_tokens")),
     ("0009_chatgpt_oauth", ("oauth_clients","oauth_credentials")),
     ("0010_reliable_reports", ("oauth_events","legacy_tests")),
+    ("0011_market_sessions", ("publish_logs",)),
 )
 
 
@@ -173,6 +174,8 @@ def check_database(conn):
                 continue
             expected = set(metadata.tables[table].columns.keys())
             if table == "publish_logs":
+                if rev_order.index(revision) < rev_order.index("0011_market_sessions"):
+                    expected.discard("report_type")
                 if rev_order.index(revision) < rev_order.index("0010_reliable_reports"):
                     expected.discard("is_test")
                 if rev_order.index(revision) < rev_order.index("0005_monitoring"):
@@ -431,13 +434,13 @@ def restore_to_file(config, name, output, transport=None):
             revision = check_database(conn)
             with conn:
                 conn.execute("DELETE FROM sessions")
-                if revision in ("0009_chatgpt_oauth", "0010_reliable_reports"):
+                if revision >= "0009_chatgpt_oauth":
                     conn.execute("DELETE FROM oauth_credentials")
                     conn.execute("DELETE FROM oauth_clients")
-                if revision == "0010_reliable_reports":
+                if revision >= "0010_reliable_reports":
                     conn.execute("DELETE FROM oauth_events")
                 # Restored notification queues are history, not authorization to resend.
-                if revision in ("0005_monitoring", "0006_settings", "0007_mcp_tokens", "0008_unify_config_center", "0009_chatgpt_oauth", "0010_reliable_reports"):
+                if revision >= "0005_monitoring":
                     ts = int(time.time())
                     conn.execute("""UPDATE notification_batches SET status='expired',
                         last_error='restored_queue', finished_at=?

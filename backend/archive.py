@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests
 from .report_quality import assess
-from .report_spaces import TEST, LIVE, test_marker
+from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
 
 
@@ -14,6 +14,8 @@ def now():
 
 def canonical_hash(payload):
     business = {k: v for k, v in payload.items() if k not in ("generated_at", "base_version", "is_test")}
+    if business.get("report_type") == "post_market":
+        business["report_type"] = LIVE
     # Source acquisition times are transport provenance, not changes to evidence.
     business["data_sources"] = [
         {k: v for k, v in source.items() if k != "acquired_at"}
@@ -29,7 +31,8 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
-    kind = TEST if is_test else LIVE
+    session = session_name(report.report_type)
+    kind = storage_key(session, is_test)
     quality = assess(payload)
     digest = canonical_hash(payload)
     key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
@@ -40,15 +43,19 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             if not dry_run:
                 conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
                              status=status, version=version, error_code=code, source=source,
-                             token_id=token_id, token_name=token_name, is_test=int(is_test)))
+                             token_id=token_id, token_name=token_name, is_test=int(is_test), report_type=session))
             success = status in ("created", "duplicate", "updated")
-            url = f"{origin}/?date={day}&version={version}" + ("&test=1" if is_test else "")
+            url = f"{origin}/?date={day}&version={version}"
+            if report.report_type != LIVE:
+                url += "&report_type=" + session
+            if is_test:
+                url += "&test=1"
             return {"success": success, "status": "preview" if dry_run and success else status,
                     "dry_run": dry_run, "projected_status": status if dry_run else None,
-                    "is_test": is_test, "quality": quality, "trade_date": day,
+                    "is_test": is_test, "report_type": session, "quality": quality, "trade_date": day,
                     "version": version, "error_code": code, "retryable": False,
                     "report_url": url if success and not dry_run else None}
-        if conn.scalar(select(legacy_tests.c.version).where(legacy_tests.c.trade_date == day).limit(1)):
+        if session == "post_market" and conn.scalar(select(legacy_tests.c.version).where(legacy_tests.c.trade_date == day).limit(1)):
             return result("rejected", code="test_migration_pending")
         current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
         duplicate = conn.execute(select(versions.c.version).where(

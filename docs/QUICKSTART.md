@@ -1,6 +1,6 @@
 # FinanceDesk 基础版本启动与验收
 
-当前为 0.2.1 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
+当前为 0.3.0 开发版，主要功能已有基础实现，仍需发布及实际部署验收。预构建镜像发布后可按 [镜像安装与升级](RELEASE.md) 部署。无行情接口、无 AI API、无真实持仓或行情数据。
 
 ## 1. 本地或 VPS 启动
 
@@ -40,6 +40,8 @@ docker compose exec app python -m backend.cli setup-code
 登录系统管理，先导入 examples/calendar.demo.json，再导入 examples/report.demo.json。这两个文件只用于测试，不是真实市场数据，不应在生产库导入。生产交易日历需要用户维护已核实的开闭市日期。缺失日历拒绝投递，不把工作日默认为交易日。
 日报样稿已标记为测试。预检后点击「确认导入测试区」，在「测试归档」核对 V1，正式历史列表应保持不变。重复导入相同样稿应返回 duplicate，版本仍为 1。尝试未登录访问 /api/v1/reports，应返回 401。
 
+从 v0.2.1 升级可直接沿用原配置。新时段的投递样稿、历史筛选和独立告警见[三时段日报](MARKET_SESSIONS.md)。
+
 从 v0.2.0 升级时，请核对[历史测试版本迁移预览和质量回执](RELIABLE_REPORTS.md)。
 
 ## 3. MCP
@@ -54,7 +56,7 @@ docker compose exec app python -m backend.cli setup-code
 
 ## 4. 日报协议
 
-所有 section 必须出现，并在 data_quality 中逐一声明状态。空值不是 0。股票使用 market=SH/SZ/BJ + 六位字符串 code，不能丢前导零。明日观察 type=stock/sector/event。已核实的市场行情、持仓与板块记录须关联当日已核实数据源。来源包含 id、provider、tool、data_date、acquired_at、status。来源核验属于提供方声明，VPS 不独立查询行情。
+`report_type` 可选 `pre_market`、`intraday`、`post_market`，省略或使用 `daily_market` 归入盘后。所有 section 必须出现，并在 data_quality 中逐一声明状态。空值不是 0。股票使用 market=SH/SZ/BJ + 六位字符串 code，不能丢前导零。明日观察 type=stock/sector/event。已核实的市场行情、持仓与板块记录须关联当日已核实数据源。来源包含 id、provider、tool、data_date、acquired_at、status。来源核验属于提供方声明，VPS 不独立查询行情。
 
 建议字段（记录级完整类型将继续固化）：name、code、market、pct_change（百分数，例如 1.2 表示 1.2%）、close、amount_cny、quantity、cost_cny、market_value_cny、daily_pnl_cny、unrealized_pnl_cny、reason、trigger、invalidation、url、seats。金额明确单位，当前保存原始 JSON，不做未经验证的计算。
 补更提交完整报告，base_version 必须是最新版本，generated_at 必须更新，不能把已核实模块降为未核实。后端目前按模块而非字段保护版本，不自动合并部分报告。相同业务内容重复提交不产生新版本；生成时间和来源取得时间不影响内容哈希。

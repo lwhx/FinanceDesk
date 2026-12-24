@@ -170,6 +170,14 @@ def main():
         info = trial.get("structuredContent") or json.loads(trial["content"][0]["text"])
         assert info["version"] == 1 and info["report_url"].endswith("&test=1")
         assert not obj(WEB + "/api/v1/reports", opener=browser)
+        for n, kind in enumerate(("pre_market", "intraday", "post_market"), 22):
+            trial = rpc(mcp_token, "tools/call", {"name": "publish_daily_report",
+                        "arguments": {"report": {**payload, "report_type": kind}}}, n)
+            info = trial.get("structuredContent") or json.loads(trial["content"][0]["text"])
+            assert info["report_type"] == kind and info["is_test"] and info["version"] == 1
+            assert info["status"] == ("duplicate" if kind == "post_market" else "created")
+            assert "report_type=" + kind in info["report_url"]
+        assert not obj(WEB + "/api/v1/reports?report_type=all", opener=browser)
         # The same day's production archive still starts at V1 in this isolated CI database.
         payload.pop("is_test")
         for i, expected_status in enumerate(("created", "duplicate"), 2):
@@ -184,6 +192,8 @@ def main():
             assert data["status"] == expected_status and data["version"] == 1
             assert data["report_url"].endswith("&version=1")
 
+    archive = obj(WEB + "/api/v1/reports?test=true&report_type=all", opener=browser)
+    assert [r["report_type"] for r in archive] == ["post_market", "intraday", "pre_market"]
     assert len(obj(WEB + "/api/v1/reports?test=true", opener=browser)) == 1
     assert len(obj(WEB + "/api/v1/reports", opener=browser)) == 1
     detail = obj(WEB + "/api/v1/reports/" + day + "?version=1", opener=browser)

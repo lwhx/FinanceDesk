@@ -11,7 +11,7 @@
 | Actions 手动运行（main，输入 latest） | latest | 不创建 |
 | Actions 手动运行（main，输入与源码一致的 vX.Y.Z） | 对应版本标签 | 验证通过后创建 Git Tag 和 Release |
 
-手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.2.1）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
+手动操作：Actions → FinanceDesk Release → Run workflow，选择 main，输入 latest 或实际源码版本（例如 v0.3.0）。正式版本必须与 backend/__init__.py、frontend/package.json 一致；提交须属于 main 历史。手动发布由 Actions 使用 GITHUB_TOKEN 创建缺失的 Git Tag，无须本地 Git；GITHUB_TOKEN 创建的标签不会额外触发另一轮发布。已有 Git Tag 必须指向相同提交，不强制移动标签。
 
 原有 Git Tag 推送方式仍可使用。CI 通过后构建 linux/amd64、linux/arm64 候选镜像，以独立 build-提交SHA-运行ID-尝试次数 标签推送 GHCR，验证 manifest，并分别运行 AMD64 和 QEMU ARM64 候选容器检查依赖、迁移和备份。只有全部成功后才提升同一摘要到目标标签。latest 串行发布，提升前检查 main 是否仍为该提交，过期运行跳过提升；固定版本拒绝覆盖不同摘要。正式 Release 附部署压缩包和 SHA-256 校验文件，不额外更新 latest。
 
@@ -51,11 +51,11 @@ chmod 600 .env
 2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下列为首个预定版本的示例，须等对应 Release 实际创建后才能使用：
 
 ```sh
-docker pull ghcr.io/lwhx/financedesk:v0.2.1
-docker run --rm ghcr.io/lwhx/financedesk:v0.2.1 python -m backend.cli keygen
+docker pull ghcr.io/lwhx/financedesk:v0.3.0
+docker run --rm ghcr.io/lwhx/financedesk:v0.3.0 python -m backend.cli keygen
 ```
 
-把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.2.1`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
+把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v0.3.0`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
 
 3. 初始化宿主机目录权限并使用预构建镜像运行，不在 VPS 上编译：
 
@@ -84,6 +84,7 @@ docker compose ps
 ## 上线验收
 
 - 用实际账号核对 Web 登录、会话失效、原日报与版本链接，验证长历史的日期筛选及个股分页。
+- 按[三时段日报验收](MARKET_SESSIONS.md)核对盘前、盘中、盘后的版本隔离和告警开关。
 - 验证完整交易日历和真实日报投递；测试相同报告重复投递、补更冲突及已核实状态降级拒绝。
 - 在真实 WebDAV 目标验证 PUT/MOVE/GET、密文校验、独立恢复文件；离线保存加密密钥。
 - 配置实际 Server酱/Telegram 通道并接收测试通知（默认关闭外部发送）。

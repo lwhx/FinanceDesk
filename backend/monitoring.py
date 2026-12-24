@@ -10,13 +10,13 @@ from threading import Event,Thread,Lock
 from zoneinfo import ZoneInfo
 from sqlalchemy import select,insert,update,func
 from filelock import FileLock,Timeout
-from .report_spaces import live_reports as reports
+from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports as reports, storage_key
 from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
 from .notifications import CHANNELS,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
-from .settings import MONITOR_RULE_KEYS
+from .settings import MONITOR_RULE_KEYS, default_rules
 from .oauth_activity import checks as oauth_checks
 
 RETRY_SECONDS=900
@@ -35,10 +35,12 @@ class MonitorConfig:
     disk_used_pct: int=90
     min_free_mib: int=512
     daily_limit: int=5
-    rules: dict[str,bool]=field(default_factory=lambda:{k:True for k in MONITOR_RULE_KEYS})
+    rules: dict[str,bool]=field(default_factory=default_rules)
     notify_events: tuple[str,...]=MONITOR_RULE_KEYS
     timezone: str="Asia/Shanghai"
     mcp_enabled: bool=True
+    pre_market_deadline: clock=clock(9,15)
+    intraday_deadline: clock=clock(10,15)
 
     @classmethod
     def from_settings(cls, snap):
@@ -49,6 +51,8 @@ class MonitorConfig:
             enabled=mon.enabled,
             notify=noti.enabled,
             deadline=clock.fromisoformat(mon.report_deadline),
+            pre_market_deadline=clock.fromisoformat(mon.pre_market_deadline),
+            intraday_deadline=clock.fromisoformat(mon.intraday_deadline),
             disk_used_pct=mon.disk_used_pct,
             min_free_mib=mon.min_free_mib,
             daily_limit=noti.daily_limit,
@@ -94,43 +98,68 @@ def make_checks(conn,now,config,backup,disk,active):
             checks[key]=(kind,subject,"expired","规则已停用")
             return
         checks[key]=(kind,subject,state,message)
-    today=now.date()
-    due_day=today if now.time()>=config.deadline else today-timedelta(days=1)
-    days={due_day}
+    due = {}
+    for session, rule, deadline in (
+        ("pre_market", "pre_market_missing", config.pre_market_deadline),
+        ("intraday", "intraday_missing", config.intraday_deadline),
+        ("post_market", "report_missing", config.deadline),
+    ):
+        # Retain the existing calendar check even if the closing alert is off.
+        if session == "post_market" or config.rules.get(rule, False):
+            cutoff = now.date() if now.time() >= deadline else now.date() - timedelta(days=1)
+            due[rule] = (session, cutoff)
+    days = {day for _, day in due.values()}
     for row in active:
-        if row["kind"] in ("report_missing","calendar_missing"):
+        kind = row["kind"]
+        if kind in ("report_missing", "pre_market_missing", "intraday_missing", "calendar_missing"):
+            if kind != "calendar_missing" and kind not in due:
+                check(row["incident_key"], kind, row["subject"], "expired", "规则已停用")
+                continue
             try:
                 days.add(date.fromisoformat(row["subject"]))
             except ValueError:
                 pass
+    active_keys = {row["incident_key"] for row in active}
+    last_due = max(day for _, day in due.values())
     for day in sorted(days):
-        ds=day.isoformat()
-        keys=("calendar_missing:"+ds,"report_missing:"+ds)
-        if day>due_day or (due_day-day).days>=LOOKBACK_DAYS:
-            for kind,key in zip(("calendar_missing","report_missing"),keys):
-                check(key,kind,ds,"expired","超出监控窗口")
-            continue
-        is_open=conn.execute(select(calendar.c.is_open).where(calendar.c.trade_date==ds)).scalar_one_or_none()
-        exists=conn.execute(select(reports.c.latest_version).where(
-            reports.c.trade_date==ds,reports.c.report_type=="daily_market")).scalar_one_or_none() is not None
-        check(keys[0],"calendar_missing",ds,"active" if is_open not in (0,1) else "resolved",
-              ds+" 缺少已确认的开闭市日历")
-        missing="resolved" if exists or is_open==0 else "active" if is_open==1 else None
-        check(keys[1],"report_missing",ds,missing,ds+" 日报超过截止时间仍未归档")
-    # Check the last authenticated MCP attempt; all individual attempts remain in publish_logs.
-    last=conn.execute(select(logs.c.saved_at,logs.c.status).where(logs.c.source=="mcp",logs.c.is_test==0)
-                      .order_by(logs.c.id.desc()).limit(1)).mappings().one_or_none()
-    state="expired"
-    if last:
-        try:
-            age=now.timestamp()-datetime.fromisoformat(last["saved_at"]).timestamp()
-            if last["status"] in SUCCESS:
-                state="resolved"
-            elif 0<=age<86400:
-                state="active"
-        except (ValueError,TypeError):
-            pass
-    check("mcp_publish","mcp_publish","mcp",state,"最近一次已记录的 MCP 投递失败；请检查投递记录")
+        ds = day.isoformat()
+        calendar_key = "calendar_missing:" + ds
+        is_open = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == ds))
+        valid = 0 <= (last_due - day).days < LOOKBACK_DAYS
+        calendar_state = "active" if is_open not in (0, 1) else "resolved"
+        check(calendar_key, "calendar_missing", ds, calendar_state if valid else "expired",
+              ds + " 缺少已确认的开闭市日历")
+        for rule, (session, cutoff) in due.items():
+            key = rule + ":" + ds
+            # Revisit an unresolved calendar when its status becomes known.
+            if day != cutoff and key not in active_keys and calendar_key not in active_keys:
+                continue
+            if not 0 <= (cutoff - day).days < LOOKBACK_DAYS:
+                check(key, rule, ds, "expired", "超出监控窗口")
+                continue
+            archived = conn.scalar(select(reports.c.latest_version).where(
+                reports.c.trade_date == ds, reports.c.report_type == storage_key(session)))
+            missing = "resolved" if archived or is_open == 0 else "active" if is_open == 1 else None
+            check(key, rule, ds, missing, ds + " " + SESSION_NAMES[session] + "超过截止时间仍未归档")
+
+    # A successful delivery in another session must not mask an outstanding failure.
+    for session in (*SESSIONS, "unknown"):
+        last = conn.execute(select(logs.c.saved_at, logs.c.status).where(
+            logs.c.source == "mcp", logs.c.is_test == 0, logs.c.report_type == session
+        ).order_by(logs.c.id.desc()).limit(1)).mappings().first()
+        state = "expired"
+        if last:
+            try:
+                age = now.timestamp() - datetime.fromisoformat(last["saved_at"]).timestamp()
+                if last["status"] in SUCCESS:
+                    state = "resolved"
+                elif 0 <= age < 86400:
+                    state = "active"
+            except (ValueError, TypeError):
+                pass
+        key = "mcp_publish" if session == "post_market" else "mcp_publish:" + session
+        check(key, "mcp_publish", session, state,
+              SESSION_NAMES.get(session, "未知时段") + "最近一次 MCP 投递失败，请检查投递记录")
     for kind, status, message in oauth_checks(conn, now, config.mcp_enabled):
         check(kind, kind, "chatgpt", status, message)
     if disk is not None:
@@ -420,11 +449,14 @@ class Monitor:
                 batches.c.finished_at).order_by(batches.c.id.desc()).limit(50)).mappings()]
             channels={k:{"state":channel_states[k],"attempts_today":self.used_today(conn,k,now),
                          "daily_limit":cfg.daily_limit} for k in CHANNELS}
-            latest=conn.execute(select(reports.c.trade_date).where(reports.c.report_type=="daily_market")
-                 .order_by(reports.c.trade_date.desc()).limit(1)).scalar_one_or_none()
+            latest = {name:conn.scalar(select(func.max(reports.c.trade_date)).where(
+                reports.c.report_type == storage_key(name))) for name in SESSIONS}
         return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
+                "pre_market_deadline":cfg.pre_market_deadline.strftime("%H:%M"),
+                "intraday_deadline":cfg.intraday_deadline.strftime("%H:%M"),
                 "report_deadline":cfg.deadline.strftime("%H:%M"),"timezone":cfg.timezone,
                 "disk_used_threshold_pct":cfg.disk_used_pct,"min_free_mib":cfg.min_free_mib,
                 "rules":dict(cfg.rules),"notify_events":list(cfg.notify_events),
-                "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest,
+                "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest["post_market"],
+                "latest_by_session":latest,
                 "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}

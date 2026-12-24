@@ -50,7 +50,9 @@ logs = Table("publish_logs", metadata,
     Column("source", String(16), nullable=False, server_default="unknown"),
     Column("token_id", Integer, nullable=True),
     Column("token_name", String(100), nullable=True),
-    Column("is_test", Integer, nullable=False, server_default="0"))
+    Column("is_test", Integer, nullable=False, server_default="0"),
+    Column("report_type", String(32), nullable=False, server_default="post_market"))
+Index("ix_publish_session", logs.c.source, logs.c.is_test, logs.c.report_type, logs.c.id)
 Index("ix_publish_source_id", logs.c.source, logs.c.id)
 
 backup_runs = Table("backup_runs", metadata,

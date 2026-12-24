@@ -20,7 +20,7 @@ from .mcp_gateway import build_mcp_gateway
 from .mcp_tokens import resolve_app_bridge_token
 from .monitoring import Monitor
 from .oauth import OAuthError
-from .report_spaces import test_marker
+from .report_spaces import log_session, test_marker
 from .portfolio import LedgerError
 from .routers import auth_setup, oauth_api, research_api, settings_api
 from .routers.deps import AppContext
@@ -220,6 +220,7 @@ def create_app(
                             saved_at=datetime.now(SH).isoformat(),
                             trade_date="unknown",
                             status="rejected", is_test=int(test_marker(exc.body)),
+                            report_type=log_session(exc.body),
                             error_code="validation_failed",
                             source="mcp",
                             token_id=tid,

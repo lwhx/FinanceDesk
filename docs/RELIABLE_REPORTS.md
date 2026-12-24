@@ -1,5 +1,7 @@
 # FinanceDesk v0.2.1 日报投递与升级检查
 
+v0.3.0 起按[三时段日报](MARKET_SESSIONS.md)分别归档和去重。本文中的旧版迁移与写入限制仅作用于盘后时段。
+
 ## 从 v0.2.0 升级
 
 沿用原有部署参数、主密钥、Bearer Token 和 OAuth 连接。先按[升级指南](RELEASE.md)保留可恢复的离线备份和原镜像。应用启动时从 `0009_chatgpt_oauth` 升至 `0010_reliable_reports`，在数据库旁先生成一份 `.pre-0010-*.bak`。回滚时请恢复升级前的备份及配套版本。
