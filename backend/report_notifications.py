@@ -1,0 +1,109 @@
+"""Opt-in, transactional ServerChan report notices. Queue references, never report bodies."""
+import json
+import re
+import time
+from collections import Counter
+from datetime import date
+from decimal import Decimal
+from urllib.parse import urlencode
+
+from sqlalchemy import insert, select
+
+from .db import app_settings, notification_batches as batches
+from .notifications import NotificationError
+from .period_reports import daily_flow, percent, series_id
+from .report_spaces import SESSION_NAMES, SESSIONS, formal_versions, storage_key
+
+
+def queue_report(conn, day, session, version, origin):
+    # Called only after inserting a new formal version under BEGIN IMMEDIATE.
+    # Reading preferences in that same transaction also orders opt-outs against publication.
+    rows = dict(conn.execute(select(app_settings.c.key, app_settings.c.value).where(
+        app_settings.c.key.in_(("notify.enabled", "notify.report_sessions", "notify.report_updates",
+                                "notify.report_excerpt")), app_settings.c.is_secret == 0)).all())
+    if rows.get("notify.enabled") != "true" or (version > 1 and rows.get("notify.report_updates") != "true"):
+        return
+    try:
+        selected = json.loads(rows.get("notify.report_sessions", "[]"))
+    except ValueError:
+        return
+    if not isinstance(selected, list) or session not in selected or any(s not in SESSIONS for s in selected):
+        return
+    if not conn.scalar(select(app_settings.c.is_secret).where(
+            app_settings.c.key == "notify.serverchan_sendkey", app_settings.c.value != "")):
+        return
+    ref = dict(trade_date=day, report_type=session, version=version, origin=origin,
+               excerpt=rows.get("notify.report_excerpt") == "true")
+    ts = int(time.time())
+    conn.execute(insert(batches).values(channel="serverchan", kind="report", incident_ids="[]",
+        message=json.dumps(ref), status="pending", created_at=ts, next_attempt=ts, attempts=0))
+
+
+def report_ref(message):
+    """Only validated date, session and version may appear in the admin log."""
+    try:
+        ref = json.loads(message)
+        day, session, version = ref["trade_date"], ref["report_type"], ref["version"]
+        if (date.fromisoformat(day).isoformat() == day and session in SESSIONS
+                and type(version) is int and version > 0):
+            return dict(trade_date=day, report_type=session, version=version)
+    except (TypeError, KeyError, ValueError):
+        pass
+    return {}
+
+
+def market_lines(payload, day):
+    quality = payload["data_quality"]
+    lines = []
+    for key, name in (("market_indices", "指数"), ("sector_rankings", "板块")):
+        if quality[key]["status"] != "verified":
+            continue
+        rows = payload[key]
+        ids = [series_id(row, key) for row in rows]
+        counts = Counter(ids)
+        changes = [percent(row.get("pct_change")) for ident, row in zip(ids, rows)
+                   if ident and counts[ident] == 1 and row.get("trade_date", day) == day]
+        valid = [v for v in changes if v is not None]
+        if valid:
+            lines.append(f"报告所列{name} · 涨 {sum(x > 0 for x in valid)}，平 {valid.count(0)}，跌 {sum(x < 0 for x in valid)}")
+    flow = daily_flow({"payload": payload, "trade_date": day})
+    if flow["turnover_cny"] is not None:
+        amount = Decimal(flow["turnover_cny"])
+        lines.append("报告成交额 · " + (f"{amount / 100000000:,.2f} 亿元" if amount >= 100000000 else f"{amount:,.2f} 元"))
+    return lines
+
+
+def render_report(engine, message, settings):
+    ref = report_ref(message)
+    if not ref:
+        raise NotificationError("report_unavailable")
+    session, day, version = ref["report_type"], ref["trade_date"], ref["version"]
+    if session not in settings.report_sessions or (version > 1 and not settings.report_updates):
+        raise NotificationError("settings_changed")
+    with engine.connect() as conn:
+        raw = conn.scalar(select(formal_versions.c.payload).where(
+            formal_versions.c.trade_date == day, formal_versions.c.report_type == storage_key(session),
+            formal_versions.c.version == version))
+    if not raw:
+        raise NotificationError("report_unavailable")
+    payload = json.loads(raw)
+    title = f"{day} {SESSION_NAMES[session]} V{version} 已" + ("更新" if version > 1 else "发布")
+    lines = [title]
+    data = json.loads(message)
+    summary = payload["market_summary"].get("conclusion")
+    if (settings.report_excerpt and data.get("excerpt") is True and isinstance(summary, str)
+            and payload["data_quality"]["market_summary"]["status"] == "verified"):
+        # Never turn report-supplied markup or URLs into actions in a push client.
+        excerpt = " ".join(summary.split())
+        # Decimal prices can contain dots. Skip links, markup and credential-like strings.
+        check = re.sub(r"(?<=\d)\.(?=\d)", "", excerpt)
+        if excerpt and not re.search(r"[:/@.<>\[\]`\\]|(?:SCT|scx-|Bearer |sk-)", check, re.I):
+            lines.append("市场摘要 · " + excerpt[:120] + ("…" if len(excerpt) > 120 else ""))
+    lines.extend(market_lines(payload, day))
+    counts = Counter(x["status"] for x in payload["data_quality"].values())
+    lines.append(f"已核实 {counts['verified']} 个模块 · 部分核实 {counts['partial']} 个 · 待补 {counts['pending']} 个")
+    origin = data.get("origin", "")
+    if isinstance(origin, str) and re.fullmatch(r"https?://(?:[\w.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", origin):
+        query = urlencode(dict(date=day, report_type=session, version=version, view="review"))
+        lines.append(f"[登录查看报告详情]({origin}/?{query})")
+    return title, "\n\n".join(lines)

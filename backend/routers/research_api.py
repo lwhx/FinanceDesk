@@ -61,7 +61,7 @@ class McpAuthorizeInput(BaseModel):
 
 def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False):
     try:
-        return publish(
+        result = publish(
             ctx.engine,
             body,
             ctx.current_origin(),
@@ -69,6 +69,8 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             token_id=token_id,
             token_name=token_name,
         )
+        ctx.monitor.after_publish(result)
+        return result
     except OperationalError:
         return JSONResponse(
             {"success": False, "status": "error", "error_code": "database_unavailable", "retryable": True},

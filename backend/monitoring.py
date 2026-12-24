@@ -8,7 +8,7 @@ from datetime import date,datetime,time as clock,timedelta,timezone
 from pathlib import Path
 from threading import Event,Thread,Lock
 from zoneinfo import ZoneInfo
-from sqlalchemy import select,insert,update,func
+from sqlalchemy import select,insert,update,func,case
 from filelock import FileLock,Timeout
 from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports as reports, storage_key
 from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
@@ -18,6 +18,7 @@ from .notifications import CHANNELS,destinations,destinations_from_values,send_n
 from .portfolio import LedgerError
 from .settings import MONITOR_RULE_KEYS, default_rules
 from .oauth_activity import checks as oauth_checks
+from .report_notifications import render_report, report_ref
 
 RETRY_SECONDS=900
 MAX_ATTEMPTS=3
@@ -37,6 +38,9 @@ class MonitorConfig:
     daily_limit: int=5
     rules: dict[str,bool]=field(default_factory=default_rules)
     notify_events: tuple[str,...]=MONITOR_RULE_KEYS
+    report_sessions: tuple[str,...]=()
+    report_updates: bool=False
+    report_excerpt: bool=False
     timezone: str="Asia/Shanghai"
     mcp_enabled: bool=True
     pre_market_deadline: clock=clock(9,15)
@@ -58,6 +62,9 @@ class MonitorConfig:
             daily_limit=noti.daily_limit,
             rules=dict(mon.rules),
             notify_events=tuple(noti.events),
+            report_sessions=noti.report_sessions,
+            report_updates=noti.report_updates,
+            report_excerpt=noti.report_excerpt,
             timezone=tz,
             mcp_enabled=snap.mcp.enabled,
         )
@@ -252,9 +259,9 @@ class Monitor:
                 self.config=MonitorConfig()
                 self.config_error="invalid_monitor_config"
             if channels is None:
-                self.channels,self.channel_states=destinations(self.config.enabled and self.config.notify)
+                self.channels,self.channel_states=destinations(self.config.notify)
             else:
-                self.channels=channels if self.config.enabled and self.config.notify else {}
+                self.channels=channels if self.config.notify else {}
                 self.channel_states={k:"configured" if k in self.channels else "disabled" for k in CHANNELS}
         self.sender=sender or send_notification
         self.directory=Path(engine.url.database).resolve().parent
@@ -274,13 +281,13 @@ class Monitor:
         new_cfg=MonitorConfig.from_settings(snap)
         if self._explicit_channels is None:
             new_channels,new_states=destinations_from_values(
-                new_cfg.enabled and new_cfg.notify,
+                new_cfg.notify,
                 snap.notify.serverchan_sendkey,
                 snap.notify.telegram_bot_token,
                 snap.notify.telegram_chat_id,
             )
         else:
-            new_channels=self._explicit_channels if new_cfg.enabled and new_cfg.notify else {}
+            new_channels=self._explicit_channels if new_cfg.notify else {}
             new_states={k:"configured" if k in new_channels else "disabled" for k in CHANNELS}
         try:
             new_tz=ZoneInfo(new_cfg.timezone)
@@ -301,7 +308,7 @@ class Monitor:
             return self.config,dict(self.channels),dict(self.channel_states),self.site_name,self.tz
 
     def start(self):
-        if (self.settings_store is not None or self.config.enabled) and self.thread is None:
+        if (self.settings_store is not None or self.config.enabled or self.config.notify) and self.thread is None:
             self.thread=Thread(target=self.loop,daemon=True,name="system-monitor")
             self.thread.start()
 
@@ -322,6 +329,13 @@ class Monitor:
                     self.last_error="monitor_check_failed"
             self.wake.wait(60)
             self.wake.clear()
+
+    def after_publish(self, result):
+        # Wake only after the archive transaction has committed. The durable queue
+        # also drains on the next regular check after a process restart.
+        if (result.get("status") in ("created", "updated") and not result.get("is_test")
+                and result.get("report_type") in self.config.report_sessions):
+            self.wake.set()
 
     def enqueue(self,conn,channel,kind,ids,message,ts):
         return conn.execute(insert(batches).values(channel=channel,kind=kind,
@@ -382,14 +396,15 @@ class Monitor:
         return conn.execute(select(func.count()).select_from(attempts).where(
             attempts.c.channel==channel,attempts.c.attempted_at>=day_start(now))).scalar_one()
 
-    def reserve(self,channel,now):
+    def reserve(self,channel,now,allow_alerts=True):
         ts=int(now.timestamp())
         with self.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
             if self.used_today(conn,channel,now)>=self.config.daily_limit:
                 return None
+            kinds=("test","report","alert") if self.config.enabled and allow_alerts else ("test","report")
             row=conn.execute(select(batches).where(batches.c.channel==channel,batches.c.status=="pending",
-                batches.c.next_attempt<=ts,batches.c.attempts<MAX_ATTEMPTS,
+                batches.c.kind.in_(kinds), batches.c.next_attempt<=ts,batches.c.attempts<MAX_ATTEMPTS,
                 batches.c.created_at>ts-QUEUE_TTL).order_by(
                     # An explicit user test should not wait behind old automatic messages.
                     (batches.c.kind=="test").desc(),batches.c.id).limit(1)).mappings().one_or_none()
@@ -402,51 +417,83 @@ class Monitor:
                 status="sending")).inserted_primary_key[0]
             return row,attempt_id
 
-    def deliver(self,channel,now):
-        _,channels,_,site_name,_=self._runtime()
+    def deliver(self,channel,now,allow_alerts=True):
+        cfg,channels,_,site_name,_=self._runtime()
         dest=channels.get(channel)
         if dest is None:
             return
-        reservation=self.reserve(channel,now)
+        reservation=self.reserve(channel,now,allow_alerts)
         if reservation is None:
             return
         row,attempt_id=reservation
+        delay=RETRY_SECONDS
         try:
-            self.sender(dest,site_name+" 测试通知" if row["kind"]=="test" else site_name+" 异常提醒",row["message"])
+            if row["kind"] == "report":
+                if channel != "serverchan":
+                    raise NotificationError("unknown_notification_channel")
+                title, message = render_report(self.engine, row["message"], cfg)
+            else:
+                title = "测试通知" if row["kind"] == "test" else "异常提醒"
+                message = row["message"]
+            # A settings update can invalidate a reservation while a report is being read.
+            current, routes, _, _, _ = self._runtime()
+            if routes.get(channel) != dest or (row["kind"] == "report" and (
+                    current.report_sessions != cfg.report_sessions or current.report_updates != cfg.report_updates
+                    or current.report_excerpt != cfg.report_excerpt)):
+                raise NotificationError("settings_changed")
+            self.sender(dest, site_name + " " + title, message)
             code,retryable=None,False
         except NotificationError as exc:
             code,retryable=exc.code,exc.retryable
+            delay=max(delay,exc.retry_after)
         except Exception:
             code,retryable="notification_internal_error",False
         ts=int(now.timestamp())
-        retry=bool(code and retryable and row["attempts"]<MAX_ATTEMPTS and ts-row["created_at"]+RETRY_SECONDS<QUEUE_TTL)
+        retry=bool(code and retryable and row["attempts"]<MAX_ATTEMPTS and ts-row["created_at"]+delay<QUEUE_TTL)
         with self.engine.begin() as conn:
-            conn.execute(update(attempts).where(attempts.c.id==attempt_id)
+            conn.execute(update(attempts).where(attempts.c.id==attempt_id, attempts.c.status=="sending")
                 .values(status="accepted" if code is None else "failed",error_code=code))
-            conn.execute(update(batches).where(batches.c.id==row["id"]).values(
+            conn.execute(update(batches).where(batches.c.id==row["id"], batches.c.status=="sending").values(
                 status="pending" if retry else "accepted" if code is None else "failed",
-                last_error=code,next_attempt=ts+RETRY_SECONDS,finished_at=None if retry else ts))
+                last_error=code,next_attempt=ts+delay,finished_at=None if retry else ts))
+
+        # Multiple simultaneous publications may have shared one wake-up.
+        # Recheck immediately after a send, still respecting daily limits and retry times.
+        self.wake.set()
 
     def tick(self,now=None):
         cfg,channels,_,_,tz=self._runtime()
-        if not cfg.enabled:
+        if not cfg.enabled and not channels:
             return
         now=now or stamp(tz)
         with self.file_lock:
             with self.engine.begin() as conn:
                 self.recover(conn,int(now.timestamp()))
-            self.refresh_incidents(now)
+            allow_alerts = cfg.enabled
+            if cfg.enabled:
+                try:
+                    self.refresh_incidents(now)
+                except Exception:
+                    # A failed health check must neither send stale alerts nor block
+                    # an independent test or a committed report notification.
+                    with self.guard:
+                        self.last_error="monitor_check_failed"
+                    allow_alerts = False
             for channel in channels:
                 if self.stop_event.is_set():
                     break
-                self.deliver(channel,now)
+                self.deliver(channel,now,allow_alerts)
 
     def request_test(self,channel,now=None):
         cfg,channels,_,site_name,tz=self._runtime()
         if channel not in CHANNELS:
             raise LedgerError("unknown_notification_channel",422)
-        if channel not in channels or not self.thread or not self.thread.is_alive():
+        if not cfg.notify:
+            raise LedgerError("notifications_disabled")
+        if channel not in channels:
             raise LedgerError("notification_not_configured")
+        if not self.thread or not self.thread.is_alive():
+            raise LedgerError("notification_worker_unavailable")
         now=now or stamp(tz)
         ts=int(now.timestamp())
         with self.engine.begin() as conn:
@@ -473,12 +520,25 @@ class Monitor:
             # Explicit projection excludes queue contents and recipient credentials.
             notification_rows=[dict(r) for r in conn.execute(select(batches.c.id,batches.c.channel,batches.c.kind,
                 batches.c.status,batches.c.created_at,batches.c.attempts,batches.c.next_attempt,batches.c.last_error,
-                batches.c.finished_at).order_by(batches.c.id.desc()).limit(50)).mappings()]
-            channels={k:{"state":channel_states[k],"attempts_today":self.used_today(conn,k,now),
-                         "daily_limit":cfg.daily_limit} for k in CHANNELS}
+                batches.c.finished_at,case((batches.c.kind=="report", batches.c.message)).label("reference")
+                ).order_by(batches.c.id.desc()).limit(50)).mappings()]
+            for row in notification_rows:
+                reference = row.pop("reference")
+                if reference:
+                    row.update(report_ref(reference))
+            channels={}
+            ts=int(now.timestamp())
+            for k in CHANNELS:
+                last_test=conn.execute(select(batches.c.created_at,batches.c.status).where(
+                    batches.c.channel==k,batches.c.kind=="test").order_by(batches.c.id.desc()).limit(1)).first()
+                channels[k]={"state":channel_states[k],"attempts_today":self.used_today(conn,k,now),
+                    "daily_limit":cfg.daily_limit,
+                    "test_pending":bool(last_test and last_test.status in ("pending","sending")),
+                    "test_available_at":last_test.created_at+300 if last_test and last_test.created_at+300>ts else None}
             latest = {name:conn.scalar(select(func.max(reports.c.trade_date)).where(
                 reports.c.report_type == storage_key(name))) for name in SESSIONS}
         return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
+                "worker_running":bool(self.thread and self.thread.is_alive()),
                 "pre_market_deadline":cfg.pre_market_deadline.strftime("%H:%M"),
                 "intraday_deadline":cfg.intraday_deadline.strftime("%H:%M"),
                 "report_deadline":cfg.deadline.strftime("%H:%M"),"timezone":cfg.timezone,

@@ -25,6 +25,8 @@ from .db import (
     sessions,
 )
 from .security import password_hash, token_hash
+from .notifications import SERVERCHAN_TURBO_RE, SERVERCHAN_APP_RE, SERVERCHAN_MAX_RE
+from .report_spaces import SESSIONS
 
 MONITOR_RULE_KEYS = (
     "report_missing",
@@ -74,8 +76,6 @@ SECRET_KEYS = frozenset({
     "notify.telegram_chat_id",
 })
 
-SERVERCHAN_TURBO_RE = re.compile(r"SCT[A-Za-z0-9]{8,200}")
-SERVERCHAN_APP_RE = re.compile(r"sctp([0-9]{1,18})t[A-Za-z0-9]{8,200}")
 TELEGRAM_TOKEN_RE = re.compile(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,150}")
 TELEGRAM_CHAT_RE = re.compile(r"-?[0-9]{1,20}")
 HHMM_RE = re.compile(r"[0-9]{2}:[0-9]{2}")
@@ -252,7 +252,7 @@ def validate_serverchan_key(value: str) -> str:
     text = value.strip()
     if not text:
         return ""
-    if not (SERVERCHAN_TURBO_RE.fullmatch(text) or SERVERCHAN_APP_RE.fullmatch(text)):
+    if not (SERVERCHAN_TURBO_RE.fullmatch(text) or SERVERCHAN_APP_RE.fullmatch(text) or SERVERCHAN_MAX_RE.fullmatch(text)):
         raise SettingsError("invalid_serverchan_sendkey")
     return text
 
@@ -296,6 +296,12 @@ def validate_rules_map(value: Any) -> dict[str, bool]:
             raise SettingsError("invalid_monitor_rules")
         result[k] = v
     return result
+
+
+def validate_report_sessions(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(item not in SESSIONS for item in value):
+        raise SettingsError("invalid_report_sessions")
+    return tuple(session for session in SESSIONS if session in value)
 
 
 def validate_events_list(value: Any) -> list[str]:
@@ -346,6 +352,9 @@ class NotifySettings:
     telegram_chat_id: str = field(default="", repr=False)
     daily_limit: int = 5
     events: tuple[str, ...] = MONITOR_RULE_KEYS
+    report_sessions: tuple[str, ...] = ()
+    report_updates: bool = False
+    report_excerpt: bool = False
 
 
 @dataclass(frozen=True)
@@ -461,6 +470,10 @@ class SettingsStore:
             events = tuple(validate_events_list(events_raw)) if events_raw is not None else MONITOR_RULE_KEYS
         except SettingsError:
             events = MONITOR_RULE_KEYS
+        try:
+            report_sessions = validate_report_sessions(raw.get("notify.report_sessions", []))
+        except SettingsError:
+            report_sessions = ()
         notify = NotifySettings(
             enabled=bool(raw.get("notify.enabled", False)),
             serverchan_sendkey=str(raw.get("notify.serverchan_sendkey", "") or ""),
@@ -468,6 +481,9 @@ class SettingsStore:
             telegram_chat_id=str(raw.get("notify.telegram_chat_id", "") or ""),
             daily_limit=int(raw.get("notify.daily_limit", 5)),
             events=events,
+            report_sessions=report_sessions,
+            report_updates=raw.get("notify.report_updates") is True,
+            report_excerpt=raw.get("notify.report_excerpt") is True,
         )
         rules_raw = raw.get("monitor.rules")
         try:
@@ -772,6 +788,9 @@ class SettingsStore:
             "telegram_configured": bool(n.telegram_bot_token and n.telegram_chat_id),
             "daily_limit": n.daily_limit,
             "events": list(n.events),
+            "report_sessions": list(n.report_sessions),
+            "report_updates": n.report_updates,
+            "report_excerpt": n.report_excerpt,
         }
 
     def update_notify(
@@ -785,6 +804,9 @@ class SettingsStore:
         clear_telegram: bool = False,
         daily_limit: int | None = None,
         events: list[str] | None = None,
+        report_sessions: list[str] | None = None,
+        report_updates: bool | None = None,
+        report_excerpt: bool | None = None,
     ) -> dict[str, Any]:
         current = self.snapshot().notify
         new_enabled = current.enabled if enabled is None else enabled
@@ -821,6 +843,11 @@ class SettingsStore:
 
         new_events = list(current.events) if events is None else validate_events_list(events)
 
+        selected = current.report_sessions if report_sessions is None else validate_report_sessions(report_sessions)
+        revisions = current.report_updates if report_updates is None else report_updates
+        excerpt = current.report_excerpt if report_excerpt is None else report_excerpt
+        if not isinstance(revisions, bool) or not isinstance(excerpt, bool):
+            raise SettingsError("invalid_report_sessions")
         changed_channels: list[str] = []
         if current.serverchan_sendkey != new_sc or (current.enabled and not new_enabled):
             changed_channels.append("serverchan")
@@ -842,6 +869,9 @@ class SettingsStore:
                     "notify.telegram_chat_id": new_tg_chat,
                     "notify.daily_limit": new_limit,
                     "notify.events": new_events,
+                    "notify.report_sessions": list(selected),
+                    "notify.report_updates": revisions,
+                    "notify.report_excerpt": excerpt,
                 },
             )
             # 安全失效受配置变更影响的旧待发通知队列，避免用旧凭据或过期事件摘要继续投递
@@ -850,6 +880,18 @@ class SettingsStore:
                 conds.append(notification_batches.c.channel.in_(changed_channels))
             if events_changed:
                 conds.append(notification_batches.c.kind == "alert")
+            # Cancel only unsubscribed reports. Adding a session must not drop unrelated notices.
+            if set(current.report_sessions) - set(selected) or (current.report_updates and not revisions):
+                from .report_notifications import report_ref
+                rows = conn.execute(select(notification_batches.c.id, notification_batches.c.message).where(
+                    notification_batches.c.kind == "report", notification_batches.c.status.in_(("pending", "sending"))))
+                cancelled = []
+                for batch_id, message in rows:
+                    ref = report_ref(message)
+                    if ref.get("report_type") not in selected or (ref["version"] > 1 and not revisions):
+                        cancelled.append(batch_id)
+                if cancelled:
+                    conds.append(notification_batches.c.id.in_(cancelled))
             if conds:
                 ts_now = int(datetime.now(timezone.utc).timestamp())
                 criteria = (

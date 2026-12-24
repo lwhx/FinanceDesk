@@ -125,6 +125,7 @@ async function loadDetail(){
       detail.value=data;version.value=String(data.version)
       url.set('version',String(data.version))
     }else version.value=''
+    if(menu.value==='review')url.set('view','review')
     if(menu.value!=='test')history.replaceState(null,'','?'+url)
   }catch(e){if(seq===reportRequest)fail(e)}
   finally{if(seq===reportRequest)reportBusy.value=false}
@@ -145,6 +146,7 @@ function loadLinkedReport(){
     return loadReports()
   }
   const day=q.get('date')||undefined
+  if(day && q.get('view')==='review')menu.value='review'
   return loadReports(day,day?q.get('version')||undefined:undefined,
     day||q.has('report_type')?sessionInfo(q.get('report_type')).id:undefined)
 }

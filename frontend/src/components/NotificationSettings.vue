@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock } from '../monitor'
+import { sessions } from '../marketSessions'
 
 const EVENT_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -27,6 +28,9 @@ interface NotifyForm {
   telegram_configured: boolean
   daily_limit: number
   events: string[]
+  report_sessions: string[]
+  report_updates: boolean
+  report_excerpt: boolean
 }
 
 const form = ref<NotifyForm>({
@@ -37,6 +41,7 @@ const form = ref<NotifyForm>({
   telegram_configured: false,
   daily_limit: 5,
   events: Object.keys(EVENT_LABELS),
+  report_sessions: [], report_updates: false, report_excerpt: false,
 })
 
 const sendkey = ref('')
@@ -46,13 +51,24 @@ const tgChatId = ref('')
 const clearTelegram = ref(false)
 
 const monitorData = ref<MonitorStatus | null>(null)
+const loaded = ref(false)
+const saved = ref('')
 const saving = ref(false)
+const dirty = computed(() => JSON.stringify(form.value)!==saved.value || !!sendkey.value.trim()
+  || !!tgToken.value.trim() || !!tgChatId.value.trim() || clearServerchan.value || clearTelegram.value)
+const refreshError = ref('')
+const testId = ref<number>()
+const currentTest = computed(() => monitorData.value?.notifications.find(n => n.id===testId.value))
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+let sequence=0
+let disposed=false
 const testing = ref('')
 const error = ref('')
 const notice = ref('')
 
 const errorLabels: Record<string, string> = {
-  invalid_serverchan_sendkey: 'Server酱 SendKey 格式不正确（须为 SCT... 或 sctp...t...）',
+  invalid_serverchan_sendkey: 'Server酱 SendKey 格式不正确（支持 SCT、sctp 和 scx-）',
+  invalid_report_sessions: '请重新选择报告时段。',
   invalid_telegram_bot_token: 'Telegram Bot Token 格式不正确',
   invalid_telegram_chat_id: 'Telegram Chat ID 必须为数字 ID（群组可带负号）',
   incomplete_telegram_config: 'Telegram Bot Token 与 Chat ID 必须同时配置',
@@ -72,10 +88,42 @@ async function load() {
       api<MonitorStatus>('/monitor'),
     ])
     form.value = cfg
+    saved.value = JSON.stringify(cfg)
+    loaded.value = true
     monitorData.value = mon
+    scheduleRefresh()
   } catch (e) {
     error.value = fmtErr(e, '加载消息通知配置失败')
   }
+}
+
+function scheduleRefresh() {
+  clearTimeout(pollTimer)
+  if(disposed)return
+  const pending=monitorData.value?.notifications.some(row => row.status==='sending' ||
+    (row.status==='pending' && !row.attempts))
+  pollTimer=setTimeout(() => void refresh(),pending && !refreshError.value ? 2500 : 15000)
+}
+
+async function refresh() {
+  const id=++sequence
+  clearTimeout(pollTimer)
+  try {
+    const next=await api<MonitorStatus>('/monitor')
+    if(disposed||id!==sequence)return
+    monitorData.value=next
+    refreshError.value=''
+  } catch(e) {
+    if(!disposed&&id===sequence)refreshError.value=fmtErr(e,'状态刷新失败')
+  } finally {
+    if(id===sequence)scheduleRefresh()
+  }
+}
+
+function blocked(channel:string) {
+  if(!loaded.value) return '正在读取配置'
+  if(dirty.value) return '请先保存更改，再测试当前配置'
+  return testBlock(monitorData.value,channel)
 }
 
 function toggleEvent(key: string, checked: boolean) {
@@ -86,13 +134,17 @@ function toggleEvent(key: string, checked: boolean) {
 }
 
 async function save() {
+  if(saving.value || !loaded.value)return
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
     const payload: Record<string, unknown> = {
       enabled: form.value.enabled,
-      daily_limit: Number(form.value.daily_limit) || 5,
+      daily_limit: Number(form.value.daily_limit),
+      report_sessions: form.value.report_sessions,
+      report_updates: form.value.report_updates,
+      report_excerpt: form.value.report_excerpt,
       events: form.value.events,
       clear_serverchan: clearServerchan.value,
       clear_telegram: clearTelegram.value,
@@ -101,13 +153,15 @@ async function save() {
     if (tgToken.value.trim()) payload.telegram_bot_token = tgToken.value.trim()
     if (tgChatId.value.trim()) payload.telegram_chat_id = tgChatId.value.trim()
     form.value = await apiPut<NotifyForm>('/settings/notifications', payload)
+    saved.value = JSON.stringify(form.value)
+    testId.value=undefined
     sendkey.value = ''
     tgToken.value = ''
     tgChatId.value = ''
     clearServerchan.value = false
     clearTelegram.value = false
     notice.value = '消息通知配置已保存并即时生效。'
-    monitorData.value = await api<MonitorStatus>('/monitor')
+    await refresh()
   } catch (e) {
     error.value = fmtErr(e, '保存通知配置失败')
   } finally {
@@ -116,35 +170,47 @@ async function save() {
 }
 
 async function sendTest(channel: string) {
+  if(testing.value || saving.value || blocked(channel))return
+  testId.value=undefined
   testing.value = channel
   error.value = ''
   notice.value = ''
   try {
-    await api('/monitor/test/' + encodeURIComponent(channel), {})
-    notice.value = '测试消息已入队，请稍后刷新下方投递记录。'
-    monitorData.value = await api<MonitorStatus>('/monitor')
+    const response=await api<{id:number}>('/monitor/test/' + encodeURIComponent(channel), {})
+    testId.value=response.id
+    await refresh()
   } catch (e) {
     error.value = fmtErr(e, '测试消息发送失败')
+    await refresh()
   } finally {
     testing.value = ''
   }
 }
 
 onMounted(() => void load())
+onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
 </script>
 
 <template>
   <n-alert v-if="error" type="error" closable @close="error = ''">{{ error }}</n-alert>
   <n-alert v-if="notice" type="success" closable @close="notice = ''">{{ notice }}</n-alert>
 
-  <n-card title="消息通知配置" class="panel">
+  <n-alert v-if="refreshError" type="warning">投递状态可能已过期。{{refreshError}}</n-alert>
+  <n-alert v-if="testId" :type="currentTest?.status==='accepted'?'success':currentTest?.status==='failed'?'error':'info'">
+    测试 #{{testId}} · {{currentTest ? stateLabels[currentTest.status] : '已入队，正在查询结果'}}
+    <span v-if="currentTest?.last_error"> · {{errorLabel(currentTest.last_error)}}</span>
+    <span v-if="currentTest?.status==='accepted'">。请在微信或 App 确认是否收到。</span>
+  </n-alert>
+  <n-button v-if="!loaded && error" @click="load">重新加载</n-button>
+  <n-card v-if="loaded" title="消息通知配置" class="panel">
     <template #header-extra>
-      <n-tag size="small" :type="form.enabled ? 'success' : 'default'">{{ form.enabled ? '已启用' : '已停用' }}</n-tag>
+      <n-tag size="small" :type="dirty ? 'warning' : form.enabled ? 'success' : 'default'">{{ dirty ? '有未保存的更改' : form.enabled ? '已启用' : '已停用' }}</n-tag>
     </template>
-    <form class="form-grid" @submit.prevent="save">
+    <form @submit.prevent="save">
+      <fieldset class="form-grid" :disabled="saving || !!testing">
       <label class="toggle-row">
         <input type="checkbox" v-model="form.enabled" />
-        <span>启用外发告警通知（仅在检测到新异常时合并推送，不推送正常状态）</span>
+        <span>启用外发通知</span>
       </label>
 
       <div class="two-col">
@@ -152,18 +218,20 @@ onMounted(() => void load())
           <div class="row-head">
             <strong>Server酱</strong>
             <n-tag size="small" :type="form.serverchan_configured ? 'success' : 'default'">
-              {{ form.serverchan_configured ? '已配置' : '未配置' }}
+              {{ form.serverchan_configured ? '已保存凭据' : '未配置' }}
             </n-tag>
           </div>
           <div class="field">
             <label>SendKey <span class="muted small">{{ form.serverchan_configured ? '（已加密保存，留空不变）' : '' }}</span></label>
-            <n-input type="password" v-model:value="sendkey" show-password-on="click" placeholder="SCT... 或 sctp...t..." />
+            <n-input type="password" v-model:value="sendkey" show-password-on="click" :disabled="clearServerchan" :input-props="{autocomplete:'new-password','aria-label':'Server酱 SendKey'}" placeholder="SCT…、sctp… 或 scx-…" />
             <label v-if="form.serverchan_configured" class="small muted">
               <input type="checkbox" v-model="clearServerchan" /> 清除 Server酱凭据
             </label>
           </div>
           <div>
-            <n-button size="tiny" :loading="testing === 'serverchan'" :disabled="!form.enabled || !form.serverchan_configured" @click="sendTest('serverchan')">发送测试消息</n-button>
+            <div class="usage" v-if="monitorData">今日请求 {{ monitorData.channels.serverchan.attempts_today }} / {{ monitorData.channels.serverchan.daily_limit }}</div>
+            <n-button size="small" :loading="testing === 'serverchan'" :disabled="!!blocked('serverchan')" @click="sendTest('serverchan')">发送测试消息</n-button>
+            <p class="muted small" v-if="blocked('serverchan')">{{blocked('serverchan')}}</p>
           </div>
         </div>
 
@@ -186,7 +254,9 @@ onMounted(() => void load())
             </label>
           </div>
           <div>
-            <n-button size="tiny" :loading="testing === 'telegram'" :disabled="!form.enabled || !form.telegram_configured" @click="sendTest('telegram')">发送测试消息</n-button>
+            <div class="usage" v-if="monitorData">今日请求 {{ monitorData.channels.telegram.attempts_today }} / {{ monitorData.channels.telegram.daily_limit }}</div>
+            <n-button size="small" :loading="testing === 'telegram'" :disabled="!!blocked('telegram')" @click="sendTest('telegram')">发送测试消息</n-button>
+            <p class="muted small" v-if="blocked('telegram')">{{blocked('telegram')}}</p>
           </div>
         </div>
       </div>
@@ -196,10 +266,27 @@ onMounted(() => void load())
         <input class="num-input" style="max-width:160px" type="number" min="1" max="100" v-model.number="form.daily_limit" />
       </div>
 
-      <div class="field">
-        <label>触发推送的通知事件</label>
+      <section class="subscriptions">
+        <strong>报告发布通知 · 仅 Server酱</strong>
         <div class="events-grid">
-          <label v-for="(label, key) in EVENT_LABELS" :key="key" class="event-check">
+          <label v-for="s in sessions" :key="s.id" class="event-check">
+            <input type="checkbox" v-model="form.report_sessions" :value="s.id" />
+            {{ s.title }}发布
+          </label>
+        </div>
+        <label class="event-check"><input type="checkbox" v-model="form.report_updates" />所选报告更新版本时也通知</label>
+        <label class="event-check"><input type="checkbox" v-model="form.report_excerpt" />附上已核实的市场结论（最多 120 字）</label>
+        <p class="muted small">正式报告归档后发送市场统计和登录链接。预检、测试、重复提交均不推送。请核对站点访问地址，启用结论前请确认文字适合外发。</p>
+        <n-alert v-if="form.report_sessions.length && !form.enabled" type="warning">请打开「启用外发通知」后保存。</n-alert>
+        <n-alert v-else-if="form.report_sessions.length && (clearServerchan || (!form.serverchan_configured && !sendkey.trim()))" type="warning">请填写 Server酱 SendKey，Telegram 不会收到报告内容。</n-alert>
+        <n-alert v-if="form.report_sessions.length>form.daily_limit" type="warning">本地每日上限低于所选时段数，超限消息会延后发送。</n-alert>
+      </section>
+      <div class="field">
+        <strong>异常告警 · 所有已启用通道</strong>
+        <p class="muted small" v-if="!monitorData?.enabled">本地监控已停用，异常告警暂停。报告发布和手动测试仍可使用。</p>
+        <p class="muted small" v-else>仅推送新异常。灰色项目需先在「系统健康」中开启对应规则。</p>
+        <div class="events-grid">
+          <label v-for="(label, key) in EVENT_LABELS" :key="key" class="event-check" :class="{inactive: !monitorData?.rules[key]}">
             <input type="checkbox" :checked="form.events.includes(key)" @change="toggleEvent(key, ($event.target as HTMLInputElement).checked)" />
             <span>{{ label }}</span>
           </label>
@@ -208,23 +295,27 @@ onMounted(() => void load())
 
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存通知配置</n-button>
-        <n-button size="small" @click="load">刷新发送记录</n-button>
+        <n-button size="small" @click="refresh">刷新发送记录</n-button>
       </div>
+      </fieldset>
     </form>
   </n-card>
 
   <n-card title="最近通知投递记录" class="panel" v-if="monitorData">
-    <div v-if="monitorData.notifications.length" class="table-scroll">
+    <p class="muted small">状态自动刷新。平台已受理仅表示服务端接收了请求。若手机未收到，请查看平台推送日志和接收通道。</p>
+    <div v-if="monitorData.notifications.length" class="table-scroll deliveries">
       <table>
-        <thead><tr><th>入队时间</th><th>通道</th><th>类型</th><th>状态</th><th>尝试次数</th><th>错误</th></tr></thead>
+        <thead><tr><th>入队时间</th><th>通道</th><th>类型</th><th>状态</th><th>尝试次数</th><th>结果与下次重试</th></tr></thead>
         <tbody>
           <tr v-for="r in monitorData.notifications" :key="r.id">
-            <td>{{ stamp(r.created_at, monitorData.timezone) }}</td>
-            <td>{{ channelLabels[r.channel] || r.channel }}</td>
-            <td>{{ r.kind === 'test' ? '手动测试' : '异常摘要' }}</td>
-            <td><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ stateLabels[r.status] || r.status }}</n-tag></td>
-            <td>{{ r.attempts }}</td>
-            <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}</td>
+            <td data-label="入队时间">{{ stamp(r.created_at, monitorData.timezone) }}</td>
+            <td data-label="通道">{{ channelLabels[r.channel] || r.channel }}</td>
+            <td data-label="类型">{{ noticeType(r) }}</td>
+            <td data-label="状态"><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ stateLabels[r.status] || r.status }}</n-tag></td>
+            <td data-label="尝试次数">{{ r.attempts }}</td>
+            <td data-label="结果">{{ r.last_error ? errorLabel(r.last_error) : '—' }}
+              <div v-if="r.status==='pending'" class="muted small">不早于 {{ stamp(r.next_attempt,monitorData.timezone) }}</div>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -234,7 +325,13 @@ onMounted(() => void load())
 </template>
 
 <style scoped>
-.form-grid { display: flex; flex-direction: column; gap: 14px; }
+.subscriptions { border-block: 1px solid var(--border); display:grid; gap:10px; padding:16px 0 }
+.subscriptions p,.field p { margin:0; line-height:1.6 }
+.usage { margin:0 0 8px; font-size:13px; font-variant-numeric:tabular-nums }
+.inactive { color:var(--muted) }
+.channel-box > div:last-child { margin-top:auto }
+.channel-box { min-width:0; overflow-wrap:anywhere }
+.form-grid { padding:0; margin:0; min-width:0; border:0; display: flex; flex-direction: column; gap: 14px; }
 .toggle-row { display: flex; align-items: center; gap: 8px; font-weight: 500; font-size: 13px; }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .channel-box { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
@@ -245,5 +342,14 @@ onMounted(() => void load())
 .events-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .event-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-@media (max-width: 720px) { .two-col, .events-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  .two-col, .events-grid { grid-template-columns: 1fr }
+  .deliveries table,.deliveries tbody { display:block }
+  .deliveries thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .deliveries tr { display:block; margin:10px 0; border:1px solid var(--border); border-radius:8px; padding:8px 12px }
+  .deliveries td { display:grid; grid-template-columns:66px minmax(0,1fr); border:0; padding:4px 0; max-width:none }
+  .deliveries td::before { content:attr(data-label); color:var(--muted) }
+  .deliveries td>* { grid-column:2; justify-self:start }
+  .channel-box .small { margin:6px 0 }
+}
 </style>
