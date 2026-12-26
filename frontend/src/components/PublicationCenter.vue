@@ -7,13 +7,17 @@ import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
+  groupDays, gapSummary, subscriptionWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
   retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
 const emit = defineEmits<{
   open: [day:string, version:number, session:MarketSession]
   backfill: [day:string, session:MarketSession]
+  notifications: []
+  calendar: []
+  monitor: []
+  migration: []
 }>()
 const data = shallowRef<PublicationData>()
 const busy = ref(false)
@@ -26,11 +30,13 @@ const date = ref('')
 const expanded = ref('')
 const days = computed(()=>groupDays(data.value?.rows ?? [],gapsOnly.value))
 const selected = computed(()=>data.value?.rows.find(row=>slotKey(row)===expanded.value))
+const gaps = computed(()=>gapSummary(data.value?.rows ?? []))
+const warning = computed(()=>data.value ? subscriptionWarning(data.value.serverchan_state,data.value.report_sessions) : '')
 const counts = computed(()=>{
   const rows = data.value?.rows ?? []
   return [
     ['正式入库',rows.filter(r=>r.version).length],
-    ['计划内缺报',rows.filter(hasGap).length],
+    ['计划内缺报',gaps.value.count+' 个时段'],
     ['历史空档',rows.filter(r=>r.historical_gap).length],
     ['日历未覆盖',new Set(rows.filter(r=>r.calendar==='unknown').map(r=>r.trade_date)).size+' 天'],
     ['最新版本推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
@@ -146,6 +152,22 @@ async function retry(row:Slot) {
       <div class="numbers">
         <div v-for="[name,value] in counts" :key="name"><small class="muted">{{name}}</small><strong>{{value}}</strong></div>
       </div>
+      <section class="actions" v-if="gaps.count || gaps.outsidePlan.length">
+        <p v-if="gaps.count">
+          <strong>缺报涉及 {{gaps.days}} 个交易日</strong>
+          <span v-for="s in sessions" :key="s.id"> · {{s.title}} {{gaps.bySession[s.id]}} 份</span>
+        </p>
+        <p v-if="gaps.count && data.plans_revision==='initial'">当前按三个时段全量统计。若只投递盘后复盘，可在「设置计划」中只选择盘后，并填写实际起始日期。</p>
+        <p v-if="gaps.outsidePlan.length">计划外仍启用缺报检查的时段包括 {{gaps.outsidePlan.map(sessionTitle).join('、')}}。</p>
+        <div class="line">
+          <span class="small muted">发布计划只影响统计。缺报检查在系统健康中单独设置。</span>
+          <n-button size="tiny" @click="emit('monitor')">查看缺报告警规则</n-button>
+        </div>
+      </section>
+      <n-alert v-if="gaps.migrationDays.length" type="warning" class="migration" title="历史测试稿阻止对应日期的盘后正式稿入库">
+        {{gaps.migrationDays.join('、')}} · 请先备份并核对版本。迁移完成后仍需另行补录正式报告。
+        <n-button size="tiny" @click="emit('migration')">查看迁移预览</n-button>
+      </n-alert>
       <PublicationPlans v-if="data.plans" :plans="data.plans" :revision="data.plans_revision"
         :disabled="busy || retrying || !!error" @saved="refresh()" />
       <div class="summary">
@@ -160,7 +182,12 @@ async function retry(row:Slot) {
         <section>
           <strong>Server酱 · {{stateLabels[data.serverchan_state] || data.serverchan_state}}</strong>
           <p>今日请求 {{data.attempts_today}} / {{data.daily_limit}} · {{format(data.resets_at)}} 重置</p>
-          <p class="small">当前订阅 {{data.report_sessions.map(sessionTitle).join('、') || '无'}} · {{data.report_updates?'含修订版':'仅首版'}}</p>
+          <p v-if="data.report_sessions.length" class="small">当前订阅 {{data.report_sessions.map(sessionTitle).join('、')}} · {{data.report_updates?'含修订版':'仅首版'}}</p>
+          <n-alert v-if="warning" type="warning" :show-icon="false">{{warning}}</n-alert>
+          <div class="line settings">
+            <n-button size="small" :disabled="retrying" @click="emit('notifications')">设置报告订阅</n-button>
+            <span class="small muted">保存后对新归档生效，历史报告不会自动补发。</span>
+          </div>
           <p v-if="data.attempts_today>=data.daily_limit" class="warn">本地额度已用完，重置后才可继续请求。</p>
         </section>
       </div>
@@ -168,6 +195,7 @@ async function retry(row:Slot) {
         <summary>未来 14 天有 {{data.future_missing.length}} 天缺少交易日历</summary>
         <p>请在「系统管理 → 数据维护与投递记录」补全这些日期，以免正式报告被退回。</p>
         <p>{{data.future_missing.join('、')}}</p>
+        <n-button size="tiny" @click="emit('calendar')">前往日历维护</n-button>
       </details>
       <p class="muted small">选择时段查看预约、提交、入库和各版本通知。超期未归档的交易日时段按当前计划范围分为计划内缺报与历史空档。告警开关不改变统计，时间表不代表外部任务已执行。</p>
       <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的计划内缺报。':'当前范围内暂无记录。'}}</div>
@@ -240,7 +268,7 @@ async function retry(row:Slot) {
                 <template v-if="selected.delivery">
                   <p>{{deliveryLabels[selected.delivery.status] || '状态未知'}}</p>
                   <p v-if="selected.delivery.id && selected.delivery.created_at">入队 {{format(selected.delivery.created_at)}}</p>
-                  <p v-else-if="selected.delivery.status==='unknown'" class="small">历史记录不足，不能确认是否曾经发送。</p>
+                  <p v-else-if="selected.delivery.status==='unknown'" class="small">历史记录不足，不能确认当时的订阅或发送结果。</p>
                   <p v-if="selected.delivery.id && selected.delivery.attempts!=null">本批次请求 {{selected.delivery.attempts}} 次，自动重试 {{Math.max(0,selected.delivery.attempts-1)}} 次</p>
                   <p v-if="selected.delivery.manual_retries">此版本已手动补发 {{selected.delivery.manual_retries}} 次，累计请求 {{selected.delivery.total_requests}} 次</p>
                   <p v-if="selected.delivery.finished_at">结束 {{format(selected.delivery.finished_at)}}</p>
@@ -266,6 +294,8 @@ async function retry(row:Slot) {
 
 <style scoped>
 .center{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.actions,.migration,.settings{margin:10px 0}
+.actions{border-left:3px solid var(--accent);padding-left:12px}
 .center p,.center h4{margin:5px 0}
 .line,.line label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .line label{gap:5px;min-width:0}

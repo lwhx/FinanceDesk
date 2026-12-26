@@ -13,12 +13,18 @@ from sqlalchemy import and_, select
 from .db import calendar, versions, trades
 from .report_spaces import live_reports as reports
 from .schemas import SECTION_NAMES, SH, valid_symbol
-from .report_values import identifier, number, percent, series_id, series_readings
+from .report_values import identifier, market_scope, number, percent, series_id, series_readings
 from .portfolio import LedgerError, active_rows, replay, fmt, snapshot_totals
 from .observations import verify_observations
 
 FLOW_FIELDS = ("turnover_cny", "net_inflow_cny")
-SENTIMENT_FIELDS = ("advance_count", "decline_count", "limit_up_count", "limit_down_count")
+TURNOVER_FIELDS = ("turnover_cny", "amount_cny")
+SENTIMENT_FIELDS = {
+    "advance_count": ("advance_count", "up_count"),
+    "decline_count": ("decline_count", "down_count"),
+    "limit_up_count": ("limit_up_count",),
+    "limit_down_count": ("limit_down_count",),
+}
 EVENT_SECTIONS = ("news", "announcements", "risk_alerts", "market_events")
 SERIES_SECTIONS = ("market_indices", "sector_rankings")
 QUALITY = ("verified", "partial", "pending", "unverified", "failed", "not_applicable")
@@ -112,10 +118,20 @@ def series_summary(records, section, expected, calendar_complete):
             "items":items[:100],"truncated":len(items)>100}
 
 
+def invalid_amount_unit(row, key):
+    # A field-specific unit takes precedence over a shared row unit. Values
+    # without an explicit unit already have the *_cny contract (yuan).
+    unit_key = key + "_unit" if key + "_unit" in row else "unit"
+    if key in row and unit_key in row and row[unit_key] not in ("元", "人民币元", "CNY", "RMB"):
+        return unit_key
+    return None
+
+
 def turnover_value(row):
     # Only market_funds has this alias. Never aggregate individual index amounts.
-    keys = [key for key in ("turnover_cny", "amount_cny") if key in row]
-    values = {amount(row[key], signed=False) for key in keys}
+    if any(invalid_amount_unit(row, key) for key in TURNOVER_FIELDS):
+        return None
+    values = {amount(row[key], signed=False) for key in TURNOVER_FIELDS if key in row}
     return next(iter(values)) if len(values) == 1 else None
 
 
@@ -124,10 +140,11 @@ def daily_flow(record):
     day=record["trade_date"]
     if not verified(record,"market_funds") or row.get("trade_date",day)!=day:
         return {"scope":None,"method":None,"turnover_cny":None,"net_inflow_cny":None}
-    scope=identifier(row.get("market_scope"))
+    scope=market_scope(row.get("market_scope"))
     method=identifier(row.get("net_inflow_method"))
     turnover=turnover_value(row) if scope else None
-    net=amount(row.get("net_inflow_cny")) if scope and method else None
+    net = (amount(row.get("net_inflow_cny"))
+           if scope and method and not invalid_amount_unit(row, "net_inflow_cny") else None)
     return {"scope":scope,"method":method,"turnover_cny":fmt(turnover) if turnover is not None else None,
             "net_inflow_cny":fmt(net) if net is not None else None}
 
@@ -150,10 +167,29 @@ def flow_totals(days, expected, calendar_complete):
     return output
 
 
+def sentiment_counts(row):
+    """Return canonical breadth counts and field-only diagnostics for supplied values."""
+    result = dict.fromkeys(SENTIMENT_FIELDS)
+    issues = []
+    for field, aliases in SENTIMENT_FIELDS.items():
+        supplied = {key: count(row[key]) for key in aliases if key in row}
+        if not supplied:
+            continue
+        invalid = [key for key, value in supplied.items() if value is None]
+        if invalid:
+            issues.append(("invalid_count", " / ".join(invalid)))
+        elif len(set(supplied.values())) > 1:
+            issues.append(("count_conflict", " / ".join(supplied)))
+        else:
+            result[field] = next(iter(supplied.values()))
+    return result, issues
+
+
 def daily_sentiment(record):
-    row=record["payload"].get("market_sentiment",{})
-    valid=verified(record,"market_sentiment") and row.get("trade_date",record["trade_date"])==record["trade_date"]
-    return {field:count(row.get(field)) if valid else None for field in SENTIMENT_FIELDS}
+    row = record["payload"].get("market_sentiment", {})
+    if not verified(record, "market_sentiment") or row.get("trade_date", record["trade_date"]) != record["trade_date"]:
+        return dict.fromkeys(SENTIMENT_FIELDS)
+    return sentiment_counts(row)[0]
 
 
 def dragon_summary(records, expected, calendar_complete):

@@ -3,7 +3,8 @@ import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
 import { NCard, NInput, NButton, NTag } from 'naive-ui'
 import { fieldLabel, fieldValue, qualityLabels } from '../sections'
 import type { Quality } from '../api'
-import ArchiveValue from './ArchiveValue.vue'
+import GroupedValue from './GroupedValue.vue'
+import { groupFields, layoutFields } from '../archiveFields'
 import { articleFields } from '../reportFields'
 import { formatFinance } from '../financeFormat'
 
@@ -23,26 +24,26 @@ const article = computed(() => articleFields(props.data,props.section))
 const emit=defineEmits<{stock:[market:string,code:string]}>()
 const filter=ref(''), page=ref(1), size=20
 function obj(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==='object'&&!Array.isArray(v)}
-const rows=computed(()=>Array.isArray(props.data)?props.data.filter(obj):[])
 const isList=computed(()=>Array.isArray(props.data))
-const columns=computed(()=>{
-  const keys=new Set<string>()
-  for(const row of rows.value) Object.keys(row).forEach(k=>keys.add(k))
-  return ['code','name','market',...Array.from(keys).filter(k=>!['code','name','market'].includes(k))].filter(k=>keys.has(k))
-})
+const rows = computed(() => (Array.isArray(props.data) ? props.data.filter(obj) : [])
+  .map((row,i) => ({ row, i, groups: groupFields(row,props.section) })))
+const record = computed(() => obj(props.data) ? props.data : undefined)
+const card = computed(() => groupFields(record.value || {},props.section))
+const pairs = computed(() => [...card.value.values()].filter(g=>!article.value?.used.has(g.key)))
+const layout = computed(() => layoutFields(isList.value ? rows.value.map(r=>r.groups) : [card.value],props.section))
+const expanded = ref(false)
+const columns = computed(() => expanded.value ? [...layout.value.visible,...layout.value.extra] : layout.value.visible)
 const filtered=computed(()=>{
   const query = filter.value.trim().toLowerCase()
-  return !query ? rows.value : rows.value.filter(r=>JSON.stringify(r).toLowerCase().includes(query)
-    || Object.entries(r).some(([k,v])=>fieldValue(k,v)?.toLowerCase().includes(query)))
+  return !query ? rows.value : rows.value.filter(({row})=>JSON.stringify(row).toLowerCase().includes(query)
+    || Object.entries(row).some(([k,v])=>fieldValue(k,v)?.toLowerCase().includes(query)))
 })
 const visible=computed(()=>filtered.value.slice((page.value-1)*size,page.value*size))
 const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/size)))
 watch([filter,()=>props.data],()=>{page.value=1})
-const record = computed(() => obj(props.data) ? props.data : undefined)
-const pairs = computed(() => Object.entries(record.value || {}).filter(([key])=>!article.value?.used.has(key)))
 const marketGrid = computed(() => ['market_summary','market_sentiment','market_funds'].includes(props.section || ''))
 const raw = ref(false)
-watch(()=>props.data,()=>{raw.value=false})
+watch(()=>props.data,()=>{raw.value=false;expanded.value=false})
 function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-9]{6}$/.test(r.code)&&['SH','SZ','BJ'].includes(String(r.market))}
 </script>
 <template>
@@ -53,20 +54,52 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
     <p v-if="quality?.source_ids?.length" class="muted small">来源：{{quality.source_ids.join(' · ')}}</p>
     <ResearchReader v-if="article" :source="article.source" :summary="article.summary"
       :title="article.title || title" :archive="archive"/>
+    <p v-if="layout.combined || layout.disputed" class="muted small">
+      <span v-if="layout.combined">已合并 {{layout.combined}} 组兼容字段，可在原始数据中核对。</span>
+      <strong v-if="layout.disputed">有 {{layout.disputed}} 组数值或单位冲突，已并列保留原值。</strong>
+    </p>
     <template v-if="isList&&rows.length">
-      <div class="table-tools"><n-input v-model:value="filter" placeholder="筛选本模块" clearable size="small"/><span class="muted">{{filtered.length}} 条记录</span></div>
-      <div class="table-scroll"><table><thead><tr><th v-for="key in columns" :key="key" :title="key">{{fieldLabel(key)}}</th></tr></thead>
-      <tbody><tr v-for="(row,i) in visible" :key="i"><td v-for="key in columns" :key="key">
-        <button class="text-link" v-if="['code','name'].includes(key)&&symbol(row)" @click="emit('stock',String(row.market),String(row.code))">{{row[key] || '—'}}</button>
-        <ArchiveValue v-else :field="key" :value="row[key]" :row="row"/>
-      </td></tr></tbody></table></div>
+      <div class="table-tools">
+        <n-input v-model:value="filter" placeholder="筛选本模块" clearable size="small"/>
+        <span class="muted">{{filtered.length}} 条记录</span>
+        <n-button v-if="layout.extra.length" size="small" :aria-pressed="expanded" @click="expanded=!expanded">
+          {{expanded ? '只看主要指标' : '显示全部列'}}
+        </n-button>
+      </div>
+      <div class="table-scroll"><table>
+        <thead><tr>
+          <th v-for="key in columns" :key="key" :title="[...layout.headers.get(key)!].join(' / ')">{{fieldLabel(key)}}</th>
+          <th v-if="!expanded && layout.extra.length">更多指标</th>
+        </tr></thead>
+        <tbody><tr v-for="{row,groups,i} in visible" :key="i">
+          <td v-for="key in columns" :key="key">
+            <button v-if="['code','name'].includes(key)&&symbol(row)&&row[key]&&!groups.get(key)?.conflict"
+              class="text-link" @click="emit('stock',String(row.market),String(row.code))">{{row[key]}}</button>
+            <GroupedValue v-else :group="groups.get(key)" :row="row"/>
+          </td>
+          <td v-if="!expanded && layout.extra.length">
+            <details v-if="layout.extra.some(k=>groups.has(k))">
+              <summary>展开指标</summary>
+              <dl class="extra">
+                <template v-for="key in layout.extra" :key="key">
+                  <template v-if="groups.has(key)">
+                    <dt :title="key">{{fieldLabel(key)}}</dt>
+                    <dd><GroupedValue :group="groups.get(key)" :row="row"/></dd>
+                  </template>
+                </template>
+              </dl>
+            </details>
+            <span v-else>—</span>
+          </td>
+        </tr></tbody>
+      </table></div>
       <div class="pager"><n-button size="small" :disabled="page===1" @click="page--">上一页</n-button><span>{{page}} / {{pages}}</span><n-button size="small" :disabled="page>=pages" @click="page++">下一页</n-button></div>
     </template>
-    <dl v-else-if="pairs.length" :class="marketGrid ? 'market-facts' : 'facts'">
-      <div v-for="[key,value] in pairs" :key="key" class="fact"
-        :class="{ metric: marketGrid && formatFinance(key,value,record) }">
-        <dt :title="key">{{fieldLabel(key)}}</dt>
-        <dd><ArchiveValue :field="key" :value="value" :row="record"/></dd>
+    <dl v-else-if="record && pairs.length" :class="marketGrid ? 'market-facts' : 'facts'">
+      <div v-for="group in pairs" :key="group.key" class="fact"
+        :class="{ metric: marketGrid && !group.conflict && formatFinance(group.fields[0],record[group.fields[0]],record) }">
+        <dt :title="group.fields.join(' / ')">{{fieldLabel(group.key)}}</dt>
+        <dd><GroupedValue :group="group" :row="record"/></dd>
       </div>
     </dl>
     <div v-else-if="!article && data != null && !isList && !record" class="plain-archive">{{data}}</div>
@@ -79,6 +112,9 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
 </template>
 
 <style scoped>
+.extra{display:grid;grid-template-columns:110px minmax(110px,1fr);margin:6px 0;gap:6px;white-space:normal}
+.extra dt{color:var(--muted)}
+.extra dd{margin:0}
 .facts .fact{display:contents}
 .fact dd{min-width:0}
 .market-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px;margin:6px 0}

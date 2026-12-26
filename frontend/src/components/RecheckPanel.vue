@@ -6,7 +6,7 @@ import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { beijingToday } from '../portfolio'
 import { labels } from '../sections'
 import { reasonLabels } from '../qualityHints'
-import { metrics, moduleCoverage, percentage, scan, summarize,
+import { metrics, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
 import QualityDetails from './ReportQuality.vue'
 
@@ -220,8 +220,10 @@ onActivated(() => {
         <div><span>需核对或补全</span><strong>{{ stats.affected }} 份</strong></div>
         <div><span>无法解析</span><strong>{{ stats.unreadable }} 份</strong></div>
       </div>
-      <div v-if="governance" class="card">
-        <header class="line"><h3>报告完整度趋势</h3><span class="muted small">最近 {{ Math.min(14, stats.days.length) }} 个已复检日期 · 从早到晚</span></header>
+      <p class="muted small">模块完整度只反映是否填写。模块核实率按已核实来源声明统计。图表和周月报还需逐条核对日期、口径和来源，请查看各项行情可用率。</p>
+      <div class="card">
+        <template v-if="governance">
+        <header class="line"><h3>模块完整度趋势</h3><span class="muted small">最近 {{ Math.min(14, stats.days.length) }} 个已复检日期 · 从早到晚</span></header>
         <div class="trend">
           <div v-for="[day,c] in stats.days.slice(-14)" :key="day" :title="day+' · '+c.usable+' / '+c.total+' 个适用模块有内容'">
             <strong>{{ percentage(c) }}</strong>
@@ -229,13 +231,14 @@ onActivated(() => {
             <time :datetime="day">{{day.slice(5)}}</time>
           </div>
         </div>
-        <h3>数据覆盖率</h3>
+        </template>
+        <h3>复检结果 · 内容与统计可用性</h3>
         <div class="coverage">
           <div v-for="[name,count] in [['模块完整度',stats.complete],['模块核实率',stats.verified], ...metrics.map(k=>[metricName[k]+'可用率',stats.data[k]] as const)] as const" :key="name">
-            <span class="muted small">{{name}}</span><strong>{{percentage(count)}}</strong><span>{{count.usable}} / {{count.total}}</span>
+            <span class="muted small">{{name}}</span><strong :class="{missing: count.total && !count.usable}">{{percentage(count)}}</strong><span>{{count.usable}} / {{count.total}}</span>
           </div>
         </div>
-        <p class="muted small">完整度按适用模块中有内容的比例计算，核实率按来源声明已核实的模块计算。行情按可统计条数占归档条数计算，收盘价只统计盘后证券。无法解析的报告不进入分母，— 表示没有适用数据。缺报请到自动发布中心查看。</p>
+        <p class="muted small">仅汇总已复检的报告，收盘价只统计盘后证券。无法解析的报告不进入分母，— 表示没有适用数据。缺报请到自动发布中心查看。</p>
       </div>
       <div class="card">
         <div class="line">
@@ -268,15 +271,16 @@ onActivated(() => {
       </div>
       <div v-if="entries.length" class="table-scroll">
         <table>
-          <thead><tr><th>交易日</th><th>报告时段</th><th>最新版本</th><th>完整度</th><th>行情可用 / 总数</th><th>问题</th><th>操作</th></tr></thead>
+          <thead><tr><th>交易日</th><th>报告时段</th><th>最新版本</th><th>模块完整度</th><th>模块核实率</th><th>行情可用 / 总数 · 可用率</th><th>问题</th><th>操作</th></tr></thead>
           <tbody>
             <template v-for="{key,offset,result} in entries" :key="key.trade_date+key.report_type+key.version">
               <tr>
                 <td>{{key.trade_date}}</td><td>{{sessionTitle(key.report_type)}}</td><td>V{{key.version}}</td>
                 <td>{{result?.quality ? percentage(moduleCoverage(result.quality)) : '—'}}</td>
+                <td>{{result?.quality ? percentage(verificationCoverage(result.quality)) : '—'}}</td>
                 <td><template v-if="result?.quality">
-                  <span class="fraction" v-for="k in metrics" :key="k" v-show="k!=='closes' || key.report_type==='post_market'">
-                    {{metricName[k]}} {{result.quality.statistics[k].total ? result.quality.statistics[k].usable+' / '+result.quality.statistics[k].total : '—'}}
+                  <span class="fraction" :class="{missing: result.quality.statistics[k].total && !result.quality.statistics[k].usable}" v-for="k in metrics" :key="k" v-show="k!=='closes' || key.report_type==='post_market'">
+                    {{metricName[k]}} {{result.quality.statistics[k].total ? result.quality.statistics[k].usable+' / '+result.quality.statistics[k].total+' · '+percentage(result.quality.statistics[k]) : '—'}}
                   </span>
                 </template><template v-else>{{result?'无法解析':'未复检'}}</template></td>
                 <td>{{result?result.issues.length+' 项':'—'}}</td>
@@ -286,7 +290,7 @@ onActivated(() => {
                   <span v-if="result && !result.quality">请核对备份</span>
                 </div></td>
               </tr>
-              <tr v-if="detail?.offset===offset"><td colspan="7" class="detail">
+              <tr v-if="detail?.offset===offset"><td colspan="8" class="detail">
                 <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>labels[k]||k).join('、')}}</p>
                 <QualityDetails :quality="detail.quality"/>
               </td></tr>
@@ -321,7 +325,9 @@ progress{accent-color:var(--accent);max-width:100%}
 .coverage{display:grid;grid-template-columns:repeat(auto-fit,minmax(102px,1fr));gap:10px;margin-top:10px}
 .coverage>div{padding:10px;background:var(--bg);border-radius:8px;display:grid;gap:4px}
 .coverage strong{font-size:20px;font-variant-numeric:tabular-nums}
-.fraction{display:inline-block;white-space:nowrap;margin-right:10px}
+.fraction{display:block;white-space:nowrap;line-height:1.8}
+.missing{color:#a44826}
+.dark .missing{color:#ffc087}
 table{margin-top:12px}
 td:first-child{white-space:nowrap}
 td.detail{white-space:normal;max-width:none}

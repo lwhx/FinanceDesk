@@ -125,6 +125,33 @@ def test_recheck_aliases_on_requested_page_only(client, engine, monkeypatch):
     assert current["report"]["sector_rankings"] == [sector]
 
 
+def test_legacy_alias_conflicts_match_preview_recheck_and_period_without_rewriting(client, engine):
+    login(client)
+    body = fixture_payload()
+    body["data_quality"]["market_sentiment"] = {"status": "verified", "source_ids": ["example"], "note": ""}
+    body["market_sentiment"] = {"up_count": 7, "advance_count": 8, "decline_count": 9,
+                                "down_count": True, "limit_down_count": 0}
+    body["market_funds"].update(market_scope="沪深两市", amount_cny_unit="private-unit")
+    report = DailyReport.model_validate(body)
+    preview = publish(engine, report, ORIGIN, dry_run=True)["quality"]
+    assert set(preview["warnings"]) == {"market_sentiment.count_conflict", "market_sentiment.invalid_count",
+                                        "market_funds.invalid_amount_unit"}
+    assert {item["field"] for item in preview["exclusions"]} == {
+        "advance_count / up_count", "down_count", "amount_cny_unit"}
+    assert publish(engine, report, ORIGIN)["quality"] == preview
+    before = snapshot(engine)
+    recheck = client.get(URL)
+    assert "private-unit" not in recheck.text
+    assert recheck.json()["items"][0]["quality"] == preview
+    current = client.get("/api/v1/reports/" + DAY).json()
+    assert current["quality"] == preview and current["report"] == body
+    summary = client.get("/api/v1/period-reports", params={"kind": "week", "anchor": DAY}).json()
+    assert summary["daily"][0]["sentiment"] == {
+        "advance_count": None, "decline_count": None, "limit_up_count": None, "limit_down_count": 0}
+    assert summary["funds"]["turnover_cny"]["covered_days"] == 0
+    assert snapshot(engine) == before
+
+
 INDEX = URL + "/index"
 
 

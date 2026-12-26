@@ -10,9 +10,12 @@ const Summary = () => h('div', { class: 'reader-summary' }, inlineText(props.sum
 const Body = () => h('div', { class: 'reader-body' }, view.value.body)
 const full = ref(false), original = ref(false), notice = ref('')
 const frame = ref<HTMLElement>(), toggle = ref<HTMLButtonElement>(), raw = ref<HTMLTextAreaElement>()
+const index = ref<HTMLElement>()
+const collapsed = ref(false), active = ref('')
 const preview = computed(() => original.value || view.value.raw)
 let overflow = ''
 let generation = 0
+let selected: { element: HTMLElement; top: number } | undefined
 
 function close() {
   if (!full.value) return
@@ -36,15 +39,66 @@ onBeforeUnmount(() => { generation++; close() })
 watch(() => [props.source, props.title, props.archive], () => {
   generation++
   close()
+  collapsed.value = false
+  active.value = ''
   original.value = false
   notice.value = ''
 })
 
+// Rebind after a document or dialog switch. The regular reader scrolls with
+// the window, while the fullscreen dialog has its own scroll container.
+watch([frame, view, preview], ([el, report, sourceMode], _, cleanup) => {
+  if (!el || sourceMode || !report.chapters.length) return
+  const headings = Array.from(el.querySelectorAll<HTMLElement>('.reader-body [id]'))
+  if (!headings.length) return
+  const host = full.value ? el : window
+  let scheduled = 0
+  function update() {
+    scheduled = 0
+    // Near the document end the clicked heading may not reach the top.
+    if (selected && selected.element.getBoundingClientRect().top === selected.top) return
+    selected = undefined
+    const cutoff = (parseFloat(getComputedStyle(headings[0]).scrollMarginTop) || 0) + 2
+    let lo = 0, hi = headings.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (headings[mid].getBoundingClientRect().top <= cutoff) lo = mid + 1
+      else hi = mid
+    }
+    active.value = headings[Math.max(0, lo - 1)].id
+  }
+  function schedule() {
+    if (!scheduled) scheduled = requestAnimationFrame(update)
+  }
+  schedule()
+  host.addEventListener('scroll', schedule, { passive: true })
+  window.addEventListener('resize', schedule)
+  cleanup(() => {
+    host.removeEventListener('scroll', schedule)
+    window.removeEventListener('resize', schedule)
+    cancelAnimationFrame(scheduled)
+    selected = undefined
+  })
+}, { flush: 'post' })
+
+// Keep the highlighted button visible without scrolling the article itself.
+watch([active, index, collapsed], () => {
+  const box = index.value
+  const button = box?.querySelector<HTMLElement>('[aria-current]')
+  if (!box || !button || !box.clientHeight) return
+  const delta = button.offsetTop - box.scrollTop
+  if (delta < 0) box.scrollTop = button.offsetTop
+  else if (delta + button.offsetHeight > box.clientHeight) box.scrollTop += delta + button.offsetHeight - box.clientHeight
+}, { flush: 'post' })
+
 function jump(id: string) {
   if (!id) return
   const target = document.getElementById(id)
-  target?.focus({ preventScroll: true })
-  target?.scrollIntoView({ block: 'start' })
+  if (!target) return
+  active.value = id
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'start' })
+  selected = { element: target, top: target.getBoundingClientRect().top }
 }
 async function copy() {
   const seq = generation
@@ -75,17 +129,22 @@ function download() {
     :aria-label="view.title" @close="close" @keydown.esc="close">
     <div class="reader-tools">
       <span class="reader-meta">{{ archive || title }}</span>
+      <button v-if="!preview && view.chapters.length" type="button" class="reader-fold"
+        :aria-controls="prefix + '-index'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+        {{ collapsed ? '展开目录' : '收起目录' }}
+      </button>
       <button v-if="!view.raw" type="button" @click="original = !original; notice = ''">{{ original ? '返回阅读' : '查看原文' }}</button>
       <button type="button" @click="copy">复制全文</button>
       <button type="button" @click="download">导出 Markdown</button>
       <button ref="toggle" type="button" class="reader-expand" @click="fullscreen">{{ full ? '退出全屏' : '全屏阅读' }}</button>
       <span v-if="notice" class="reader-note" role="status">{{ notice }}</span>
     </div>
-    <div class="reader-layout" :class="{ 'with-index': !preview && view.chapters.length }">
-      <div v-if="!preview && view.chapters.length" class="reader-index" role="navigation" aria-label="报告目录">
+    <div class="reader-layout" :class="{ 'with-index': !preview && view.chapters.length && !collapsed }">
+      <div v-if="!preview && view.chapters.length" v-show="!collapsed" ref="index" :id="prefix + '-index'"
+        class="reader-index" role="navigation" aria-label="报告目录">
         <strong>报告目录</strong>
         <button v-for="item in view.chapters" :key="item.id" type="button" :class="{ sub: item.level > 2 }"
-          @click="jump(item.id)">{{ item.text }}</button>
+          :aria-current="item.id === active ? 'location' : undefined" @click="jump(item.id)">{{ item.text }}</button>
       </div>
       <article>
         <Headline />
@@ -93,7 +152,7 @@ function download() {
         <select v-if="!preview && view.chapters.length" aria-label="跳转到章节" class="reader-jump"
           @change="jump(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).selectedIndex = 0">
           <option value="">报告目录 · 快速跳转</option>
-          <option v-for="item in view.chapters" :key="item.id" :value="item.id">{{ item.text }}</option>
+          <option v-for="item in view.chapters" :key="item.id" :value="item.id">{{ item.id === active ? '当前 · ' : '' }}{{ item.text }}</option>
         </select>
         <template v-if="preview">
           <p v-if="view.raw" class="muted">正文较长或格式复杂，已切换到原文阅读。</p>
@@ -121,6 +180,7 @@ dialog .reader-tools{position:sticky;top:0;z-index:1}
 .reader-index strong{display:block;padding:4px 9px 10px;color:var(--muted);font-size:13px}
 .reader-index button{display:block;border:0;width:100%;text-align:left;line-height:1.55;margin-bottom:4px}
 .reader-index button:hover{background:var(--bg)}
+.reader-index button[aria-current]{color:var(--accent);background:var(--bg);font-weight:700;box-shadow:inset 3px 0 var(--accent)}
 .reader-index button.sub{padding-left:24px;font-size:13px}
 .reader-jump{display:none}
 .reader-layout article{min-width:0;font-size:16px;line-height:1.9;letter-spacing:.01em}
@@ -146,7 +206,7 @@ dialog .reader-tools{position:sticky;top:0;z-index:1}
 .research-reader a{color:var(--accent);text-underline-offset:3px;text-decoration:underline}
 @media(max-width:960px){
   .reader-layout.with-index{grid-template-columns:minmax(0,860px)}
-  .reader-index{display:none}
+  .reader-index,.reader-fold{display:none}
   .reader-jump{display:block;width:100%;font:inherit;font-size:14px;min-height:42px}
   .reader-meta{flex-basis:100%}
   .reader-tools{gap:5px}

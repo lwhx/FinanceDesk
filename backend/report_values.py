@@ -57,6 +57,23 @@ def identifier(value):
     return None
 
 
+# Known historical spellings only. Do not infer coverage from a free-text note
+# or collapse a two-exchange series into one including Beijing.
+_MARKET_SCOPES = {
+    "沪深": "SH_SZ", "沪深两市": "SH_SZ", "CN:SSE-SZSE": "SH_SZ",
+    "沪深北": "SH_SZ_BJ", "沪深京": "SH_SZ_BJ", "沪深北三市": "SH_SZ_BJ",
+    "沪深京三市": "SH_SZ_BJ", "CN:SSE-SZSE-BSE": "SH_SZ_BJ",
+    "A股": "a-share", "A 股": "a-share", "全部A股": "a-share",
+}
+
+
+def market_scope(value):
+    if not isinstance(value, str):
+        return None
+    scope = value.strip()
+    return _MARKET_SCOPES.get(scope) or identifier(scope)
+
+
 def series_id(row, section):
     key = identifier(row.get("series_id"))
     if key:

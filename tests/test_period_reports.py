@@ -5,6 +5,9 @@ import pytest
 from backend.db import make_engine,metadata,calendar
 from backend.schemas import DailyReport,SH
 from backend.period_reports import build_period_report
+from backend.report_notifications import market_lines
+from backend.report_values import market_scope
+from backend.report_quality import assess
 from backend.archive import publish
 from backend.main import create_app
 from backend.security import password_hash
@@ -128,3 +131,86 @@ def test_empty_period_and_api_auth(db):
         assert client.post("/api/v1/login",headers=HEAD,json={"username":"admin","password":"test-password"}).status_code==200
         assert client.get(path).status_code==200
         assert client.get("/api/v1/period-reports?kind=bad&anchor=2026-01-05").status_code==422
+
+
+def test_legacy_breadth_and_consistent_scope_across_week_and_month(db):
+    scopes = ("沪深两市", "SH_SZ", "CN:SSE-SZSE", "沪深", " 沪深两市 ")
+    for i, scope in enumerate(scopes):
+        data = daily(START + timedelta(days=i), scope=scope).model_dump(mode="json")
+        if i == 0:
+            data["market_sentiment"] = {"up_count": 2943, "down_count": "2380",
+                                        "limit_up_count": 62, "limit_down_count": 14}
+            data["market_funds"]["amount_cny"] = 1000
+        elif i == 1:
+            data["market_sentiment"].update(advance_count=0, up_count="0", down_count="100")
+        result = publish(db, DailyReport.model_validate(data), ORIGIN)
+        assert result["success"] and not result["quality"]["warnings"]
+        assert result["quality"]["statistics"]["turnover"]
+        assert any("1,000.00 元" in line for line in market_lines(data, data["trade_date"]))
+
+    for kind in ("week", "month"):
+        result = build_period_report(db, kind, START, NOW)
+        assert result["daily"][0]["sentiment"] == {"advance_count": 2943, "decline_count": 2380,
+                                                   "limit_up_count": 62, "limit_down_count": 14}
+        assert result["daily"][1]["sentiment"]["advance_count"] == 0
+        assert result["daily"][1]["sentiment"]["decline_count"] == 100
+        turnover = result["funds"]["turnover_cny"]
+        assert turnover["scope"] == "SH_SZ" and turnover["observed_sum_cny"] == "5000.00"
+        # The fixture starts on Jan 5, so the month has unknown calendar days.
+        assert turnover["period_sum_cny"] == ("5000.00" if kind == "week" else None)
+
+
+def test_identifiers_with_distinct_coverage_or_method_stay_separate(db):
+    assert market_scope("沪深京三市") == market_scope("沪深北") == market_scope("CN:SSE-SZSE-BSE") == "SH_SZ_BJ"
+    assert market_scope("沪深两市") != market_scope("沪深北三市")
+    assert market_scope("A 股") == "a-share"
+    assert market_scope("provider:custom") == "provider:custom"
+    for invalid in (None, [], {}, "沪深两市（部分股票）", "含北交所", "SH SZ", ""):
+        assert market_scope(invalid) is None
+    save(db, START, scope="沪深两市")
+    save(db, START + timedelta(days=1), scope="CN:SSE-SZSE", method="vendor-v2")
+    first = weekly(db)["funds"]
+    assert first["turnover_cny"]["observed_sum_cny"] == "2000.00"
+    assert first["net_inflow_cny"]["status"] == "definition_conflict"
+    save(db, START + timedelta(days=2), scope="沪深京")
+    for metric in weekly(db)["funds"].values():
+        assert metric["status"] == "definition_conflict" and metric["observed_sum_cny"] is None
+
+
+def test_legacy_values_still_require_same_day_verified_section(db):
+    for i in range(2):
+        data = daily(START + timedelta(days=i), scope="沪深两市").model_dump(mode="json")
+        data["market_sentiment"] = {"up_count": 2146, "down_count": 3261}
+        for section in ("market_funds", "market_sentiment"):
+            if i == 0:
+                data["data_quality"][section]["status"] = "partial"
+            else:
+                data[section]["trade_date"] = START.isoformat()
+        assert publish(db, DailyReport.model_validate(data), ORIGIN)["success"]
+        assert not assess(data)["statistics"]["turnover"]
+        assert not any("报告成交额" in line for line in market_lines(data, data["trade_date"]))
+    for day in weekly(db)["daily"][:2]:
+        assert all(value is None for value in day["sentiment"].values())
+        assert day["funds"]["turnover_cny"] is None and day["funds"]["net_inflow_cny"] is None
+
+
+def test_inconsistent_fund_units_never_inflate_totals_or_notifications(db):
+    for i, units in enumerate((
+        {"turnover_cny_unit": "亿元"},
+        {"amount_cny": "1000", "amount_cny_unit": "USD"},
+        {"unit": "万元", "turnover_cny_unit": "元"},
+        {"turnover_cny_unit": "人民币元", "net_inflow_cny_unit": "RMB"},
+        {"unit": "CNY"},
+    )):
+        data = daily(START + timedelta(days=i)).model_dump(mode="json")
+        data["market_funds"].update(units)
+        saved = publish(db, DailyReport.model_validate(data), ORIGIN)
+        assert saved["success"]
+        stats = saved["quality"]["statistics"]
+        assert stats["turnover"] == (i >= 2)
+        assert stats["net_inflow"] == (i != 2)
+        assert any("报告成交额" in line for line in market_lines(data, data["trade_date"])) == (i >= 2)
+    funds = weekly(db)["funds"]
+    assert funds["turnover_cny"]["observed_sum_cny"] == "3000.00"
+    assert funds["net_inflow_cny"]["observed_sum_cny"] == "-20.00"
+    assert all(metric["period_sum_cny"] is None for metric in funds.values())

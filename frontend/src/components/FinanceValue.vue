@@ -2,8 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { formatFinance, type FinanceDisplay } from '../financeFormat'
 
-const props = defineProps<{ item?: FinanceDisplay; field?: string; value?: unknown; monochrome?: boolean }>()
-const display = computed(() => props.item ?? formatFinance(props.field ?? '', props.value))
+const props = defineProps<{ item?: FinanceDisplay; field?: string; value?: unknown; row?: object; monochrome?: boolean }>()
+const display = computed(() => props.item ?? formatFinance(props.field ?? '', props.value, props.row as Record<string, unknown> | undefined))
 const original = ref(false)
 watch([() => display.value?.raw, () => display.value?.text], () => { original.value = false })
 </script>

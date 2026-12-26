@@ -97,3 +97,55 @@ test('plain reports remain readable and oversized or empty documents fall back t
     assert.equal(parseReport(content, '标题', 'a').raw, true)
   }
 })
+
+test('旧版复盘可按单换行分节，保留紧贴中文的加粗数值与原文', async () => {
+  const source = [
+    '**12 月 15 日收盘复盘｜量能观察**',
+    '涨幅**+2.68%**，当日收盘。市场**缩量9.3%**且涨停减少。',
+    '**持仓**：2,600 股。',
+    '**风险提示**', '注意风险。', '多行说明。',
+    '**市场温度。** 收盘。', '', '**龙虎榜。** 观察。', '',
+    '**明日观察，不是买入清单。**', '- **示例标的**：观察。'
+  ].join('\n')
+  const view = parseReport(source, '默认标题', 'old')
+  assert.equal(view.title, '12 月 15 日收盘复盘｜量能观察')
+  assert.deepEqual(view.chapters.map(x => x.text), ['持仓','风险提示','市场温度。','龙虎榜。','明日观察，不是买入清单。'])
+  const html = await render(view.body)
+  assert.match(html, /涨幅<strong>\+2.68%<\/strong>，当日收盘。市场<strong>缩量9.3%<\/strong>且/)
+  assert.match(html, /<p>2,600 股。<\/p>/)
+  assert.match(html, /注意风险。<br>多行说明。/)
+  assert.match(html, /<strong>示例标的<\/strong>/)
+  const inline = await render(inlineText('变动**−0.52%**后，`变动**−0.52%**后`'))
+  assert.match(inline, /<strong>−0.52%<\/strong>/)
+  assert.match(inline, /<code>变动\*\*−0.52%\*\*后<\/code>/)
+})
+
+test('长报告已有标准标题时只收录正文标题，17 条加粗说明不进入目录', async () => {
+  const sections = Array.from({ length: 32 }, (_, i) => [
+    (i % 4 ? '### ' : '## ') + '章节 ' + (i + 1), '',
+    i < 16 ? '**披露时间：12 月 24 日 19:03。**' : '说明', '',
+    ...(i < 25 ? ['| 事项 | 进度 |', '| --- | --- |', '| 项目 | 待核对 |', ''] : [])
+  ]).flat()
+  const source = ['# 行情深度收盘复盘', '', '**今日结论：缩量修复，尚未确认反转。**', '', ...sections].join('\n')
+  const view = parseReport(source, '复盘', 'long')
+  assert.equal(view.chapters.length, 32)
+  assert.ok(view.chapters.every((item,i) => item.text === '章节 ' + (i + 1)))
+  const html = await render(view.body)
+  assert.equal(html.match(/<strong>/g)?.length, 17)
+  assert.equal(html.match(/<table>/g)?.length, 25)
+})
+
+test('带层级的持仓和风险章节框包含子标题，保留正文标签且不影响下一节', async () => {
+  const source = [
+    '# 深度收盘复盘', '**北京时间｜周五**', '',
+    '## 1. 风险与进展', '### 公告', '**披露时间：** 12 月 25 日。', '',
+    '## 2. 持仓与昨日判断', '### 示例甲', '#### 收盘', '**合计市值12,300.00元。**', '',
+    '## 3. 大盘、资金与轮动', '**数据边界。** 待核对。'
+  ].join('\n')
+  const view = parseReport(source, '复盘', 'new')
+  assert.deepEqual(view.chapters.map(c => c.level), [2,3,2,3,4,2])
+  const html = await render(view.body)
+  assert.match(html, /reader-chapter risk".*?<h3.*?披露时间：.*?<\/section><\/section><section class="reader-chapter positions"/)
+  assert.match(html, /reader-chapter positions".*?<h4.*?<strong>合计市值12,300.00元。<\/strong>.*?<\/section><\/section><\/section><section class="reader-chapter"><h2/)
+  assert.match(html, /<strong>数据边界。<\/strong>/)
+})

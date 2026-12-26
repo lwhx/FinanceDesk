@@ -428,7 +428,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         </n-alert>
         <template v-if="menu==='home'||menu==='monitor'">
           <n-alert v-if="pending?.days" type="warning" class="panel" title="有历史测试稿待迁移">
-            {{pending.days}} 个日期、{{pending.versions}} 个版本，最早为 {{pending.first}}。涉及日期的盘后正式稿暂不能入库。请先核对测试标记并备份，再确认迁移。
+            {{pending.days}} 个日期、{{pending.versions}} 个版本，最早为 {{pending.first}}。涉及日期的盘后正式稿暂不能入库。请先核对测试标记并备份，迁移后仍需补录正式稿。
             <n-button size="tiny" @click="navigate('test')">查看待迁移记录</n-button>
           </n-alert>
           <n-alert v-if="backupWarning" :type="server?.backup?.stale?'warning':'info'" class="panel" :show-icon="false">
@@ -455,7 +455,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <RecheckPanel v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
         <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
-        <template v-if="menu==='test'"><TestArchive @migrated="afterMigration"/></template>
+        <template v-if="menu==='test'"><TestArchive @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
         <template v-else-if="menu==='home'">
           <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?session.title+'尚未归档':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
           <template v-else-if="r">
@@ -473,7 +473,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :section="key" :archive="archiveLabel" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>
         </template>
-        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :section="entry.section" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :key="selectedSession" :session="selectedSession" :fixed-date="selectedDate" @stock="openStock" @report="openReport" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
@@ -488,7 +488,9 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
               <ReportImport :key="backfill.day+backfill.session" :target="backfill" @saved="backfilled"/>
             </n-card>
           </div>
-          <PublicationCenter ref="center" @open="openReport" @backfill="prepareBackfill"/>
+          <PublicationCenter ref="center" @open="openReport" @backfill="prepareBackfill"
+            @notifications="systemTab='notify';navigate('system')" @calendar="systemTab='data';navigate('system')"
+            @migration="navigate('test')" @monitor="navigate('monitor')"/>
           <ScheduledReports @changed="centerChanged"/>
         </template>
         <template v-else-if="menu==='monitor'">

@@ -4,7 +4,7 @@ import { ref,computed,onMounted,onBeforeUnmount } from 'vue'
 import { NCard,NButton,NAlert,NTag } from 'naive-ui'
 import { api } from '../api'
 import { beijingToday,errorText } from '../portfolio'
-import { labels,qualityLabels } from '../sections'
+import { fieldValue,labels,qualityLabels } from '../sections'
 import { statusLabels,flowLabels,safeUrl,type PeriodReport,type PeriodKind } from '../periodReports'
 import MarketChart from './MarketChart.vue'
 const props=defineProps<{dark:boolean;defaultDate?:string}>()
@@ -85,7 +85,7 @@ onBeforeUnmount(()=>{sequence++})
     </n-card>
     <n-card title="资金与市场情绪" class="panel">
       <div class="table-scroll"><table><thead><tr><th>指标</th><th>完整周期合计</th><th>仅覆盖日合计</th><th>覆盖</th><th>口径 / 状态</th></tr></thead><tbody>
-        <tr v-for="key in (['turnover_cny','net_inflow_cny'] as const)" :key="key"><td>{{flowLabels[key]}}</td><td><FinanceValue :field="key" :value="data.funds[key].period_sum_cny"/></td><td><FinanceValue :field="key" :value="data.funds[key].observed_sum_cny"/></td><td>{{data.funds[key].covered_days}} / {{data.funds[key].expected_days??'?'}}</td><td>{{statusLabels[data.funds[key].status]}}<div class="muted small">{{data.funds[key].scope||'—'}} {{data.funds[key].method||''}}</div></td></tr>
+        <tr v-for="key in (['turnover_cny','net_inflow_cny'] as const)" :key="key"><td>{{flowLabels[key]}}</td><td><FinanceValue :field="key" :value="data.funds[key].period_sum_cny"/></td><td><FinanceValue :field="key" :value="data.funds[key].observed_sum_cny"/></td><td>{{data.funds[key].covered_days}} / {{data.funds[key].expected_days??'?'}}</td><td>{{statusLabels[data.funds[key].status]}}<div class="muted small" :title="data.funds[key].scope || undefined">{{fieldValue('market_scope',data.funds[key].scope)||data.funds[key].scope||'—'}} {{data.funds[key].method||''}}</div></td></tr>
       </tbody></table></div>
       <div class="table-scroll capped"><table><thead><tr><th>日期</th><th>成交额</th><th>净流入</th><th>上涨家数</th><th>下跌家数</th><th>涨停家数</th><th>跌停家数</th></tr></thead><tbody>
         <tr v-for="d in data.daily" :key="d.trade_date"><td><button v-if="d.version" class="text-link" @click="emit('report',d.trade_date,d.version)">{{d.trade_date}}</button><span v-else>{{d.trade_date}}</span></td><td><FinanceValue field="turnover_cny" :value="d.funds.turnover_cny"/></td><td><FinanceValue field="net_inflow_cny" :value="d.funds.net_inflow_cny"/></td><td><FinanceValue field="advance_count" :value="d.sentiment.advance_count"/></td><td><FinanceValue field="decline_count" :value="d.sentiment.decline_count"/></td><td><FinanceValue field="limit_up_count" :value="d.sentiment.limit_up_count"/></td><td><FinanceValue field="limit_down_count" :value="d.sentiment.limit_down_count"/></td></tr>

@@ -54,7 +54,7 @@ async function save() {
       <span class="muted small">{{summary}}</span>
       <n-button size="small" v-if="!draft" :disabled="disabled" @click="edit">设置计划</n-button>
     </div>
-    <p class="muted small" v-if="revision==='initial'">尚未设置，默认统计三个时段的全部交易日。请按实际开始投递的日期调整。</p>
+    <p class="muted small" v-if="revision==='initial'">尚未设置计划，默认统计三个时段的全部交易日。</p>
     <p v-if="message" role="status">{{message}}</p>
     <form v-if="draft" @submit.prevent="save">
       <p class="small">起始日当天计入计划，留空表示不限制起始日。取消勾选会将该时段全部超期空缺列为历史空档。设置只改变统计范围，不会创建或停止外部任务、站内预约或告警。</p>

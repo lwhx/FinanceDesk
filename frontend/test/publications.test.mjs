@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -56,4 +56,25 @@ test('old failed batches remain visible after revision or acceptance without ena
   assert.equal(failedBatches(row),2)
   assert.equal(retryRequest(row),null)
   assert.equal(failedBatches(gap),0)
+})
+
+test('订阅提示反映当前设置，不能推定历史投递状态',()=>{
+  assert.match(subscriptionWarning('configured',[]),/未订阅/)
+  assert.equal(subscriptionWarning('configured',['post_market']),'')
+  assert.match(subscriptionWarning('disabled',['post_market']),/已关闭/)
+  assert.match(subscriptionWarning('invalid',[]),/有效/)
+  assert.equal(slotDetail({...archive,delivery:{status:'unknown'}}),'无推送记录')
+})
+
+test('按时段解释缺报，区分计划外监控与迁移阻塞',()=>{
+  const rows=[gap,{...gap,report_type:'pre_market'},archive,
+    {...gap,trade_date:'2026-12-23',report_type:'post_market',migration_pending:true},
+    {...gap,trade_date:'2026-12-19',historical_gap:true,in_plan:false,monitor_enabled:true}]
+  const summary=gapSummary(rows)
+  assert.deepEqual(summary.bySession,{pre_market:1,intraday:1,post_market:1})
+  assert.equal(summary.count,3)
+  assert.equal(summary.days,2)
+  assert.deepEqual(summary.migrationDays,['2026-12-23'])
+  assert.deepEqual(summary.outsidePlan,['intraday'])
+  assert.equal(canBackfill(rows[3]),false)
 })
