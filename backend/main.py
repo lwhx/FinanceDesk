@@ -22,7 +22,7 @@ from .monitoring import Monitor
 from .oauth import OAuthError
 from .report_spaces import log_session, test_marker
 from .portfolio import LedgerError
-from .routers import market_api, auth_setup, oauth_api, research_api, settings_api
+from .routers import market_api, auth_setup, oauth_api, research_api, settings_api, recheck
 from .routers.deps import AppContext
 from .schemas import SH
 from .security import LoginLimiter
@@ -243,6 +243,7 @@ def create_app(
     app.include_router(settings_api.router)
     app.include_router(research_api.router)
     app.include_router(market_api.router)
+    app.include_router(recheck.router)
 
     dist = Path(os.environ.get("FINANCEDESK_STATIC", "frontend/dist")).resolve()
     if (dist / "index.html").is_file():

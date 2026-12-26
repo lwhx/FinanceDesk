@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
+import { reasonLabels } from '../qualityHints'
 import { labels, qualityLabels } from '../sections'
 
 const props = defineProps<{ quality: ReportQuality }>()
@@ -14,30 +15,30 @@ const coverage = computed(() => {
   items.push(['成交额', s.turnover ? '可用' : '不可用'],['净流入', s.net_inflow ? '可用' : '不可用'])
   return items
 })
-const messages: Record<string,string> = {
-  missing_id: '缺少稳定标识，板块可填 series_id 或同花顺行业代码 thscode',
-  duplicate_id: '标识重复，冲突行已排除',
-  invalid_value: '日期不符或涨跌幅无效',
-  missing_scope: '请填写 market_scope 声明统计范围',
-  unverified: '只有已核实的同日数据可用于统计',
-  wrong_day: '记录日期与交易日不符',
-  invalid_turnover: '成交额缺失、格式无效或两个成交额字段冲突',
-  invalid_net_inflow: '净流入金额、口径或核实状态不满足统计条件',
-  missing: '缺少同日已核实的未复权收盘价',
-  conflict: '同一证券存在不同收盘价',
-  invalid: '持仓数量、日期或核实状态不满足核对条件',
-}
+const sections = ['market_indices', 'sector_rankings'] as const
+const aliases = computed(() => sections.reduce((sum,key) => sum+(props.quality.rows?.[key]?.alias_count ?? 0), 0))
 function explain(code:string) {
   const [key,reason] = code.split('.')
-  return [labels[key] || '收盘价', messages[reason] || code].join(' · ')
+  const row = sections.find(section=>key===section)
+  const count = row && props.quality.rows?.[row]?.reasons[reason]
+  return [labels[key] || '收盘价', reasonLabels[reason] || code, count && count+' 条'].filter(Boolean).join(' · ')
 }
+
 </script>
 <template>
   <n-card class="panel" size="small" title="日报质量与统计可用性">
-    <template #header-extra><n-tag size="small" :type="quality.warnings.length?'warning':'default'">{{quality.counts.verified||0}} / {{Object.keys(quality.modules).length}} 项已核实</n-tag></template>
+    <template #header-extra><n-tag size="small" :type="quality.warnings.length?'warning':'default'">{{quality.counts.verified||0}} / {{Object.keys(quality.modules).length}} 个模块已核实</n-tag></template>
     <div class="coverage"><div v-for="[label,value] in coverage" :key="label"><small class="muted">{{ label }}</small><strong>{{ value }}</strong></div></div>
-    <p class="muted small">{{sessionTitle(quality.session)}} · 按本时段来源声明检查字段。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
+    <p class="muted small">{{sessionTitle(quality.session)}} · 数字为可统计条数 / 归档条数，按当前规则重新解析。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
+    <p v-if="aliases" class="muted small">已兼容 {{ aliases }} 条使用其他涨跌幅字段的记录，归档原文保持不变。</p>
+    <p v-if="sections.some(k=>quality.modules[k]==='partial')" class="muted small">部分核实的指数和板块只统计明确标注为已核实、日期与来源符合要求的记录。</p>
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code">{{ explain(code) }}</li></ul>
+    <details v-if="quality.warnings.length">
+      <summary>如何补全统计字段</summary>
+      <p>指数填写市场与六位代码，板块可填写同花顺行业代码 thscode，也可使用唯一的 series_id。涨跌幅使用 pct_change、change_pct 或 price_change_ratio_pct，1.2 表示上涨 1.2%，多个字段必须一致。</p>
+      <p>部分核实的模块需按行填写 verification_status 为 verified、交易日 trade_date 和来源列表 source_ids。只引用模块中当天已核实的来源。收盘统计另需明确为未复权价格。</p>
+      <p class="muted small">同一行可能有多个问题。请先核实来源再提交修订版本，未确认的记录应保留原核验状态。</p>
+    </details>
     <details><summary>查看各模块核实状态</summary>
       <dl class="facts"><template v-for="(value,key) in quality.modules" :key="key"><dt>{{ labels[key] }}</dt><dd>{{qualityLabels[value]}}</dd></template></dl>
     </details>
@@ -49,4 +50,7 @@ function explain(code:string) {
 strong { display:block;font-size:17px;font-variant-numeric:tabular-nums }
 summary { cursor:pointer }
 ul { padding-left:20px }
+details { margin-top:10px; overflow-wrap:anywhere }
+details p, li { line-height:1.65 }
+:deep(.n-card-header){ flex-wrap:wrap; gap:6px }
 </style>

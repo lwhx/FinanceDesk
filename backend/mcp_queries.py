@@ -175,7 +175,7 @@ def report(conn, q, scopes):
             details["statistics"].pop("closes", None)
             details["warnings"] = [w for w in details["warnings"]
                                    if not w.startswith(("portfolio_snapshot.", "closes."))]
-        result.update(warnings=details["warnings"], statistics=details["statistics"])
+        result.update(warnings=details["warnings"], statistics=details["statistics"], rows=details["rows"])
     return result
 
 

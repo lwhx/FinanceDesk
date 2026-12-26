@@ -11,6 +11,19 @@ export const fields:Record<string,string>={
   close:'收盘价',open:'开盘价',high:'最高价',low:'最低价',pct_change:'涨跌幅 (%)',amount_cny:'成交额 (元)',
   quantity:'持仓数量',cost_cny:'成本 (元/股)',market_value_cny:'市值 (元)',daily_pnl_cny:'日盈亏 (元)',
   unrealized_pnl_cny:'浮动盈亏 (元)',net_buy_cny:'净买入 (元)',seats:'席位明细',url:'原文',
+  change_pct:'涨跌幅（兼容字段，%）',price_change_ratio_pct:'价格涨跌幅（%）',price_change:'涨跌额',
+  verification_status:'核验状态',source_ids:'来源编号',pct_change_unit:'涨跌幅单位',change_pct_unit:'涨跌幅单位',price_change_ratio_pct_unit:'价格涨跌幅单位',
+  ticker:'行情代码',volume:'成交量',turnover:'成交额',last_price:'最新价',open_price:'开盘价',high_price:'最高价',low_price:'最低价',prev_price:'前收盘价',
+  sector_name:'板块名称',rank:'排名',scope:'范围',stock_count:'股票数量',decline_count:'下跌家数',drop_5pct_count:'跌幅达 5% 家数',
+  confirmed_at:'确认时间',confirmation_date:'确认日期',confirmed_date:'确认日期',unit:'单位',unit_cost:'单位成本',valuation_date:'估值日',
+  cost_difference_cny:'成本差额（元）',static_change_cny:'静态变动（元）',basis:'计算口径',cost_price:'成本价',avg_cost:'平均成本',cost_basis:'成本口径',
+  market_value:'市值',daily_pnl:'当日盈亏',unrealized_pnl:'浮动盈亏',unrealized_pnl_pct:'浮动盈亏率（%）',broker_reported_diluted_cost:'券商摊薄成本',
+  target_date:'目标日期',ths_rank:'同花顺排名',eastmoney_rank:'东方财富排名',lhb_status:'龙虎榜状态',notice_date:'公告日期',observed_at:'观察时间',
+  security_type:'证券类型',buy_amount:'买入额',sell_amount:'卖出额',net_amount:'净买入额',net_pct_of_turnover:'净买入占成交额（%）',
+  turnover_pct:'换手率（%）',institution_net_amount:'机构净买入额',institution_net_pct_of_turnover:'机构净买入占成交额（%）',duplicate_disclosure_group:'重复披露组',
+  start_date:'起始日期',end_date:'结束日期',range_days:'区间天数',buy_cny:'买入额（元）',sell_cny:'卖出额（元）',institution_net_cny:'机构净买入（元）',
+  seat_amount_note:'席位金额说明',net_to_turnover_pct:'净额占成交额（%）',org_buy_count:'买入机构数',org_sell_count:'卖出机构数',range_note:'区间说明',
+  level:'级别',discovered_at:'发现时间',event_date:'事件日期',is_open:'是否开市',token_id:'凭据编号',
   report_type:'报告时段',version:'版本',token_name:'投递凭据',saved_at:'入库时间',error_code:'错误码',is_test:'测试标记',thscode:'同花顺代码',series_id:'序列标识',turnover_cny:'成交额 (元)',market_scope:'市场范围',source:'投递方式',provider:'数据源',tool:'接口',data_date:'数据日期',acquired_at:'取得时间',status:'状态',note:'备注'
 }
 export const nav=[

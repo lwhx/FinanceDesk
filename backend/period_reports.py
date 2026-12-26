@@ -13,6 +13,7 @@ from sqlalchemy import and_, select
 from .db import calendar, versions, trades
 from .report_spaces import live_reports as reports
 from .schemas import SECTION_NAMES, SH, valid_symbol
+from .report_values import identifier, number, percent, series_id, series_readings
 from .portfolio import LedgerError, active_rows, replay, fmt, snapshot_totals
 from .observations import verify_observations
 
@@ -36,22 +37,6 @@ def date_range(start, end):
     return [start+timedelta(days=i) for i in range(max(0,(end-start).days+1))]
 
 
-def number(value, minimum, maximum, scale=4):
-    if isinstance(value,bool) or not isinstance(value,(int,float,str,Decimal)):
-        return None
-    raw=str(value)
-    if not re.fullmatch(r"-?[0-9]{1,18}(\.[0-9]{1,8})?",raw):
-        return None
-    d=Decimal(raw)
-    if not Decimal(minimum)<=d<=Decimal(maximum) or d.as_tuple().exponent < -scale:
-        return None
-    return d
-
-
-def percent(value):
-    return number(value,"-100","10000",8)
-
-
 def amount(value, signed=True):
     return number(value,"-999999999999999999" if signed else "0","999999999999999999",2)
 
@@ -70,30 +55,8 @@ def string(value, maximum=200):
     return value[:maximum].strip() if isinstance(value,str) else ""
 
 
-def identifier(value):
-    # Stable namespaced identifier, never derive sector identity from display name.
-    if isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,119}",value):
-        return value
-    return None
-
-
 def verified(record, section):
     return record["payload"].get("data_quality",{}).get(section,{}).get("status")=="verified"
-
-
-def series_id(row, section):
-    key=identifier(row.get("series_id"))
-    if key:
-        return key
-    if section == "sector_rankings" and "series_id" not in row:
-        code = row.get("thscode")
-        if isinstance(code, str) and re.fullmatch(r"[0-9]{6}\.TI", code, re.IGNORECASE):
-            return "ths:" + code.upper()
-    if section=="market_indices":
-        market,code=row.get("market"),row.get("code")
-        if market in ("SH","SZ","BJ") and isinstance(code,str) and re.fullmatch(r"[0-9]{6}",code):
-            return market+":"+code
-    return None
 
 
 def decimal_pct(value):
@@ -112,28 +75,26 @@ def compound(values):
 def series_summary(records, section, expected, calendar_complete):
     per_series = {}
     for record in records:
-        if not verified(record,section):
-            continue
-        day=record["trade_date"]
-        grouped=defaultdict(list)
-        for row in record["payload"].get(section,[]):
-            key=series_id(row,section)
-            if key:
-                grouped[key].append(row)
-        for key, rows in grouped.items():
-            item=per_series.setdefault(key,{"series_id":key,"name":key,"values":{},
-                                           "conflict_days":[],"listed_days":0})
-            item["listed_days"]+=1
-            labels={string(r.get("name")) for r in rows if string(r.get("name"))}
-            if len(labels)==1:
-                item["name"]=next(iter(labels))
-            # Repeated rows are ambiguous even if the values happen to match.
-            if len(rows)!=1:
+        day = record["trade_date"]
+        payload = record["payload"]
+        whole_section = verified(record, section)
+        grouped = defaultdict(list)
+        for row, reading in zip(payload.get(section, []), series_readings(payload, section, day)):
+            if reading.key and (whole_section or reading.value is not None):
+                grouped[reading.key].append((row, reading))
+        for key, entries in grouped.items():
+            item = per_series.setdefault(key, {"series_id": key, "name": key, "values": {},
+                                               "conflict_days": [], "listed_days": 0})
+            item["listed_days"] += 1
+            labels = {string(row.get("name")) for row, _ in entries if string(row.get("name"))}
+            if len(labels) == 1:
+                item["name"] = next(iter(labels))
+            if len(entries) != 1:
                 item["conflict_days"].append(day)
                 continue
-            value=percent(rows[0].get("pct_change"))
-            if rows[0].get("trade_date",day)==day and value is not None:
-                item["values"][day]=value
+            reading = entries[0][1]
+            if reading.value is not None:
+                item["values"][day] = reading.value
     items=[]
     for item in per_series.values():
         values=item.pop("values")

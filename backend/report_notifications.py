@@ -11,7 +11,8 @@ from sqlalchemy import insert, select
 
 from .db import app_settings, notification_batches as batches
 from .notifications import NotificationError
-from .period_reports import daily_flow, percent, series_id
+from .period_reports import daily_flow
+from .report_values import series_readings
 from .report_spaces import SESSION_NAMES, SESSIONS, formal_versions, storage_key
 
 
@@ -53,17 +54,9 @@ def report_ref(message):
 
 
 def market_lines(payload, day):
-    quality = payload["data_quality"]
     lines = []
     for key, name in (("market_indices", "指数"), ("sector_rankings", "板块")):
-        if quality[key]["status"] != "verified":
-            continue
-        rows = payload[key]
-        ids = [series_id(row, key) for row in rows]
-        counts = Counter(ids)
-        changes = [percent(row.get("pct_change")) for ident, row in zip(ids, rows)
-                   if ident and counts[ident] == 1 and row.get("trade_date", day) == day]
-        valid = [v for v in changes if v is not None]
+        valid = [r.value for r in series_readings(payload, key, day) if r.value is not None]
         if valid:
             lines.append(f"报告所列{name} · 涨 {sum(x > 0 for x in valid)}，平 {valid.count(0)}，跌 {sum(x < 0 for x in valid)}")
     flow = daily_flow({"payload": payload, "trade_date": day})

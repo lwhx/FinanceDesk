@@ -17,6 +17,7 @@ from sqlalchemy import and_, insert, select, update
 from .db import trades, calendar, market_daily
 from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
+from .report_values import RowEvidence
 
 CENT = Decimal("0.01")
 PRICE = Decimal("0.0001")
@@ -275,14 +276,17 @@ def verified_section(payload, section):
 
 
 def closes(payload, day):
-    """Only explicitly unadjusted closes from verified same-day sections."""
+    """Only unadjusted closes with same-day evidence; equal prices collapse to one."""
     prices={}
+    if not payload:
+        return prices
     for section in ("stock_daily","portfolio_snapshot"):
-        if not verified_section(payload,section):
+        evidence = RowEvidence(payload, section, day)
+        if evidence.status not in ("verified", "partial"):
             continue
         for row in payload.get(section,[]):
             if (not valid_symbol(row) or row.get("price_basis")!="unadjusted"
-                    or row.get("trade_date",day)!=day):
+                    or evidence.problems(row)):
                 continue
             price=positive_decimal(row.get("close"),Decimal("1000000"),4)
             if price is not None:
@@ -316,8 +320,9 @@ def archive_quantities(payload):
         return None
     result={}
     day=payload.get("trade_date")
+    evidence = RowEvidence(payload, "portfolio_snapshot", day)
     for row in payload.get("portfolio_snapshot",[]):
-        if not valid_symbol(row) or row.get("trade_date",day)!=day:
+        if not valid_symbol(row) or evidence.problems(row):
             return None
         key=row["market"],row["code"]
         qty=share_count(row.get("quantity"))

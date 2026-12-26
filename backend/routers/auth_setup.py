@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, insert, select
 
+from .. import __version__
 from ..db import reports, sessions
 from ..security import token_hash, verify_password
 from ..settings import SettingsError
@@ -48,6 +49,12 @@ def health(ctx: AppContext = Depends(get_ctx)):
     except Exception:
         return JSONResponse({"status": "unavailable"}, 503)
     return {"status": "ok"}
+
+
+@router.get("/api/v1/runtime", dependencies=[Depends(require_session)])
+def runtime():
+    """Return only the running release, never the image environment or credentials."""
+    return {"version": __version__}
 
 
 def _open_setup_allowed() -> bool:

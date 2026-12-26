@@ -1,7 +1,8 @@
 """Summarize the submitted content only. Never return user-supplied text to MCP."""
 from collections import Counter
 
-from .period_reports import daily_flow, series_id, percent, identifier, turnover_value
+from .period_reports import daily_flow, turnover_value
+from .report_values import identifier, series_readings
 from .portfolio import closes, archive_quantities
 from .schemas import SECTION_NAMES
 from .report_spaces import session_name, test_marker
@@ -13,22 +14,19 @@ def assess(payload):
     problems = []
     modules = {name: quality[name]["status"] for name in SECTION_NAMES}
     stats = {}
+    details = {}
     for section in ("sector_rankings", "market_indices"):
         rows = payload[section]
-        keys = [series_id(row, section) for row in rows]
-        counts = Counter(keys)
-        valid = sum(1 for key, row in zip(keys, rows)
-                    if key and counts[key] == 1 and row.get("trade_date", day) == day
-                    and percent(row.get("pct_change")) is not None)
-        stats[section] = {"total": len(rows), "usable": valid if modules[section] == "verified" else 0}
-        if None in counts:
-            problems.append(section + ".missing_id")
-        if any(k and n > 1 for k, n in counts.items()):
-            problems.append(section + ".duplicate_id")
-        if any(percent(row.get("pct_change")) is None or row.get("trade_date", day) != day for row in rows):
-            problems.append(section + ".invalid_value")
-        if rows and modules[section] != "verified":
-            problems.append(section + ".unverified")
+        usable = []
+        reasons = Counter()
+        for index, reading in enumerate(series_readings(payload, section, day)):
+            if reading.value is not None:
+                usable.append(index)
+            reasons.update(reading.problems)
+        stats[section] = {"total": len(rows), "usable": len(usable)}
+        details[section] = {"usable_indices": usable, "reasons": dict(reasons),
+                            "alias_count": sum("pct_change" not in rows[i] for i in usable)}
+        problems.extend(section + "." + code for code in reasons)
 
     funds = payload["market_funds"]
     flow = daily_flow({"payload": payload, "trade_date": day})
@@ -62,4 +60,4 @@ def assess(payload):
             problems.append("portfolio_snapshot.invalid")
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
             "modules": modules, "counts": dict(Counter(modules.values())),
-            "statistics": stats, "warnings": problems}
+            "statistics": stats, "rows": details, "warnings": problems}

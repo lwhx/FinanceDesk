@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel } from '../monitor'
 
 const RULE_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -239,7 +239,7 @@ onBeforeUnmount(() => {
               <td>{{ noticeType(r) }}</td>
               <td><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ state(r.status) }}</n-tag></td>
               <td>{{ r.attempts }}</td>
-              <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}<div v-if="r.status === 'pending'" class="muted small">不早于 {{ stamp(r.next_attempt, data.timezone) }}</div></td>
+              <td>{{ r.last_error ? errorLabel(r.last_error) : '—' }}<div v-if="r.status === 'pending'" class="muted small">{{ pendingLabel(r,data) }}</div></td>
             </tr>
           </tbody>
         </table>

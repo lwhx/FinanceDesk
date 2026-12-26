@@ -6,8 +6,9 @@ const props=defineProps<{indices:DailySeries;sectors:DailySeries}>()
 const order=ref<'leaders'|'laggards'|'all'>('leaders')
 const indices=computed(()=>props.indices.slice(0,8))
 const sectors=computed(()=>[...props.sectors].sort((a,b)=>b.change-a.change))
-const up=computed(()=>sectors.value.filter(x=>x.change>0).length)
-const down=computed(()=>sectors.value.filter(x=>x.change<0).length)
+const counted=computed(()=>sectors.value.filter(x=>!x.displayOnly))
+const up=computed(()=>counted.value.filter(x=>x.change>0).length)
+const down=computed(()=>counted.value.filter(x=>x.change<0).length)
 const shown=computed(()=>order.value==='all'?sectors.value:order.value==='leaders'
   ?sectors.value.filter(s=>s.change>0).slice(0,12)
   :sectors.value.filter(s=>s.change<0).slice(-12).reverse())
@@ -18,22 +19,22 @@ function shade(n:number){
 </script>
 <template>
   <div v-if="indices.length" class="tape">
-    <div v-for="i in indices" :key="i.id"><span>{{i.name}}</span><strong :class="i.change>0?'rise':i.change<0?'fall':''">{{i.label}}</strong></div>
+    <div v-for="i in indices" :key="i.id"><span>{{i.name}}<small v-if="i.displayOnly"> · 仅展示</small></span><strong :class="i.change>0?'rise':i.change<0?'fall':''">{{i.label}}</strong></div>
   </div>
   <n-card v-if="sectors.length" class="panel" title="板块热力图">
     <div class="tools">
-      <div class="caption"><span class="rise">涨 {{up}}</span> · 平 {{sectors.length-up-down}} · <span class="fall">跌 {{down}}</span></div>
+      <div class="caption" v-if="counted.length"><span class="rise">涨 {{up}}</span> · 平 {{counted.length-up-down}} · <span class="fall">跌 {{down}}</span></div>
       <div class="buttons">
         <n-button v-for="o in (['leaders','laggards','all'] as const)" :key="o" size="small" :type="order===o?'primary':'default'" @click="order=o">{{o==='leaders'?'领涨':o==='laggards'?'领跌':'全部'}}</n-button>
       </div>
     </div>
-    <p v-if="!shown.length" class="empty">这份报告没有{{order==='leaders'?'上涨':'下跌'}}的板块。</p>
+    <p v-if="!shown.length" class="empty">当前可展示的记录中没有{{order==='leaders'?'上涨':'下跌'}}的板块。</p>
     <div v-else class="heat">
       <div v-for="sector in shown" :key="sector.id" :style="{backgroundColor:shade(sector.change)}">
-        <span>{{sector.name}}</span><strong>{{sector.label}}</strong>
+        <span>{{sector.name}}<small v-if="sector.displayOnly"> · 仅展示</small></span><strong>{{sector.label}}</strong>
       </div>
     </div>
-    <p class="muted small">仅统计这份报告中已核实且有涨跌幅的 {{sectors.length}} 个板块。颜色深浅代表涨跌幅绝对值，每格等面积。</p>
+    <p class="muted small">涨平跌统计覆盖 {{counted.length}} 个板块。<template v-if="counted.length!==sectors.length">仅展示的记录缺少稳定标识，不计入统计。</template>颜色深浅代表涨跌幅绝对值，每格等面积。</p>
   </n-card>
 </template>
 <style scoped>
