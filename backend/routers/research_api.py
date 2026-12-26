@@ -59,13 +59,16 @@ class McpAuthorizeInput(BaseModel):
     token_hash: str = Field(min_length=64, max_length=64)
 
 
-def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False):
+def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False,
+                    *, backfill: str | None = None):
+    if backfill is not None and backfill != f"{body.trade_date}/{session_name(body.report_type)}":
+        raise HTTPException(422, "backfill_target_mismatch")
     try:
         result = publish(
             ctx.engine,
             body,
             ctx.current_origin(),
-            source=source, dry_run=dry_run,
+            source=source, dry_run=dry_run, backfill=backfill is not None,
             token_id=token_id,
             token_name=token_name,
         )
@@ -154,8 +157,8 @@ def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depe
 
 
 @router.post("/api/v1/reports/preview", dependencies=[Depends(require_session), Depends(browser_write)])
-def check_report(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
-    return _persist_report(ctx, body, "manual", dry_run=True)
+def check_report(body: DailyReport, ctx: AppContext = Depends(get_ctx), backfill: str | None = Query(None, max_length=32)):
+    return _persist_report(ctx, body, "manual", dry_run=True, backfill=backfill)
 
 
 class MigrationRequest(BaseModel):
@@ -178,8 +181,8 @@ def move_tests(body: MigrationRequest, ctx: AppContext = Depends(get_ctx)):
 
 
 @router.post("/api/v1/reports/import", dependencies=[Depends(require_session), Depends(browser_write)])
-def import_report(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
-    return _persist_report(ctx, body, "manual")
+def import_report(body: DailyReport, ctx: AppContext = Depends(get_ctx), backfill: str | None = Query(None, max_length=32)):
+    return _persist_report(ctx, body, "manual", backfill=backfill)
 
 
 def session_order(column, test=False):

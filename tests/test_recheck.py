@@ -123,3 +123,73 @@ def test_recheck_aliases_on_requested_page_only(client, engine, monkeypatch):
     assert quality["rows"]["sector_rankings"]["alias_count"] == 1
     current = client.get("/api/v1/reports/" + DAY + "?report_type=intraday").json()
     assert current["report"]["sector_rankings"] == [sector]
+
+
+INDEX = URL + "/index"
+
+
+def test_index_bounded_same_as_history_no_payload_or_test(client, engine, monkeypatch):
+    from backend.routers import recheck
+    assert client.get(INDEX).status_code == 401
+    login(client)
+    for query in ("start_date=2026-01-10&end_date=2026-01-01", "report_type=post_market_test",
+                  "offset=-1", "limit=0", "limit=51"):
+        assert client.get(INDEX + "?" + query).status_code == 422
+    assert client.get(URL + "?snapshot=wrong").status_code == 422
+    for session in SESSIONS:
+        assert publish(engine, report(report_type=session), ORIGIN)["success"]
+        assert publish(engine, report(report_type=session, is_test=True), ORIGIN)["success"]
+    before = snapshot(engine)
+    monkeypatch.setattr(recheck, "assess", lambda *_: pytest.fail("index parsed report content"))
+    one = client.get(INDEX, params={"limit": 2})
+    assert one.headers["cache-control"] == "no-store"
+    first = one.json()
+    last = client.get(INDEX, params={"limit": 2, "offset": 2}).json()
+    assert first["snapshot"] == last["snapshot"] and first["total"] == last["total"] == 3
+    assert len(first["items"]) == 2 and len(last["items"]) == 1
+    expected = client.get("/api/v1/reports?report_type=all").json()
+    assert first["items"] + last["items"] == [
+        dict(trade_date=r["trade_date"], report_type=r["report_type"], version=r["latest_version"])
+        for r in expected]
+    assert client.get(INDEX + "?report_type=daily_market").json()["items"] == first["items"][:1]
+    assert snapshot(engine) == before
+
+
+def test_pinned_batch_tracks_revisions_and_reports_only_eligible_gaps(client, engine):
+    login(client)
+    body = report().model_dump(mode="json")
+    body["data_quality"]["ai_analysis"] = {"status": "not_applicable"}
+    assert publish(engine, DailyReport.model_validate(body), ORIGIN)["success"]
+    assert publish(engine, report(report_type="intraday"), ORIGIN)["success"]
+    index = client.get(INDEX).json()
+    opts = {"snapshot": index["snapshot"], "summary": True, "limit": 1}
+    before = snapshot(engine)
+    first = client.get(URL, params=opts).json()
+    assert first["more"]
+    q = first["items"][0]["quality"]
+    assert "ai_analysis" not in q["empty_modules"] and "market_summary" not in q["empty_modules"]
+    assert "sector_rankings" in q["empty_modules"]
+    assert not ({"rows", "preflight", "exclusions"} & q.keys())
+    assert snapshot(engine) == before
+    assert publish(engine, report(report_type="pre_market", is_test=True), ORIGIN)["success"]
+    assert not client.get(URL, params={**opts, "offset": 1}).json()["more"]
+    assert publish(engine, report(base_version=1, market_summary={"conclusion": "correction"},
+                                  generated_at=DAY + "T22:00:00+08:00"), ORIGIN)["success"]
+    stale = client.get(URL, params={**opts, "offset": 1})
+    assert stale.status_code == 409 and stale.json()["detail"] == "archive_changed"
+    newer = client.get(INDEX).json()
+    assert newer["total"] == index["total"] and newer["snapshot"] != index["snapshot"]
+    assert client.get(URL, params={"snapshot": newer["snapshot"]}).json()["items"][0]["version"] == 2
+
+
+def test_batch_cannot_mix_pages_on_new_archive_or_quarantine(client, engine):
+    login(client)
+    assert publish(engine, report(), ORIGIN)["success"]
+    old = client.get(INDEX).json()["snapshot"]
+    assert publish(engine, report(report_type="intraday"), ORIGIN)["success"]
+    assert client.get(URL, params={"snapshot": old}).status_code == 409
+    new = client.get(INDEX).json()["snapshot"]
+    with engine.begin() as conn:
+        conn.execute(insert(legacy_tests).values(trade_date=DAY, version=1))
+    assert client.get(URL, params={"snapshot": new}).status_code == 409
+    assert client.get(INDEX).json()["total"] == 1

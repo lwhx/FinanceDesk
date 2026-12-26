@@ -5,7 +5,7 @@ import os
 import secrets
 
 import httpx
-from backend.mcp_scoped import ScopedMCP
+from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from backend.mcp_permissions import bearer_value, normalize
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
@@ -70,11 +70,8 @@ def create_mcp_app(
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
-    @mcp.tool()
+    @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
-        """Archive a daily report. Use dry_run=true to check without saving.
-        Use report.report_type pre_market (09:00), intraday (10:00) or post_market
-        (20:30, also daily_market) in Beijing time. Set report.is_test=true for test data. Returns quality counts, never holdings."""
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -111,18 +108,7 @@ def create_mcp_app(
                         "error_code": "backend_invalid_response",
                         "retryable": True,
                     }
-                return {
-                    k: result.get(k)
-                    for k in (
-                        "success",
-                        "status",
-                        "trade_date",
-                        "version",
-                        "report_url",
-                        "error_code",
-                        "retryable", "is_test", "report_type", "quality", "dry_run", "projected_status",
-                    )
-                }
+                return publish_receipt(result)
             return {
                 "success": False,
                 "status": "error" if res.status_code >= 500 else "rejected",

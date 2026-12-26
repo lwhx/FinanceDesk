@@ -15,6 +15,13 @@ export const reasonLabels: Record<string, string> = {
   invalid_net_inflow: '净流入金额、口径或核实状态不满足统计条件',
   missing: '缺少同日已核实的未复权收盘价',
   conflict: '同一证券存在不同收盘价',
+  invalid_symbol: '缺少市场或六位证券代码',
+  invalid_basis: '收盘价需要明确标为未复权 unadjusted',
+  invalid_close: '收盘价缺失，或不是大于 0、不超过 100 万且至多四位小数的价格',
+  invalid_quantity: '持仓核对需要非负整数数量',
+  duplicate_symbol: '持仓快照内同一证券只能出现一次',
+  partial_snapshot: '部分核实的记录可用于独立报价，不能据此核对整份持仓',
+  missing_method: '缺少有效的净流入口径',
   invalid: '持仓数量、日期或核实状态不满足核对条件',
 }
 
@@ -36,4 +43,16 @@ export function chartSummary(quality: ReportQuality, section: DailySection) {
     }
   }
   return [counts, ...reasons.slice(0,2)].join(' · ')
+}
+
+// Raw coordinates stay zero-based in the API. The report view uses one-based row numbers.
+export function rowRanges(indices:number[]) {
+  const groups:string[] = []
+  for (let i = 0; i < indices.length; i++) {
+    const first = indices[i] + 1
+    while (i+1 < indices.length && indices[i+1] === indices[i]+1) i++
+    const last = indices[i] + 1
+    groups.push(first === last ? String(first) : first+'–'+last)
+  }
+  return groups.join('、')
 }

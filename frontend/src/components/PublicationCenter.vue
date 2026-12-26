@@ -2,10 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, ApiError } from '../api'
+import PublicationPlans from './PublicationPlans.vue'
+import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, hasGap, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
+  groupDays, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
   retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
@@ -28,9 +30,11 @@ const counts = computed(()=>{
   const rows = data.value?.rows ?? []
   return [
     ['正式入库',rows.filter(r=>r.version).length],
-    ['超期缺报',rows.filter(hasGap).length],
+    ['计划内缺报',rows.filter(hasGap).length],
+    ['历史空档',rows.filter(r=>r.historical_gap).length],
     ['日历未覆盖',new Set(rows.filter(r=>r.calendar==='unknown').map(r=>r.trade_date)).size+' 天'],
-    ['推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
+    ['最新版本推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
+    ['全部失败批次',rows.reduce((n,row)=>n+failedBatches(row),0)],
   ]
 })
 const last = computed(()=>data.value?.latest_mcp_submission)
@@ -133,7 +137,7 @@ async function retry(row:Slot) {
       <label>截至日期 <input type="date" v-model="date" class="archive-date" min="1990-01-01" :max="data?.today" /></label>
       <n-button size="small" attr-type="submit" :disabled="retrying">查询</n-button>
       <n-button size="small" :disabled="retrying" @click="changeRange('')">截至今天</n-button>
-      <label><input type="checkbox" v-model="gapsOnly" :disabled="retrying" />只看缺报日</label>
+      <label><input type="checkbox" v-model="gapsOnly" :disabled="retrying" />只看计划内缺报日</label>
     </form>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <p v-if="!data && busy" role="status">正在读取发布记录…</p>
@@ -142,6 +146,8 @@ async function retry(row:Slot) {
       <div class="numbers">
         <div v-for="[name,value] in counts" :key="name"><small class="muted">{{name}}</small><strong>{{value}}</strong></div>
       </div>
+      <PublicationPlans v-if="data.plans" :plans="data.plans" :revision="data.plans_revision"
+        :disabled="busy || retrying || !!error" @saved="refresh()" />
       <div class="summary">
         <section>
           <strong>全站正式 MCP 投递</strong>
@@ -163,8 +169,8 @@ async function retry(row:Slot) {
         <p>请在「系统管理 → 数据维护与投递记录」补全这些日期，以免正式报告被退回。</p>
         <p>{{data.future_missing.join('、')}}</p>
       </details>
-      <p class="muted small">选择时段查看提交、入库和通知。缺报按当前截止时间判断，与是否开启告警无关。时间表不能证明外部任务已经执行。</p>
-      <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的超期缺报。':'当前范围内暂无记录。'}}</div>
+      <p class="muted small">选择时段查看预约、提交、入库和各版本通知。超期未归档的交易日时段按当前计划范围分为计划内缺报与历史空档。告警开关不改变统计，时间表不代表外部任务已执行。</p>
+      <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的计划内缺报。':'当前范围内暂无记录。'}}</div>
       <div v-else class="calendar-grid">
         <div class="grid columns">
           <span>报告日期</span>
@@ -175,25 +181,35 @@ async function retry(row:Slot) {
             <div class="day"><strong>{{day}}</strong><span class="muted small">{{calendarLabels[slots[0].calendar]}}</span></div>
             <button v-for="slot in slots" :key="slot.report_type" type="button" class="slot"
               :aria-expanded="slotKey(slot)===expanded"
-              :aria-label="[day,sessionTitle(slot.report_type),publicationLabels[slot.state],slot.version ? 'V'+slot.version : '',slotDetail(slot)].join(' ')"
+              :aria-label="[day,sessionTitle(slot.report_type),publicationLabels[slot.state],slot.version ? 'V'+slot.version : '',slotDetail(slot),slot.schedule?'已预约 '+format(slot.schedule.run_at):'',slot.migration_pending?'待迁移':''].join(' ')"
               :class="{overdue:hasGap(slot),archived:!!slot.version,issue:slot.state==='calendar_unknown'||slot.state==='rejected'}"
               @click="toggle(slot)">
               <small class="part">{{sessionTitle(slot.report_type)}}</small>
               <strong>{{publicationLabels[slot.state]}}<template v-if="slot.version"> V{{slot.version}}</template></strong>
+              <small v-if="slot.schedule">{{slot.schedule.status==='running'?'执行中':slot.schedule.retry_at?'待重试':'已预约'}} · {{format(slot.schedule.retry_at??slot.schedule.run_at)}}</small>
+              <small v-if="slot.migration_pending" class="warn">测试稿待迁移</small>
               <small v-if="slotDetail(slot)" :class="{warn:slot.delivery?.status==='failed'}">{{slotDetail(slot)}}</small>
+              <small v-if="failedBatches(slot) && slot.delivery?.status!=='failed'" class="warn">曾失败 {{failedBatches(slot)}} 批</small>
             </button>
           </div>
           <section class="trace" v-if="selected && selected.trade_date===day">
             <div class="line">
               <strong>{{day}} · {{sessionTitle(selected.report_type)}}</strong>
               <n-button v-if="selected.version" size="small" @click="emit('open',day,selected.version,selected.report_type)">查看 V{{selected.version}}</n-button>
-              <n-button v-else-if="hasGap(selected)" size="small" type="primary" :disabled="!!error || busy" @click="emit('backfill',day,selected.report_type)">补录报告</n-button>
+              <n-button v-else-if="canBackfill(selected)" size="small" type="primary" :disabled="!!error || busy" @click="emit('backfill',day,selected.report_type)">补录报告</n-button>
               <n-button size="small" :disabled="retrying" @click="toggle(selected)">收起</n-button>
             </div>
+            <n-alert v-if="selected.schedule" type="warning">
+              预约 #{{selected.schedule.id}} · {{selected.schedule.status==='running'?'正在执行':'等待执行'}} · 预约时间 {{format(selected.schedule.run_at)}}。
+              <span v-if="selected.schedule.retry_at">预计重试 {{format(selected.schedule.retry_at)}}。</span>
+              <span v-if="!selected.version">为避免版本冲突，补录已暂停。请等待任务结束，或先在下方撤销未到期预约。</span>
+            </n-alert>
+            <n-alert v-if="selected.migration_pending" type="warning">该日有历史测试稿待迁移。请先到「测试归档」核对并处理，再提交盘后正式报告。</n-alert>
             <div class="stages">
               <section>
                 <h4>计划与截止</h4>
-                <p>预期 {{selected.planned}}（北京）</p>
+                <p v-if="selected.in_plan!==false">预期 {{selected.planned}}（北京）</p>
+                <p v-else>未纳入当前计划</p>
                 <p>截止 {{selected.deadline}}（站点）</p>
                 <p class="small">{{selected.monitor_enabled?'缺报告警已启用':'缺报告警未启用'}}</p>
                 <p v-if="selected.calendar==='unknown'">请先补全交易日历。</p>
@@ -215,6 +231,8 @@ async function retry(row:Slot) {
                   <p>最新 V{{selected.version}}</p>
                   <p>{{format(selected.archived_at)}}</p>
                 </template>
+                <p v-else-if="selected.migration_pending">待处理历史测试稿</p>
+                <p v-else-if="selected.schedule">已有预约，尚未归档</p>
                 <p v-else>{{hasGap(selected)?'已超期，等待补录':publicationLabels[selected.state]}}</p>
               </section>
               <section>
@@ -235,6 +253,8 @@ async function retry(row:Slot) {
                 <p v-else>{{selected.version?'没有该版本的推送记录':'无正式归档，不触发报告通知。'}}</p>
               </section>
             </div>
+            <DeliveryHistory v-if="selected.delivery_history?.length" :events="selected.delivery_history" :timezone="data.timezone"
+              @open="v=>selected && emit('open',day,v,selected.report_type)" />
             <n-alert v-if="message" type="success">{{message}}</n-alert>
             <n-alert v-if="retryError" type="error">{{retryError}}</n-alert>
           </section>
@@ -251,7 +271,7 @@ async function retry(row:Slot) {
 .line label{gap:5px;min-width:0}
 .line input[type=date]{max-width:100%}
 .numbers,.summary,.stages,.grid{display:grid;gap:8px;grid-template-columns:repeat(4,minmax(0,1fr))}
-.numbers{margin:14px 0}
+.numbers{margin:14px 0;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
 .numbers>div{background:var(--bg);border-radius:8px;padding:10px 14px}
 .numbers strong{display:block;font-size:21px}
 .summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:12px}

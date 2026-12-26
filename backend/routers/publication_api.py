@@ -1,4 +1,4 @@
-"""Authenticated publication timeline and explicit notification retry."""
+"""Authenticated publication timeline, plan settings and explicit notification retry."""
 from datetime import date
 from typing import Literal
 
@@ -7,6 +7,7 @@ from pydantic import Field
 
 from ..publication_center import publications
 from ..publication_delivery import retry_report
+from ..publication_plans import PlansUpdate, update_plans
 from ..schemas import StrictModel
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -17,6 +18,11 @@ router = APIRouter()
 def publication_overview(end_date: date | None = None, days: int = Query(14, ge=1, le=31),
                          ctx: AppContext = Depends(get_ctx)):
     return publications(ctx.engine, ctx.settings_store.snapshot(), end_date, days)
+
+
+@router.post("/api/v1/publications/plans", dependencies=[Depends(require_session), Depends(browser_write)])
+def set_plans(body: PlansUpdate, ctx: AppContext = Depends(get_ctx)):
+    return update_plans(ctx.engine, body)
 
 
 class RetryNotice(StrictModel):

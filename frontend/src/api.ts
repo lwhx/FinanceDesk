@@ -46,8 +46,15 @@ export interface ReportQuality {
     turnover: boolean
     net_inflow: boolean
   }
-  rows?: Partial<Record<'market_indices'|'sector_rankings', {usable_indices:number[];alias_count:number;reasons:Record<string,number>}>>
+  rows?: Partial<Record<'market_indices'|'sector_rankings', {usable_indices:number[];display_only_indices?:number[];alias_count:number;reasons:Record<string,number>}>>
   warnings: string[]
+  preflight?: {
+    rates_pct: Partial<Record<'market_indices'|'sector_rankings'|'closes',number|null>>
+    zero_usable: string[]
+    warning?: string
+    guidance: Record<string,string>
+  }
+  exclusions?: Array<{section:string; reason:string; field:string; indices:number[]; count:number}>
 }
 export interface Receipt {
   report_type: MarketSession

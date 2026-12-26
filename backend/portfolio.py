@@ -275,22 +275,38 @@ def verified_section(payload, section):
     return quality.get("status")=="verified"
 
 
-def closes(payload, day):
-    """Only unadjusted closes with same-day evidence; equal prices collapse to one."""
-    prices={}
+def closes(payload, day, *, explain=None):
+    """Use one decision for valuation and optional row-level quality explanations."""
+    prices = {}
     if not payload:
         return prices
-    for section in ("stock_daily","portfolio_snapshot"):
+    accepted = []
+    for section in ("stock_daily", "portfolio_snapshot"):
         evidence = RowEvidence(payload, section, day)
-        if evidence.status not in ("verified", "partial"):
+        if explain is None and evidence.status not in ("verified", "partial"):
             continue
-        for row in payload.get(section,[]):
-            if (not valid_symbol(row) or row.get("price_basis")!="unadjusted"
-                    or evidence.problems(row)):
+        for index, row in enumerate(payload.get(section, [])):
+            problems = evidence.problems(row)
+            if not valid_symbol(row):
+                problems.append("invalid_symbol")
+            if row.get("price_basis") != "unadjusted":
+                problems.append("invalid_basis")
+            price = positive_decimal(row.get("close"), Decimal("1000000"), 4)
+            if price is None:
+                problems.append("invalid_close")
+            if problems:
+                if explain:
+                    for reason in problems:
+                        explain(section, index, reason)
                 continue
-            price=positive_decimal(row.get("close"),Decimal("1000000"),4)
-            if price is not None:
-                prices.setdefault((row["market"],row["code"]),set()).add(price)
+            key = (row["market"], row["code"])
+            prices.setdefault(key, set()).add(price)
+            if explain:
+                accepted.append((section, index, key))
+    # Equal observations count once. On conflict, neither source can be preferred.
+    for section, index, key in accepted:
+        if len(prices[key]) > 1:
+            explain(section, index, "conflict")
     return prices
 
 

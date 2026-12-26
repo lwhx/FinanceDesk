@@ -4,10 +4,11 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, or_, select
 
-from .db import calendar, legacy_tests, logs, notification_attempts, reports
+from .db import calendar, legacy_tests, logs, notification_attempts, reports, scheduled_reports
 from .monitoring import day_start
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
+from .publication_plans import in_plan, read_plans
 from .report_spaces import LIVE, SESSIONS, formal_reports, formal_versions, session_name, storage_key
 
 # These are expectations for external publishers, not evidence of job execution.
@@ -17,8 +18,8 @@ PLANS = {
     "post_market": ("20:30", "report_deadline", "report_missing"),
 }
 ERRORS = {"validation_failed", "calendar_missing", "market_closed", "test_migration_pending",
-          "base_version_mismatch", "stale_generation", "verified_section_downgrade",
-          "partial_section_downgrade", "database_unavailable"}
+          "backfill_requires_first_version", "base_version_mismatch", "stale_generation", "verified_section_downgrade",
+          "partial_section_downgrade", "database_unavailable", "schedule_slot_busy"}
 COLUMNS = (logs.c.trade_date, logs.c.report_type, logs.c.saved_at, logs.c.source,
            logs.c.status, logs.c.version, logs.c.error_code)
 
@@ -76,9 +77,19 @@ def _archives(conn, start, end):
     test_keys = {(day, tests[kind]) for day, kind in conn.execute(
         select(t.trade_date, t.report_type).where(t.trade_date.between(start, end), t.report_type.in_(tests)))}
     pending = legacy_tests.c.trade_date
-    test_keys.update((day, "post_market") for day in conn.scalars(
-        select(pending).where(pending.between(start, end)).distinct()))
-    return archives, test_keys
+    migrations = {(day, "post_market") for day in conn.scalars(
+        select(pending).where(pending.between(start, end)).distinct())}
+    return archives, test_keys | migrations, migrations
+
+
+def _schedules(conn, start, end):
+    c = scheduled_reports.c
+    rows = conn.execute(select(c.trade_date, c.report_type, c.id, c.run_at, c.status, c.attempts, c.next_attempt)
+                        .where(c.trade_date.between(start, end), c.status.in_(("pending", "running"))))
+    return {(r.trade_date, r.report_type): dict(
+        id=r.id, status=r.status, run_at=r.run_at, attempts=r.attempts,
+        retry_at=r.next_attempt if r.attempts and r.status == "pending" else None,
+    ) for r in rows}
 
 
 def _submissions(conn, start, end):
@@ -125,12 +136,14 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
         markets = dict(conn.execute(select(day, calendar.c.is_open).where(
             or_(day.between(start_iso, end_iso), day.between(future[0], future[-1])))).all())
         latest, latest_archive = _latest_external(conn)
-        archives, test_keys = _archives(conn, start_iso, end_iso)
+        plans, revision = read_plans(conn)
+        schedules = _schedules(conn, start_iso, end_iso)
+        archives, test_keys, migrations = _archives(conn, start_iso, end_iso)
         submissions, test_times = _submissions(conn, start_iso, end_iso)
         used = conn.scalar(select(func.count()).select_from(notification_attempts).where(
             notification_attempts.c.channel == "serverchan", notification_attempts.c.attempted_at >= day_start(now)))
 
-        deliveries = delivery_map(conn, start_iso, end_iso, now, blocked=used >= settings.notify.daily_limit)
+        deliveries, history = delivery_map(conn, start_iso, end_iso, now, blocked=used >= settings.notify.daily_limit)
 
     rows = []
     mon, notify = settings.monitor, settings.notify
@@ -144,8 +157,12 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
             key = (ds, session)
             version, saved = archives.get(key, (None, None))
             submission = submissions.get(key)
-            overdue = market == "open" and not version and (current < today or now.time() >= time.fromisoformat(deadline))
+            expected = in_plan(plans, session, ds)
+            gap = market == "open" and not version and (current < today or now.time() >= time.fromisoformat(deadline))
+            overdue = expected and gap
             state = _state(version, market, submission, key in test_keys, overdue)
+            if not expected and state == "waiting":
+                state = "historical_gap" if gap else "outside_plan"
             delivery = None
             if version:
                 # Current preferences cannot tell us what happened to old reports.
@@ -153,9 +170,12 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
             rows.append(dict(trade_date=ds, report_type=session, calendar=market, state=state, overdue=overdue,
                              planned=plan, deadline=deadline, monitor_enabled=mon.enabled and mon.rules.get(rule, False),
                              version=version, archived_at=saved, last_test_at=test_times.get(key),
-                             submission=submission, delivery=delivery))
+                             in_plan=expected, historical_gap=gap and not expected, schedule=schedules.get(key),
+                             migration_pending=key in migrations, submission=submission, delivery=delivery,
+                             delivery_history=history.get(key, [])))
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
+                plans=plans, plans_revision=revision,
                 timezone=settings.general.timezone, future_missing=[d for d in future if markets.get(d) not in (0, 1)],
                 latest_mcp_submission=latest, latest_mcp_at=latest["at"] if latest else None,
                 latest_mcp_archive_at=latest_archive, attempts_today=used, daily_limit=notify.daily_limit,

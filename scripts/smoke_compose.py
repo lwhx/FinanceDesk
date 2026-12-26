@@ -164,6 +164,7 @@ def main():
                     "arguments": {"report": payload, "dry_run": True}}, 20)
         info = check.get("structuredContent") or json.loads(check["content"][0]["text"])
         assert info["status"] == "preview" and info["is_test"] and info["quality"]["counts"]
+        assert "rates_pct" in info["quality"]["preflight"]
         assert not obj(WEB + "/api/v1/reports?test=true", opener=browser)
         trial = rpc(mcp_token, "tools/call", {"name": "publish_daily_report",
                     "arguments": {"report": payload}}, 21)
@@ -234,10 +235,21 @@ def main():
     assert detail["report"]["market_summary"] == payload["market_summary"]
     check = obj(WEB + "/api/v1/report-recheck?end_date=" + day, opener=browser)
     assert len(check["items"]) == 1 and check["items"][0]["quality"]["rows"] == detail["quality"]["rows"]
-    assert obj(WEB + "/api/v1/runtime", opener=browser)["version"]
+    index = obj(WEB + "/api/v1/report-recheck/index?end_date=" + day, opener=browser)
+    assert index["total"] == 1 and index["items"][0]["trade_date"] == day
+    batch = obj(WEB + "/api/v1/report-recheck?summary=true&end_date=" + day +
+                "&snapshot=" + index["snapshot"], opener=browser)
+    assert batch["items"][0]["quality"]["statistics"] == detail["quality"]["statistics"]
+    version = obj(WEB + "/api/v1/runtime", opener=browser)["version"]
+    runtime = obj(WEB + "/api/v1/runtime?details=true", opener=browser)
+    assert runtime["version"] == version
+    assert runtime["static"] == {"version": version, "revision": runtime["revision"]}
+    assert runtime["pending_tests"]["days"] == 0 and not runtime["backup"]["enabled"]
     assert obj(WEB + "/api/v1/scheduled-reports", opener=browser)["items"] == []
     center = obj(WEB + "/api/v1/publications?days=1&end_date=" + day, opener=browser)
+    assert center["plans"]["pre_market"]["enabled"] and center["plans_revision"]
     slots = center["rows"]
+    assert slots[2]["delivery_history"][0]["version"] == 1
     assert len(slots) == 3 and [slot["state"] for slot in slots] == ["test_only", "test_only", "archived"]
     assert slots[2]["submission"]["status"] == "duplicate" and slots[2]["delivery"]["status"] == "disabled"
     obj(WEB + "/api/v1/logout", {}, csrf, browser)

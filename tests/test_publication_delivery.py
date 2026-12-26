@@ -60,7 +60,11 @@ def test_failed_report_only_duplicate_retries_and_disabled_subscription(engine):
     m.sender = lambda dest,title,text: seen.append(text)
     m.deliver("serverchan", now)
     assert len(seen) == 1 and "test fixture" not in seen[0]
-    latest = client.get("/api/v1/publications?days=1&end_date="+DAY).json()["rows"][2]["delivery"]
+    slot = client.get("/api/v1/publications?days=1&end_date="+DAY).json()["rows"][2]
+    latest = slot["delivery"]
+    assert [(e["version"], e["id"], e["decision"], e["status"]) for e in slot["delivery_history"]] == [
+        (1, 2, "retry", "accepted"), (1, 1, "queued", "failed")]
+    assert "test fixture" not in json.dumps(slot["delivery_history"])
     assert (latest["status"], latest["manual_retries"], latest["total_requests"]) == ("accepted", 1, 2)
     assert retry(id=2).status_code == 409  # no replay of accepted notifications
     assert retry().status_code == 409
