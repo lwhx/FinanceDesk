@@ -169,7 +169,7 @@ function download() {
 dialog.research-reader{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;border:0;margin:0;padding:0 clamp(12px,4vw,64px) 50px;overflow:auto;overscroll-behavior:contain}
 .reader-tools,.reader-layout{max-width:1140px;margin:auto}
 .reader-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 0;background:var(--panel);border-block:1px solid var(--border)}
-dialog .reader-tools{position:sticky;top:0;z-index:1}
+dialog .reader-tools{position:sticky;top:0;z-index:2}
 .reader-meta{color:var(--muted);margin-right:auto;font-size:13px}
 .research-reader :is(button,select,textarea){border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--panel);color:var(--text)}
 .research-reader button:hover,.research-reader .reader-expand{color:var(--accent);border-color:var(--accent)}
@@ -201,7 +201,14 @@ dialog .reader-tools{position:sticky;top:0;z-index:1}
 .reader-chapter code{font-size:.92em;padding:.1em .3em;border-radius:4px;background:var(--bg)}
 .reader-chapter pre,.research-reader textarea{background:var(--bg);white-space:pre-wrap;padding:16px;line-height:1.7}
 .research-reader textarea{display:block;resize:vertical;width:100%;height:60vh;font:14px/1.8 monospace}
-.reader-table{max-width:100%;overflow:auto;font-size:14px}
+.reader-table{max-width:100%;overflow:auto;overscroll-behavior-x:contain;font-size:14px;scroll-padding-top:48px}
+.reader-table.bounded{max-height:max(220px,58vh)}
+.reader-table:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.reader-table-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;color:var(--muted);font-size:13px}
+.reader-table-tools button{padding:3px 9px}
+.reader-table th{white-space:normal;min-width:100px}
+.reader-table.bounded th{position:sticky;top:0;z-index:1;box-shadow:0 1px var(--border)}
+.reader-table tbody tr:is(:hover,:focus-within){background:var(--bg)}
 .reader-table td{min-width:100px}
 .research-reader a{color:var(--accent);text-underline-offset:3px;text-decoration:underline}
 @media(max-width:960px){

@@ -1,5 +1,6 @@
 """进程内独立鉴权的分权 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
 import contextvars
+from pydantic import StrictBool
 import hashlib
 import json
 from datetime import datetime
@@ -11,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
 from . import oauth
-from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
+from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt, quality_block
 from .mcp_queries import execute
 from .mcp_permissions import bearer_value
 from .archive import publish
@@ -74,7 +75,12 @@ def _response_indicates_error(raw_body: bytes) -> bool:
     if "error" in msg and msg["error"] is not None:
         return True
     result = msg.get("result")
-    return isinstance(result, dict) and bool(result.get("isError"))
+    if not isinstance(result, dict) or not result.get("isError"):
+        return False
+    structured = result.get("structuredContent")
+    # The SDK may invoke tools in a child task. A strict preflight refusal is
+    # an intentional read-only result, not a failed JSON schema submission.
+    return not (isinstance(structured, dict) and structured.get("error_code") == "quality_review_required")
 
 
 def build_mcp_gateway(ctx):
@@ -104,8 +110,12 @@ def build_mcp_gateway(ctx):
     )
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
-    async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
         _tool_invoked.set(True)
+        if require_clean:
+            blocked = quality_block(report)
+            if blocked:
+                return blocked
         meta = _current_token_meta.get() or {}
         try:
             result = await run_in_threadpool(

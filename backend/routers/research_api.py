@@ -27,7 +27,7 @@ from ..backtest import (
 from ..db import calendar_sources, calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
 from ..report_quality import assess
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
-                             migrate, preview, session_name, storage_key)
+                             inspect_pending, migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
 from ..portfolio_sync import PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
@@ -170,6 +170,20 @@ class MigrationRequest(BaseModel):
 def preview_tests(ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.connect() as conn:
         return preview(conn)
+
+
+@router.get("/api/v1/test-migrations/{day}/{version}", dependencies=[Depends(require_session)])
+def inspect_test(day: date, version: int, ctx: AppContext = Depends(get_ctx)):
+    if not 1 <= version <= 2**63 - 1:
+        raise HTTPException(404, "pending_test_not_found")
+    try:
+        with ctx.engine.connect() as conn:
+            item = inspect_pending(conn, day.isoformat(), version)
+    except (ValueError, RecursionError):
+        raise HTTPException(409, "pending_test_unreadable") from None
+    if item is None:
+        raise HTTPException(404, "pending_test_not_found")
+    return item
 
 
 @router.post("/api/v1/test-migrations", dependencies=[Depends(require_session), Depends(browser_write)])

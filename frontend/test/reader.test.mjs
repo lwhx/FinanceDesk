@@ -149,3 +149,37 @@ test('带层级的持仓和风险章节框包含子标题，保留正文标签�
   assert.match(html, /reader-chapter positions".*?<h4.*?<strong>合计市值12,300.00元。<\/strong>.*?<\/section><\/section><\/section><section class="reader-chapter"><h2/)
   assert.match(html, /<strong>数据边界。<\/strong>/)
 })
+
+test('正文与摘要支持紧贴中文的 ETF、百分比区间、斜杠和全角括号', async () => {
+  const inputs = ['ETF（+2.68%）','+2.68%～+3.0%','+1.20%/-0.35%','上涨 2,943／下跌 2,380','-2.38%—-0.12%']
+  const source = inputs.map(s=>'盘中**'+s+'**后').join('，')
+  for (const html of [await render(parseReport(source,'复盘','a').body),await render(inlineText(source))]) {
+    for (const item of inputs) assert.ok(html.includes('盘中<strong>'+item+'</strong>后'))
+    assert.doesNotMatch(html,/\*\*/)
+  }
+  const code = '盘中**ETF（+2.68%）**后'
+  const html = await render(inlineText('`'+code+'` [原文](https://example.org/a**23**b)'))
+  assert.ok(html.includes('<code>'+code+'</code>'))
+  assert.ok(html.includes('href="https://example.org/a**23**b"'))
+})
+
+test('无标准标题的旧版复盘保留编号目录，时间、结论和报价只在正文中显示', async () => {
+  const src = ['12 月 25 日复盘','北京时间｜周五','核心结论','披露时间：08:30',
+    '1. 持仓与复核','（二）板块','2.68%','P2｜日历风险'].map(s=>'**'+s+'**').join('\n')
+  const view = parseReport(src,'复盘','rs')
+  assert.deepEqual(view.chapters.map(c=>c.text),['1. 持仓与复核','（二）板块'])
+  const html = await render(view.body)
+  for (const phrase of ['北京时间｜周五','核心结论','披露时间：08:30','2.68%','P2｜日历风险']) {
+    assert.ok(html.includes('<strong>'+phrase+'</strong>'))
+  }
+})
+
+test('长表限制初始高度、可展开全部行且不截断正文', async () => {
+  const table = count => '|名称|涨幅|\n|---|---|\n'+'|示例|+1.2%|\n'.repeat(count)
+  const html = await render(parseReport(table(24)+'\n'+table(2)+'\n最后一段','表格','t').body)
+  assert.equal(html.match(/<table>/g)?.length,2)
+  assert.equal(html.match(/<tr>/g)?.length,28)
+  assert.equal(html.match(/展开全部行/g)?.length,1)
+  assert.match(html,/aria-label="报告表格，共 24 行"/)
+  assert.match(html,/最后一段/)
+})

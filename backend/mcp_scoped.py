@@ -6,13 +6,18 @@ from mcp.server.fastmcp import FastMCP
 
 from .mcp_permissions import permitted
 from .mcp_queries import TOOLS
-from .report_quality import mcp_exclusions
+from .report_quality import assess, mcp_exclusions
+from .report_spaces import session_name, test_marker
 
 
 PUBLISH_DESCRIPTION = """Archive a report. First call dry_run=true (no save or notification).
 Check quality.preflight.rates_pct and zero_usable. Inspect quality.exclusions by field
-(first 20 zero-based indices per reason and field). Correct only from verified evidence.
-Recheck before submitting with dry_run=false. Warnings alone do not block archival.
+(hint, missing_count, first 20 zero-based indices and missing_indices per reason and field).
+Use quality.preflight.next_step. Correct only from verified evidence, then repeat dry_run.
+Never invent calendar dates or change verification status to remove a warning.
+For strict submissions set require_clean=true on preview and submit. Any diagnostic
+warning or exclusion returns quality_review_required without publishing. The default
+remains advisory. Recheck before submitting with dry_run=false.
 Use report.report_type pre_market (09:00), intraday (10:00) or post_market (20:30,
 also daily_market) in Beijing time. Set report.is_test=true for test data.
 Example market_indices row {"market":"SH","code":"000001","pct_change":1.2}.
@@ -20,6 +25,22 @@ Use a unique series_id or thscode e.g. 881155.TI for sector_rankings.
 Percent points, no % suffix. For partial modules each usable row must explicitly have
 verification_status=verified, matching trade_date and source_ids of declared, verified
 same-day sources. Closing prices require close and price_basis=unadjusted."""
+
+
+def quality_block(report):
+    """Check the supplied data before either gateway can initiate a write."""
+    payload = report.model_dump(mode="json")
+    quality = assess(payload)
+    if quality["warnings"] or quality["exclusions"]:
+        receipt = publish_receipt({
+            "success": False, "status": "rejected", "dry_run": True,
+            "is_test": test_marker(payload), "report_type": session_name(report.report_type),
+            "error_code": "quality_review_required", "retryable": False,
+            "trade_date": payload["trade_date"], "quality": quality,
+        })
+        return types.CallToolResult(isError=True, structuredContent=receipt,
+            content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))])
+    return None
 
 
 def publish_receipt(result):
@@ -30,7 +51,12 @@ def publish_receipt(result):
     )}
     quality = receipt["quality"]
     if isinstance(quality, dict) and "exclusions" in quality:
-        receipt["quality"] = {**quality, "exclusions": mcp_exclusions(quality)}
+        groups = mcp_exclusions(quality)
+        plan = {**quality.get("preflight", {}),
+                "next_step": "review_fields" if groups or quality.get("warnings") else "no_quality_warnings",
+                "review_groups": len(groups),
+                "missing_groups": sum(bool(g.get("missing_count")) for g in groups)}
+        receipt["quality"] = {**quality, "exclusions": groups, "preflight": plan}
     return receipt
 
 

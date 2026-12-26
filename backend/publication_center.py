@@ -2,10 +2,10 @@
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 
 from .db import calendar, legacy_tests, logs, notification_attempts, reports, scheduled_reports
-from .monitoring import day_start
+from .monitoring import day_start, future_calendar_gaps
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .publication_plans import in_plan, read_plans
@@ -129,12 +129,12 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
     if not 1 <= days <= 31 or end > today or end.toordinal() < days:
         raise LedgerError("invalid_date_range", 422)
     start_iso, end_iso = (end - timedelta(days=days-1)).isoformat(), end.isoformat()
-    future = [(today + timedelta(days=n)).isoformat() for n in range(1, 15)]
     with engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
         day = calendar.c.trade_date
         markets = dict(conn.execute(select(day, calendar.c.is_open).where(
-            or_(day.between(start_iso, end_iso), day.between(future[0], future[-1])))).all())
+            day.between(start_iso, end_iso))).all())
+        future_missing = future_calendar_gaps(conn, today)
         latest, latest_archive = _latest_external(conn)
         plans, revision = read_plans(conn)
         schedules = _schedules(conn, start_iso, end_iso)
@@ -147,7 +147,9 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
 
     rows = []
     mon, notify = settings.monitor, settings.notify
-    _, channels = destinations_from_values(notify.enabled, notify.serverchan_sendkey)
+    destinations, channels = destinations_from_values(notify.enabled, notify.serverchan_sendkey,
+                                                      notify.telegram_bot_token, notify.telegram_chat_id)
+    alert_sessions = [session for session, (_, _, event) in PLANS.items() if event in notify.events]
     for n in range(days):
         current = end - timedelta(days=n)
         ds = current.isoformat()
@@ -176,7 +178,8 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
                 plans=plans, plans_revision=revision,
-                timezone=settings.general.timezone, future_missing=[d for d in future if markets.get(d) not in (0, 1)],
+                timezone=settings.general.timezone, future_missing=future_missing,
+                monitor_enabled=mon.enabled, alert_sessions=alert_sessions, alert_channels=list(destinations),
                 latest_mcp_submission=latest, latest_mcp_at=latest["at"] if latest else None,
                 latest_mcp_archive_at=latest_archive, attempts_today=used, daily_limit=notify.daily_limit,
                 serverchan_state=channels["serverchan"], resets_at=day_start(now + timedelta(days=1)),

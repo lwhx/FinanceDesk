@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { formatFinance, financeUnitCompatible } from '../src/financeFormat.ts'
+import { formatFinance, financeUnitCompatible, quoteContext, rawFieldUnit } from '../src/financeFormat.ts'
 
 test('每日复盘的市场数据以元及百分数为原始口径，保留原值', () => {
   assert.deepEqual(formatFinance('turnover', 1360640636800), { text: '1.36 万亿元', raw: '1360640636800', tone: '' })
@@ -113,4 +113,30 @@ test('混合行使用字段单位，保留不兼容单位的原始值', () => {
   }
   assert.equal(financeUnitCompatible({unit:'%', turnover:1.23, change_pct:0.2}, 'turnover'), false)
   assert.equal(financeUnitCompatible({unit:'%', turnover:1.23, turnover_cny:1.23}, 'turnover'), false)
+})
+
+test('冲突值只采用字段自己的单位或同种度量的行单位', () => {
+  const mixed = Object.freeze({ unit:'%', change_pct:1.23, turnover_cny:100000000, turnover:200000000 })
+  for (const k of ['name','index_name','turnover','turnover_cny','advance_count']) assert.equal(rawFieldUnit(mixed,k), '')
+  assert.equal(rawFieldUnit(mixed,'change_pct'), '%')
+  assert.equal(rawFieldUnit({unit:'万元'},'change_pct'), '')
+  assert.equal(rawFieldUnit({unit:'万元'},'amount_cny'), '万元')
+  assert.equal(rawFieldUnit({...mixed, turnover_unit:'亿元'},'turnover'), '亿元')
+  assert.equal(rawFieldUnit({...mixed, change_pct_unit:null},'change_pct'), '')
+})
+
+test('持仓、交易与日 K 的 ETF 行情精度一致，代码本身不作类型证据', () => {
+  const stock = {market:'SH',code:'588710',name:'示例'}
+  const entries = [{data:{...stock,asset_type:'etf'}}]
+  const view = (s,rows) => formatFinance('close','0.8300',quoteContext(s,rows)).text
+  assert.equal(view(stock), '0.83')
+  assert.equal(view(stock,entries), '0.830')
+  assert.equal(view({...stock,asset_type:'stock'},entries), '0.83')
+  assert.equal(view({...stock,name:'示例ETF'}), '0.830')
+  assert.equal(view({...stock,market:'SZ'},entries), '0.83')
+  assert.equal(view({...stock,code:'588000'},entries), '0.83')
+  for (const key of ['open','high','low','close']) {
+    assert.equal(formatFinance(key,'1.2034',quoteContext(stock,entries)).text, '1.2034')
+    assert.equal(formatFinance(key,'1.2',quoteContext(stock,entries)).text, '1.200')
+  }
 })

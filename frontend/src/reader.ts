@@ -1,18 +1,18 @@
 import MarkdownIt, { type Token } from 'markdown-it'
-import { h, type VNode, type VNodeArrayChildren } from 'vue'
+import { defineComponent, h, ref, type VNode, type VNodeArrayChildren } from 'vue'
 import { webUrl } from './reportFields.ts'
 
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true, maxNesting: 32 })
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 
-// CommonMark treats a sign or percent symbol next to Han text as punctuation.
-// Handle only compact numeric emphasis at the inline cursor. Escapes, code,
-// link destinations and the original copy/export text stay with the parser.
+// Punctuation at a Han boundary can prevent CommonMark from pairing the
+// delimiters. Recognize bounded quote expressions, leaving nested markup,
+// escapes, URLs, code and the original copy/export text with the parser.
 md.inline.ruler.before('emphasis', 'han-amount', (state, silent) => {
   const { src, pos, posMax } = state
   if (silent || !src.startsWith('**', pos) || src[pos - 1] === '*') return false
-  const match = /^\*\*([\p{Script=Han}\d.,，+−%％¥￥()（） -]{1,64})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 69)))
-  if (!match || match[1].trim() !== match[1] || !/\d/.test(match[1])) return false
+  const match = /^\*\*([\p{Script=Han}a-zA-Z\d０-９.,，+＋−%％¥￥()（）\/／~～–—±→、·：: -]{1,96})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 101)))
+  if (!match || match[1].trim() !== match[1] || !/[\d０-９]/.test(match[1]) || /:\/\//.test(match[1])) return false
   const end = pos + match[0].length
   if (!/\p{Script=Han}/u.test(src[pos - 1] || '') && !/\p{Script=Han}/u.test(src[end] || '')) return false
   state.push('strong_open', 'strong', 1)
@@ -27,6 +27,30 @@ const allowed = new Set(['p', 'strong', 'em', 's', 'blockquote', 'ol', 'ul', 'li
 
 function linkProps(url: string) {
   return { href: url, target: '_blank', rel: 'noopener noreferrer nofollow', referrerpolicy: 'no-referrer' }
+}
+
+const LongTable = defineComponent({
+  props: { rows: { type: Number, required: true } },
+  setup(props, { slots }) {
+    const expanded = ref(false)
+    return () => h('div', { class: 'reader-long' }, [
+      h('div', { class: 'reader-table-tools' }, [
+        h('span', '共 ' + props.rows + ' 行'),
+        h('button', { type: 'button', 'aria-expanded': expanded.value,
+          onClick: () => { expanded.value = !expanded.value } },
+        expanded.value ? '收起长表' : '展开全部行')
+      ]),
+      h('div', { class: ['reader-table', { bounded: !expanded.value }],
+        tabindex: 0, role: 'region', 'aria-label': '报告表格，共 ' + props.rows + ' 行' }, slots.default?.())
+    ])
+  }
+})
+
+function tableView(el: VNode, map: Token['map']) {
+  const rows = map ? map[1] - map[0] - 2 : 0 // Exclude the header and separator.
+  return rows > 10
+    ? h(LongTable, { rows }, { default: () => el })
+    : h('div', { class: 'reader-table', tabindex: 0, role: 'region', 'aria-label': '报告表格' }, [el])
 }
 
 // Render a closed set of Markdown nodes as Vue children. Neither raw HTML nor
@@ -50,7 +74,7 @@ function nodes(tokens: Token[]): VNodeArrayChildren {
       } else {
         const start = tag === 'ol' && open!.attrGet('start')
         const el = h(tag, start ? { start: Number(start) } : {}, children)
-        parent.push(tag === 'table' ? h('div', { class: 'reader-table', tabindex: 0 }, [el]) : el)
+        parent.push(tag === 'table' ? tableView(el, open!.map) : el)
       }
     } else if (token.type === 'inline') out.push(nodes(token.children || []))
     else if (token.type === 'hardbreak' || token.type === 'softbreak') out.push(h('br'))
@@ -82,12 +106,14 @@ function legacyMark(line: Token[], first: boolean, structured: boolean) {
   if (!text || label.some(t => t.type.endsWith('break'))) return
   const rest = line.slice(end + 1)
   const standalone = rest.every(t => t.type === 'text' && !t.content.trim())
+  if (/^(?:北京时间|披露时间|发布时间|生成时间|数据截至|今日结论|核心结论|对原判断的影响|维持原判断|P\d+\s*[|｜])/.test(text)) return
   if (first && standalone && /复盘|简报|分析|日报|周报|月报/.test(text)
     && text.length <= 80 && !/[：:。！？]/.test(text)) return { label, level: 1, rest: [] }
   if (structured || text.length > 32) return
-  const known = /^(?:你的|我的|当前|明日|今日|盘后)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界)/.test(text)
+  const numbered = /^(?:[一二三四五六七八九十百]{1,3}[、.．]|\d{1,2}(?:[、．]|\.(?!\d))|[（(][一二三四五六七八九十百\d]{1,3}[）)])\s*\S/.test(text)
+  const known = numbered || /^(?:你的|我的|当前|明日|今日|盘后)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界)/.test(text)
   if (/[：:。！？；]/.test(text.slice(0, -1)) || /[\d,.]+\s*(?:%|％|元|股|份|万|亿)|披露时间|合计市值/.test(text)) return
-  if (!known && (text.length > 16 || /[。，！？：:]/.test(text) || !standalone)) return
+  if (!known && (text.length > 16 || /[。，！？：:|｜%\d]/.test(text) || !standalone)) return
   if (!standalone && !/[。:：]$/.test(text)) {
     if (rest[0]?.type !== 'text' || !/^\s*[：:]/.test(rest[0].content)) return
     rest[0].content = rest[0].content.replace(/^\s*[：:]\s*/, '')

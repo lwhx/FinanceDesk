@@ -3,24 +3,23 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { sessions } from '../marketSessions'
-import type { PublicationPlans } from '../publications'
+import {sessionSettings, type PublicationPlans, type PublicationData} from '../publications'
 
-const props = defineProps<{ plans:PublicationPlans; revision:string; disabled:boolean }>()
-const emit = defineEmits<{saved:[]}>()
+const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
+const emit = defineEmits<{saved:[];monitor:[];notifications:[]}>()
 const busy = ref(false)
 const draft = ref<PublicationPlans>()
 const base = ref('')
 const issue = ref('')
 const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
-const summary = computed(()=>sessions.map(s=>{
-  const rule=props.plans[s.id]
-  return s.title+' '+(!rule.enabled?'未纳入':rule.start_date?rule.start_date+' 起':'全部日期')
-}).join(' · '))
+const summary = computed(()=>sessions.map(s=>({...s,...sessionSettings(props.data,s.id)})))
+const outside = computed(()=>summary.value.filter(s=>s.outside).map(s=>s.title))
+const unsubscribed = computed(()=>summary.value.filter(s=>s.unsubscribed).map(s=>s.title))
 
 function edit() {
   base.value=props.revision
-  draft.value=JSON.parse(JSON.stringify(props.plans))
+  draft.value=JSON.parse(JSON.stringify(props.data.plans))
   issue.value=message.value=''
 }
 watch(()=>props.revision,()=>{ if (!draft.value) message.value='' })
@@ -50,10 +49,28 @@ async function save() {
 <template>
   <section class="plans">
     <div class="bar">
-      <strong>计划范围</strong>
-      <span class="muted small">{{summary}}</span>
-      <n-button size="small" v-if="!draft" :disabled="disabled" @click="edit">设置计划</n-button>
+      <strong>发布计划与通知</strong>
+      <span class="small muted">当前设置 · 缺报截止时间按 {{data.timezone}}</span>
+      <div class="bar links" v-if="!draft">
+        <n-button size="small" :disabled="disabled" @click="edit">设置计划</n-button>
+        <n-button size="small" @click="emit('notifications')">设置报告订阅</n-button>
+        <n-button size="small" @click="emit('monitor')">查看缺报告警规则</n-button>
+      </div>
     </div>
+    <div class="compare">
+      <section v-for="s in summary" :key="s.id">
+        <strong>{{s.title}}</strong>
+        <dl>
+          <dt>统计范围</dt><dd>{{s.scope}}</dd>
+          <dt>报告推送</dt><dd>{{s.report}}</dd>
+          <dt>缺报检查</dt><dd>{{s.check}}</dd>
+          <dt>新告警推送</dt><dd>{{s.alert}}</dd>
+        </dl>
+      </section>
+    </div>
+    <p class="muted small">发布计划只影响缺报统计，不会创建投递任务或变更告警。报告推送仅支持 Server酱，通道配置不代表历史送达。</p>
+    <p class="attention" v-if="outside.length">{{outside.join('、')}} 当前不在统计计划内，仍启用了缺报检查。请按需调整监控规则。</p>
+    <p class="attention" v-if="unsubscribed.length && data.report_sessions.length && data.serverchan_state==='configured'">计划内的{{unsubscribed.join('、')}}未订阅，归档后不会推送报告。</p>
     <p class="muted small" v-if="revision==='initial'">尚未设置计划，默认统计三个时段的全部交易日。</p>
     <p v-if="message" role="status">{{message}}</p>
     <form v-if="draft" @submit.prevent="save">
@@ -79,7 +96,15 @@ async function save() {
 .plans{border:1px solid var(--border);border-radius:8px;padding:12px;margin:12px 0}
 .plans p{margin:6px 0}
 .bar,.rules,.rules>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.plans>.bar button{margin-left:auto}
+.links{margin-left:auto}
+.compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.compare section{border-radius:8px;background:var(--bg);padding:10px 12px;min-width:0}
+.compare dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:6px 0 0;font-size:13px}
+.compare dt{color:var(--muted)}
+.compare dd{margin:0;text-align:right}
+.attention{color:#a44826}
+.dark .attention{color:#ffa598}
+@media(max-width:990px){.compare{grid-template-columns:1fr}.links{margin-left:0}}
 .rules{margin:12px 0;gap:16px}
 .rules>div{padding:10px;background:var(--bg);border-radius:6px}
 .rules label{max-width:100%}

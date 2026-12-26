@@ -6,12 +6,14 @@ import * as echarts from 'echarts/core'
 import {CandlestickChart,LineChart} from 'echarts/charts'
 import {GridComponent,TooltipComponent,DataZoomComponent} from 'echarts/components'
 import {CanvasRenderer} from 'echarts/renderers'
-import {api,type Stock} from '../api'
+import {api,type Stock,type StockEntry} from '../api'
+import {quoteContext} from '../financeFormat'
 import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 interface Bar {open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
 interface Row {trade_date:string;bar:Bar|null}
-const props=defineProps<{stock:Stock;dark:boolean}>()
+const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
+const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
 const el=ref<HTMLDivElement>(),active=ref<number|null>(null)
 let instance:echarts.ECharts|undefined,observer:ResizeObserver|undefined,seq=0
@@ -69,9 +71,9 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <n-alert v-if="conflicts.length" type="warning">价格冲突已留空 {{conflicts.join('、')}}</n-alert>
     <div v-if="selected" class="reading">
-      <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :value="selected.bar?.open"/></span>
-      <span>高 <FinanceValue field="high" :value="selected.bar?.high"/></span><span>低 <FinanceValue field="low" :value="selected.bar?.low"/></span>
-      <span>收 <FinanceValue field="close" :value="selected.bar?.close"/></span>
+      <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :row="instrument" :value="selected.bar?.open"/></span>
+      <span>高 <FinanceValue field="high" :row="instrument" :value="selected.bar?.high"/></span><span>低 <FinanceValue field="low" :row="instrument" :value="selected.bar?.low"/></span>
+      <span>收 <FinanceValue field="close" :row="instrument" :value="selected.bar?.close"/></span>
       <small>{{!selected.bar?'未取得':selected.bar.source==='report'?'盘后 V'+selected.bar.version:'补充日线'}}</small>
     </div>
     <div v-show="available.length" ref="el" class="candle" role="img" :aria-label="stock.code+' 日线图，详细价格可展开查看'"></div>
@@ -79,7 +81,9 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <p class="muted small">已录入 {{rows.length}} 个交易日 · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
     <details v-if="available.length"><summary>查看日线明细</summary>
       <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th></tr></thead>
-        <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td><td><FinanceValue field="open" :value="r.bar?.open"/></td><td><FinanceValue field="high" :value="r.bar?.high"/></td><td><FinanceValue field="low" :value="r.bar?.low"/></td><td><FinanceValue field="close" :value="r.bar?.close"/></td><td><FinanceValue field="volume" :value="r.bar?.volume"/></td></tr></tbody>
+        <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td>
+          <td v-for="field in (['open','high','low','close'] as const)" :key="field"><FinanceValue :field="field" :row="instrument" :value="r.bar?.[field]"/></td>
+          <td><FinanceValue field="volume" :value="r.bar?.volume"/></td></tr></tbody>
       </table></div></details>
   </n-card>
 </template>

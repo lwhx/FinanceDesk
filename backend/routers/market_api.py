@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select, func
 
 from ..db import calendar_sources, market_daily
-from ..market_data import Symbol, chart, MarketBatch, History, ingest, history
+from ..market_data import Symbol, chart, coverage_gaps, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
 router = APIRouter(prefix="/api/v1/market", dependencies=[Depends(require_session)])
@@ -48,3 +48,16 @@ def prices(q: ChartQuery = Query(), ctx: AppContext = Depends(get_ctx)):
         conn.exec_driver_sql("BEGIN")
         return chart(conn, Symbol(market=q.market,code=q.code), q.limit,
                      min(q.end_date or datetime.now(SH).date(),datetime.now(SH).date()).isoformat())
+
+
+class GapQuery(Symbol):
+    start_date: date
+    end_date: date
+
+
+@router.get("/gaps")
+def gap_list(q: GapQuery = Query(), ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return coverage_gaps(conn, Symbol(market=q.market, code=q.code),
+                             q.start_date, q.end_date, datetime.now(SH))

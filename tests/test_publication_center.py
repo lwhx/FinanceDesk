@@ -292,3 +292,26 @@ def test_only_formal_versions_are_in_delivery_history(engine):
     assert [r["migration_pending"] for r in rows] == [False, False, True]
     assert rows[-1]["version"] == 1
     assert rows[-1]["delivery_history"] == [dict(version=1, decision="unknown", status="unknown")]
+
+
+def test_alert_channels_and_subscriptions_are_independent_of_plan(engine):
+    from test_serverchan_reports import KEY, worker
+    store = SettingsStore(engine, ConfigCrypto.from_raw(generate_master_key()), default_origin=ORIGIN)
+    store.update_notify(enabled=True, serverchan_sendkey=KEY, events=["pre_market_missing"],
+                        telegram_bot_token="123456:" + "x" * 25, telegram_chat_id="9090909",
+                        report_sessions=["post_market"])
+    view = publications(engine, store.snapshot(), days=1, now=NOW)
+    assert view["monitor_enabled"]
+    assert view["alert_sessions"] == ["pre_market"] and view["report_sessions"] == ["post_market"]
+    assert view["alert_channels"] == ["serverchan", "telegram"]
+    assert not view["rows"][0]["monitor_enabled"] and view["rows"][2]["monitor_enabled"]
+    assert "9090909" not in str(view) and KEY not in str(view) and "123456:" not in str(view)
+    with engine.begin() as conn:
+        conn.execute(insert(calendar), [
+            {"trade_date": (NOW.date() + timedelta(days=i)).isoformat(), "is_open": i % 2}
+            for i in range(1, 15) if i != 8])
+    status = worker(engine, store, lambda *_: None).status(NOW)
+    refresh = publications(engine, store.snapshot(), days=1, now=NOW)
+    assert status["future_missing"] == refresh["future_missing"] == ["2026-01-13"]
+    store.update_notify(enabled=False)
+    assert publications(engine, store.snapshot(), days=1, now=NOW)["alert_channels"] == []

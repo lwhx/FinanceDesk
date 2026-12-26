@@ -13,7 +13,7 @@ from sqlalchemy import and_, select
 from .db import calendar, versions, trades
 from .report_spaces import live_reports as reports
 from .schemas import SECTION_NAMES, SH, valid_symbol
-from .report_values import identifier, market_scope, number, percent, series_id, series_readings
+from .report_values import RowEvidence, identifier, market_scope, number, series_readings
 from .portfolio import LedgerError, active_rows, replay, fmt, snapshot_totals
 from .observations import verify_observations
 
@@ -66,6 +66,10 @@ def verified(record, section):
 
 
 def decimal_pct(value):
+    if value and abs(value) < Decimal("0.00005"):
+        # Preserve small non-zero moves which would otherwise display as 0.0000.
+        rounded = value.quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+        return format(rounded, "f").rstrip("0") if rounded else "0.0000"
     return format(value.quantize(Decimal("0.0001"),rounding=ROUND_HALF_UP),"f")
 
 
@@ -80,6 +84,7 @@ def compound(values):
 
 def series_summary(records, section, expected, calendar_complete):
     per_series = {}
+    alternate_name = "index_name" if section == "market_indices" else "sector_name"
     for record in records:
         day = record["trade_date"]
         payload = record["payload"]
@@ -92,7 +97,8 @@ def series_summary(records, section, expected, calendar_complete):
             item = per_series.setdefault(key, {"series_id": key, "name": key, "values": {},
                                                "conflict_days": [], "listed_days": 0})
             item["listed_days"] += 1
-            labels = {string(row.get("name")) for row, _ in entries if string(row.get("name"))}
+            labels = {string(row.get("name")) or string(row.get(alternate_name)) for row, _ in entries}
+            labels.discard("")
             if len(labels) == 1:
                 item["name"] = next(iter(labels))
             if len(entries) != 1:
@@ -135,10 +141,14 @@ def turnover_value(row):
     return next(iter(values)) if len(values) == 1 else None
 
 
+def aggregate_problems(payload, section, day):
+    return RowEvidence(payload, section, day).problems(payload.get(section, {}), require_section=True)
+
+
 def daily_flow(record):
     row=record["payload"].get("market_funds",{})
     day=record["trade_date"]
-    if not verified(record,"market_funds") or row.get("trade_date",day)!=day:
+    if aggregate_problems(record["payload"], "market_funds", day):
         return {"scope":None,"method":None,"turnover_cny":None,"net_inflow_cny":None}
     scope=market_scope(row.get("market_scope"))
     method=identifier(row.get("net_inflow_method"))
@@ -187,7 +197,7 @@ def sentiment_counts(row):
 
 def daily_sentiment(record):
     row = record["payload"].get("market_sentiment", {})
-    if not verified(record, "market_sentiment") or row.get("trade_date", record["trade_date"]) != record["trade_date"]:
+    if aggregate_problems(record["payload"], "market_sentiment", record["trade_date"]):
         return dict.fromkeys(SENTIMENT_FIELDS)
     return sentiment_counts(row)[0]
 

@@ -15,17 +15,22 @@ class RowEvidence:
         allowed = set(quality.get("source_ids", []))
         self.verified_ids = {s["id"] for s in payload.get("data_sources", [])
                              if s["id"] in allowed and s["status"] == "verified" and s["data_date"] == day}
+        self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
 
-    def problems(self, row):
+    def problems(self, row, *, require_section=False):
         problems = []
-        # Legacy verified sections have already passed DailyReport.validate_contract.
-        inherit = self.status == "verified"
-        if (self.status not in ("verified", "partial")
-                or row.get("verification_status", "verified" if inherit else None) != "verified"):
+        # A partial list can substantiate individual rows. An aggregate (funds or
+        # breadth) still needs a verified section for the entire market.
+        individual = self.status == "partial" and not require_section
+        if ((self.status != "verified" and not individual)
+                or row.get("verification_status", None if individual else "verified") != "verified"):
             problems.append("unverified")
-        if row.get("trade_date", self.day if inherit else None) != self.day:
+        if row.get("trade_date", None if individual else self.day) != self.day:
             problems.append("wrong_day")
-        if self.status == "partial" or "source_ids" in row:
+        # Also check inherited sources when reading historical snapshots directly.
+        if self.status == "verified" and not self.valid_section_sources:
+            problems.append("unverified_source")
+        elif individual or "source_ids" in row:
             refs = row.get("source_ids")
             if (not isinstance(refs, list) or not refs or len(refs) > len(self.verified_ids)
                     or not all(isinstance(ref, str) and ref in self.verified_ids for ref in refs)
@@ -37,7 +42,9 @@ class RowEvidence:
 def number(value, minimum, maximum, scale=4):
     if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
         return None
-    raw = str(value)
+    # Python prints e.g. 0.00001 as 1e-05. Expand only numeric inputs without
+    # rounding. Protocol strings still require ordinary decimal notation.
+    raw = format(Decimal(str(value)), "f") if isinstance(value, float) else str(value)
     if not re.fullmatch(r"-?[0-9]{1,18}(\.[0-9]{1,8})?", raw):
         return None
     d = Decimal(raw)

@@ -2,7 +2,10 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
+import { calendarWarning } from '../publications'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
+
+const emit = defineEmits<{calendar:[]}>()
 
 const RULE_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -144,6 +147,10 @@ onBeforeUnmount(() => {
         <div><span>最近盘后交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>盘前 {{data.latest_by_session.pre_market || '—'}} · 盘中 {{data.latest_by_session.intraday || '—'}}</small></div>
         <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>盘后截止 {{ data.report_deadline }}</small></div>
       </div>
+      <n-alert type="warning" v-if="data.future_missing?.length">
+        {{calendarWarning(data.future_missing)}}
+        <n-button size="tiny" @click="emit('calendar')">前往日历维护</n-button>
+      </n-alert>
       <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。报告发布通知由「系统管理 → 消息通知」单独订阅。应用或服务器完全宕机时须依赖外部监控。</p>
     </template>
     <div v-else-if="busy" class="empty">正在读取状态…</div>

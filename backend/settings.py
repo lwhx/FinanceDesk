@@ -1,18 +1,19 @@
 """数据库持久化配置中心：强类型校验、敏感字段加密、线程安全缓存与变更订阅。"""
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time as clock_time, timezone
 from threading import RLock
 from typing import Any, Callable
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, insert, or_, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .crypto import ConfigCrypto, CryptoError
@@ -355,6 +356,7 @@ class NotifySettings:
     report_sessions: tuple[str, ...] = ()
     report_updates: bool = False
     report_excerpt: bool = False
+    revision: str = "initial"
 
 
 @dataclass(frozen=True)
@@ -409,10 +411,7 @@ class SettingsStore:
         with self._lock:
             return self._snapshot
 
-    def reload(self) -> SettingsSnapshot:
-        """从数据库加载全部配置，解密敏感字段并更新线程安全快照。"""
-        with self.engine.connect() as conn:
-            rows = list(conn.execute(select(app_settings)).mappings())
+    def _decode_settings(self, rows):
         raw: dict[str, Any] = {}
         for row in rows:
             key = row["key"]
@@ -428,7 +427,13 @@ class SettingsStore:
                     raw[key] = json.loads(val)
                 except (ValueError, TypeError):
                     raw[key] = val
+        return raw
 
+    def reload(self) -> SettingsSnapshot:
+        """从数据库加载全部配置，解密敏感字段并更新线程安全快照。"""
+        with self.engine.connect() as conn:
+            rows = list(conn.execute(select(app_settings)).mappings())
+        raw = self._decode_settings(rows)
         web_origin = raw.get("system.web_origin") or self.default_origin
         try:
             web_origin = validate_origin(web_origin)
@@ -465,26 +470,7 @@ class SettingsStore:
             keep=int(raw.get("backup.keep", 0)),
             timeout=int(raw.get("backup.timeout", 60)),
         )
-        events_raw = raw.get("notify.events")
-        try:
-            events = tuple(validate_events_list(events_raw)) if events_raw is not None else MONITOR_RULE_KEYS
-        except SettingsError:
-            events = MONITOR_RULE_KEYS
-        try:
-            report_sessions = validate_report_sessions(raw.get("notify.report_sessions", []))
-        except SettingsError:
-            report_sessions = ()
-        notify = NotifySettings(
-            enabled=bool(raw.get("notify.enabled", False)),
-            serverchan_sendkey=str(raw.get("notify.serverchan_sendkey", "") or ""),
-            telegram_bot_token=str(raw.get("notify.telegram_bot_token", "") or ""),
-            telegram_chat_id=str(raw.get("notify.telegram_chat_id", "") or ""),
-            daily_limit=int(raw.get("notify.daily_limit", 5)),
-            events=events,
-            report_sessions=report_sessions,
-            report_updates=raw.get("notify.report_updates") is True,
-            report_excerpt=raw.get("notify.report_excerpt") is True,
-        )
+        notify = self._notify_settings(raw)
         rules_raw = raw.get("monitor.rules")
         try:
             rules = validate_rules_map(rules_raw) if rules_raw is not None else default_rules()
@@ -778,9 +764,38 @@ class SettingsStore:
 
     # ---------- 消息通知设置 ----------
 
-    def get_notify_public(self) -> dict[str, Any]:
-        n = self.snapshot().notify
+    @staticmethod
+    def _notify_settings(raw: dict[str, Any]) -> NotifySettings:
+        events_raw = raw.get("notify.events")
+        try:
+            events = tuple(validate_events_list(events_raw)) if events_raw is not None else MONITOR_RULE_KEYS
+        except SettingsError:
+            events = MONITOR_RULE_KEYS
+        try:
+            report_sessions = validate_report_sessions(raw.get("notify.report_sessions", []))
+        except SettingsError:
+            report_sessions = ()
+        return NotifySettings(
+            enabled=bool(raw.get("notify.enabled", False)),
+            serverchan_sendkey=str(raw.get("notify.serverchan_sendkey", "") or ""),
+            telegram_bot_token=str(raw.get("notify.telegram_bot_token", "") or ""),
+            telegram_chat_id=str(raw.get("notify.telegram_chat_id", "") or ""),
+            daily_limit=int(raw.get("notify.daily_limit", 5)),
+            events=events,
+            report_sessions=report_sessions,
+            report_updates=raw.get("notify.report_updates") is True,
+            report_excerpt=raw.get("notify.report_excerpt") is True,
+            revision=raw.get("notify.revision", "initial"),
+        )
+
+    def _read_notify(self, conn) -> NotifySettings:
+        rows = conn.execute(select(app_settings).where(app_settings.c.key.like("notify.%"))).mappings()
+        return self._notify_settings(self._decode_settings(rows))
+
+    @staticmethod
+    def _notify_public(n: NotifySettings) -> dict[str, Any]:
         return {
+            "revision": n.revision,
             "enabled": n.enabled,
             "serverchan_configured": bool(n.serverchan_sendkey),
             "telegram_bot_token_set": bool(n.telegram_bot_token),
@@ -793,8 +808,13 @@ class SettingsStore:
             "report_excerpt": n.report_excerpt,
         }
 
-    def update_notify(
-        self,
+    def get_notify_public(self) -> dict[str, Any]:
+        with self.engine.connect() as conn:
+            return self._notify_public(self._read_notify(conn))
+
+    @staticmethod
+    def _resolve_notify(
+        current: NotifySettings,
         *,
         enabled: bool | None = None,
         serverchan_sendkey: str | None = None,
@@ -807,8 +827,7 @@ class SettingsStore:
         report_sessions: list[str] | None = None,
         report_updates: bool | None = None,
         report_excerpt: bool | None = None,
-    ) -> dict[str, Any]:
-        current = self.snapshot().notify
+    ) -> NotifySettings:
         new_enabled = current.enabled if enabled is None else enabled
         if not isinstance(new_enabled, bool):
             raise SettingsError("invalid_notify_enabled")
@@ -848,73 +867,76 @@ class SettingsStore:
         excerpt = current.report_excerpt if report_excerpt is None else report_excerpt
         if not isinstance(revisions, bool) or not isinstance(excerpt, bool):
             raise SettingsError("invalid_report_sessions")
-        changed_channels: list[str] = []
-        if current.serverchan_sendkey != new_sc or (current.enabled and not new_enabled):
-            changed_channels.append("serverchan")
-        if (
-            current.telegram_bot_token != new_tg_token
-            or current.telegram_chat_id != new_tg_chat
-            or (current.enabled and not new_enabled)
-        ):
-            changed_channels.append("telegram")
-        events_changed = set(current.events) != set(new_events)
+        return NotifySettings(enabled=new_enabled, serverchan_sendkey=new_sc, telegram_bot_token=new_tg_token,
+                              telegram_chat_id=new_tg_chat, daily_limit=new_limit, events=tuple(new_events),
+                              report_sessions=selected, report_updates=revisions, report_excerpt=excerpt,
+                              revision=current.revision)
 
+    @staticmethod
+    def _affected_batches(conn, current: NotifySettings, proposed: NotifySettings):
+        """Preview and write share the same cancellation criteria. Never expose a queued message."""
+        from .report_notifications import report_ref
+
+        disabled = current.enabled and not proposed.enabled
+        changed = set()
+        if disabled or current.serverchan_sendkey != proposed.serverchan_sendkey:
+            changed.add("serverchan")
+        if (disabled or current.telegram_bot_token != proposed.telegram_bot_token
+                or current.telegram_chat_id != proposed.telegram_chat_id):
+            changed.add("telegram")
+        events_changed = set(current.events) != set(proposed.events)
+        removed = (not set(current.report_sessions).issubset(proposed.report_sessions)
+                   or (current.report_updates and not proposed.report_updates))
+        if not changed and not events_changed and not removed:
+            return []
+        c = notification_batches.c
+        affected = []
+        for row in conn.execute(select(c.id, c.status, c.kind, c.channel, c.message)
+                                .where(c.status.in_(("pending", "sending"))).order_by(c.id)):
+            cancel = row.channel in changed or (row.kind == "alert" and events_changed)
+            if removed and row.kind == "report":
+                ref = report_ref(row.message)
+                cancel = (cancel or ref.get("report_type") not in proposed.report_sessions
+                          or (ref["version"] > 1 and not proposed.report_updates))
+            if cancel:
+                affected.append((row.id, row.status, row.kind))
+        return affected
+
+    def update_notify(self, *, revision: str | None = None, impact_revision: str | None = None,
+                      preview: bool = False, **changes) -> dict[str, Any]:
+        # Serialize read/compare/write with publication and other tabs. Older callers
+        # without a revision can still patch individual fields against the latest row.
         with self.engine.begin() as conn:
-            self._upsert_entries(
-                conn,
-                {
-                    "notify.enabled": new_enabled,
-                    "notify.serverchan_sendkey": new_sc,
-                    "notify.telegram_bot_token": new_tg_token,
-                    "notify.telegram_chat_id": new_tg_chat,
-                    "notify.daily_limit": new_limit,
-                    "notify.events": new_events,
-                    "notify.report_sessions": list(selected),
-                    "notify.report_updates": revisions,
-                    "notify.report_excerpt": excerpt,
-                },
-            )
-            # 安全失效受配置变更影响的旧待发通知队列，避免用旧凭据或过期事件摘要继续投递
-            conds = []
-            if changed_channels:
-                conds.append(notification_batches.c.channel.in_(changed_channels))
-            if events_changed:
-                conds.append(notification_batches.c.kind == "alert")
-            # Cancel only unsubscribed reports. Adding a session must not drop unrelated notices.
-            if set(current.report_sessions) - set(selected) or (current.report_updates and not revisions):
-                from .report_notifications import report_ref
-                rows = conn.execute(select(notification_batches.c.id, notification_batches.c.message).where(
-                    notification_batches.c.kind == "report", notification_batches.c.status.in_(("pending", "sending"))))
-                cancelled = []
-                for batch_id, message in rows:
-                    ref = report_ref(message)
-                    if ref.get("report_type") not in selected or (ref["version"] > 1 and not revisions):
-                        cancelled.append(batch_id)
-                if cancelled:
-                    conds.append(notification_batches.c.id.in_(cancelled))
-            if conds:
-                ts_now = int(datetime.now(timezone.utc).timestamp())
-                criteria = (
-                    notification_batches.c.status.in_(("pending", "sending")),
-                    or_(*conds),
-                )
-                affected = select(notification_batches.c.id).where(*criteria)
-                conn.execute(
-                    update(notification_attempts)
-                    .where(
-                        notification_attempts.c.batch_id.in_(affected),
-                        notification_attempts.c.status == "sending",
-                    )
-                    .values(status="unknown", error_code="settings_changed")
-                )
-                conn.execute(
-                    update(notification_batches)
-                    .where(*criteria)
-                    .values(status="expired", last_error="settings_changed", finished_at=ts_now)
-                )
+            conn.exec_driver_sql("BEGIN" if preview else "BEGIN IMMEDIATE")
+            current = self._read_notify(conn)
+            if revision is not None and revision != current.revision:
+                raise SettingsError("notification_settings_changed", status=409)
+            proposed = self._resolve_notify(current, **changes)
+            affected = self._affected_batches(conn, current, proposed)
+            # Guard the exact queue observed, including pending -> sending transitions.
+            marker = hashlib.sha256(json.dumps(affected).encode()).hexdigest()
+            if preview:
+                return {"impact_revision": marker, "affected": len(affected),
+                        "reports": sum(kind == "report" for _, _, kind in affected),
+                        "sending": sum(status == "sending" for _, status, _ in affected)}
+            if impact_revision is not None and impact_revision != marker:
+                raise SettingsError("notification_queue_changed", status=409)
+            if current == proposed:
+                return self._notify_public(current)
+            updated = replace(proposed, revision=secrets.token_hex(16))
+            self._upsert_entries(conn, {"notify." + k: v for k, v in vars(updated).items()})
+            now = int(datetime.now(timezone.utc).timestamp())
+            for start in range(0, len(affected), 500):
+                ids = [item[0] for item in affected[start:start + 500]]
+                conn.execute(update(notification_attempts).where(
+                    notification_attempts.c.batch_id.in_(ids), notification_attempts.c.status == "sending"
+                ).values(status="unknown", error_code="settings_changed"))
+                conn.execute(update(notification_batches).where(
+                    notification_batches.c.id.in_(ids)
+                ).values(status="expired", last_error="settings_changed", finished_at=now))
         snap = self.reload()
         self._notify("notify", snap)
-        return self.get_notify_public()
+        return self._notify_public(updated)
 
     # ---------- 系统监控设置 ----------
 
