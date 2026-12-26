@@ -345,16 +345,28 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
         disputed = "volume_conflict" in reasons or len({b["volume"] for b in volumes}) > 1
         if disputed:
             volume_conflicts.append(ds)
-        if any(len({b[k] for b in bars if b[k] is not None}) > 1 for k in PRICE_FIELDS):
+        prices = [k for k in PRICE_FIELDS if len({b[k] for b in bars if b[k] is not None}) > 1]
+        if prices:
             conflicts.append(ds)
+        if "close" in prices:
             reasons = {"price_conflict"}
             bars = []
         best = max(bars, key=lambda b: b["open"] is not None, default=None)
         if best:
             latest_excluded = None
+            if prices:
+                # Retain a unanimous close without constructing a candle from
+                # incompatible OHLC observations or attributing discarded fields.
+                for field in PRICE_FIELDS[:3]:
+                    best[field] = None
+                    best["field_sources"].pop(field, None)
         elif reasons:
             latest_excluded = {"trade_date": ds, "version": version, "reasons": sorted(reasons)}
+            if prices:
+                latest_excluded["conflict_fields"] = prices
         item = {"trade_date": ds, "bar": best}
+        if prices or disputed:
+            item["conflict_fields"] = prices + (["volume"] if disputed else [])
         # A disagreement on volume alone never invalidates a verified OHLC bar.
         if len(volumes) > 1:
             item["volume_sources"] = [b["field_sources"]["volume"] for b in volumes]
@@ -403,5 +415,8 @@ def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):
             complete += 1
             continue
         gaps.append({"trade_date": key, "reason": reason})
+    fields = {item["trade_date"]: item["conflict_fields"] for item in result["items"]
+              if item.get("conflict_fields") and (item["trade_date"] < now.date().isoformat() or now.time() >= time(15))}
     return {**symbol.model_dump(), "start_date": start.isoformat(), "end_date": end.isoformat(),
-            "sessions": sessions, "complete": complete, "items": gaps}
+            "sessions": sessions, "complete": complete, "items": gaps,
+            **({"conflict_fields": fields} if fields else {})}

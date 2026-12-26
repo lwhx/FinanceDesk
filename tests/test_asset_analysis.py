@@ -88,4 +88,6 @@ def test_calendar_correction_prevents_report_valuation_and_preserves_history(led
         assert view["valuation_date"] is None and view["positions"][0]["close"] is None
         assert view["totals"]["total_pnl_cny"] is None and not view["exposure"]["by_type"]
         assert view["totals"]["cost_cny"] == before["totals"]["cost_cny"]
-        assert snapshot_history(ledger_db, through=D1)[0]["market_value_cny"] == "1234.00"
+        archived_row = snapshot_history(ledger_db, through=D1)[0]
+        assert archived_row["market_value_cny"] == "1234.00"
+        assert archived_row["calendar_status"] == state

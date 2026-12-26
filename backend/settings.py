@@ -345,6 +345,21 @@ def backup_target_after(conn):
     return int(raw or 0)
 
 
+def backup_schedule_start(conn, tz):
+    # The target cutoff exists on v1.1.7 installations. Preserve its timestamp
+    # across edits to retention, timeout and other unrelated preferences.
+    activated = conn.scalar(select(func.max(app_settings.c.updated_at)).where(
+        app_settings.c.key.in_(("backup.target_after_id", "backup.activated"))))
+    if activated:
+        try:
+            start = datetime.fromisoformat(activated)
+            if start.tzinfo:
+                return start.astimezone(tz).date()
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return None
+
+
 @dataclass(frozen=True)
 class BackupSettings:
     enabled: bool = False
@@ -777,6 +792,8 @@ class SettingsStore:
             if (new_url.rstrip("/"), new_user, new_password, new_key) != previous:
                 last_run = conn.scalar(select(func.max(backup_runs.c.id))) or 0
                 self._upsert_entries(conn, {"backup.target_after_id": last_run})
+            if new_enabled and not current.enabled:
+                self._upsert_entries(conn, {"backup.activated": True})
             self._upsert_entries(
                 conn,
                 {
@@ -1139,6 +1156,8 @@ class SettingsStore:
             if wd_enabled and not (wd_url and wd_user and wd_pass and wd_key):
                 wd_enabled = False
             items["backup.enabled"] = wd_enabled
+            if wd_enabled:
+                items["backup.activated"] = True
             if wd_url:
                 items["backup.webdav_url"] = wd_url
             if wd_user:

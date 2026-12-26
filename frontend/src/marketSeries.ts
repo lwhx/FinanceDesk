@@ -49,8 +49,8 @@ export function dailySeries(report: Report | undefined, section: DailySection, q
     // A legacy named row without an ID stays visible but never enters aggregate statistics.
     if ('verification_status' in row && row.verification_status !== 'verified') return []
     if (status === 'partial' && (row.verification_status !== 'verified' || row.trade_date !== report.trade_date)) return []
-    if (key && accepted) {
-      if (!accepted.has(i)) return []
+    if (accepted) {
+      if (!(key ? accepted : displayOnly).has(i)) return []
     } else if (status !== 'verified' || ('source_ids' in row && (key || !displayOnly.has(i)))) return []
     const alias = section === 'market_indices' ? row.index_name : row.sector_name
     const name = [row.name, alias, row.thscode, row.code, key].find(v => typeof v === 'string' && v.trim())

@@ -4,7 +4,7 @@ import { dailySeries } from './marketSeries'
 import { stamp } from './time'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
-import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Receipt, type Stock, type StockEntry } from './api'
+import { api, downloadReport, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Receipt, type Stock, type StockEntry } from './api'
 import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
 import SessionTabs from './components/SessionTabs.vue'
@@ -369,11 +369,12 @@ async function uploadCalendar(event:Event){
     await loadCalendar()
   }catch(e){fail(e)}finally{busy.value=false}
 }
-function exportReport(){
-  if(!detail.value)return
-  const blob=new Blob([JSON.stringify(detail.value.report,null,2)],{type:'application/json'})
-  const url=URL.createObjectURL(blob),a=document.createElement('a')
-  a.href=url;a.download='financedesk-'+detail.value.report.trade_date+'-'+selectedSession.value+'-v'+detail.value.version+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+async function exportReport(){
+  const d=detail.value
+  if(!d)return
+  try {
+    await downloadReport({trade_date:d.report.trade_date,report_type:d.report_type,version:d.version},false,d.is_test)
+  } catch(e){ fail(e) }
 }
 onMounted(async()=>{
   window.addEventListener('financedesk:unauthorized',sessionExpired)

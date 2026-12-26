@@ -2,8 +2,8 @@
 import { ref, computed, onMounted } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
-import { catalogIssues, compareParameters, validTools, scopeLabel, type McpTool } from '../mcpScopes'
-type Catalog={tools:McpTool[];version:string}
+import { catalogIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
+type Catalog={tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
 const catalog=ref<Catalog>(), selection=ref(0), busy=ref(false), failed=ref(false)
@@ -13,7 +13,14 @@ const visible=computed(()=>{
   return catalog.value?.tools.filter(t=>!selection.value||t.scopes.every(x=>allowed.includes(x)))??[]
 })
 const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'))
-const input=ref('')
+const input=ref(''), fields=ref(''), types=ref('')
+const schema=computed(()=>catalog.value?.publication_schema)
+const comparison=computed(()=>comparePublication(schema.value, fields.value, types.value))
+const comparisons=computed(()=>[
+  {name:'report 子字段',diff:comparison.value?.nested},
+  {name:'report.report_type 可选值',diff:comparison.value?.sessions},
+])
+function clearInput() { input.value=fields.value=types.value='' }
 const issues=computed(()=>catalogIssues(catalog.value?.tools))
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 async function load(){
@@ -55,9 +62,32 @@ onMounted(load)
         <template v-else-if="differences">
           <p v-if="differences.missing.length">客户端缺少 {{differences.missing.join('、')}}。先核对服务地址并刷新工具列表，缺少预检参数时请先在网页预检。</p>
           <p v-if="differences.extra.length">本站未声明 {{differences.extra.join('、')}}。请核对版本和客户端参数层级。</p>
-          <p v-if="!differences.missing.length&&!differences.extra.length">输入的参数名与本站一致。实际调用还需核对投递权限。</p>
+          <p v-if="!differences.missing.length&&!differences.extra.length">顶层参数名与本站一致。还需核对子字段、时段、测试标记和投递权限。</p>
         </template>
-        <n-button v-if="input" size="tiny" @click="input=''">清空</n-button>
+        <template v-if="comparison && schema">
+          <p>本站 report 子字段 · <code>{{schema.fields.join('、')}}</code></p>
+          <label>客户端 report 子字段名（含测试标记）
+            <textarea v-model="fields" maxlength="2048" rows="2" autocomplete="off" spellcheck="false" placeholder="例如 report_type, trade_date, is_test" />
+          </label>
+          <p>本站 report.report_type 可选值 · <code>{{schema.report_types.join('、')}}</code></p>
+          <label>客户端 report.report_type 可选值
+            <textarea v-model="types" maxlength="512" rows="2" autocomplete="off" spellcheck="false" placeholder="例如 daily_market, pre_market, intraday, post_market" />
+          </label>
+          <p v-if="comparison.missingFlag" class="warning">客户端缺少 report.is_test，禁止投递测试稿，以免写入正式归档。</p>
+          <p v-if="comparison.legacyOnly" class="warning">客户端仅支持旧式 daily_market，不能指定三时段。请刷新工具列表，勿用旧类型替代指定时段。</p>
+          <template v-for="{name,diff} in comparisons" :key="name">
+            <p v-if="!diff">{{name}}未核对。</p>
+            <p v-else-if="diff.invalid">{{name}}格式无法识别，请只填写名称。</p>
+            <p v-else>{{name}} ·
+              <span v-if="diff.missing.length">客户端缺少 {{diff.missing.join('、')}}。</span>
+              <span v-if="diff.extra.length">本站未声明 {{diff.extra.join('、')}}。</span>
+              <span v-if="!diff.missing.length&&!diff.extra.length">名称一致。</span>
+            </p>
+          </template>
+          <p class="muted">只比对填入的名称。请另行确认 report.is_test 支持布尔值。扩大 OAuth 权限不能更新客户端缓存的参数。</p>
+        </template>
+        <p v-else>本站未提供完整的时段和布尔测试标记定义，请核对前后端版本，暂停投递。</p>
+        <n-button v-if="input||fields||types" size="tiny" @click="clearInput">清空</n-button>
       </details>
       <details><summary>查看工具、必要权限及参数</summary>
         <div class="table-scroll"><table><thead><tr><th>工具</th><th>需要全部权限</th><th>顶层参数</th></tr></thead>

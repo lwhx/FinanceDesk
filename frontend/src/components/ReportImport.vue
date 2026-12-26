@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
-import { api, defaultTargets, type Receipt, type ReportEnvelope, validTargets } from '../api'
+import { downloadReport, sendReport, defaultTargets, type Receipt, validTargets } from '../api'
 import QualityTargets from './QualityTargets.vue'
 import { rejectionHints } from '../publications'
 import { fieldLabel, fieldValue, qualityLabels } from '../sections'
@@ -14,22 +14,23 @@ type RevisionReceipt = Receipt & {repair?:{
   previous_statistics:Pick<Receipt['quality']['statistics'],typeof metrics[number]>
   changes:Array<{
     section:string; content_changed:boolean; quality_changed:boolean; before_status:string; after_status:string
+    fields?:string[]; quality_fields?:string[]; row_fields?:{row:number;fields:string[]}[]
     before_count?:number; after_count?:number; changed_count?:number; changed_rows?:number[]
   }>
 }}
 const props = defineProps<{ target?: {day:string;session:MarketSession}; revision?:ReportKey }>()
 
 const goals = ref(defaultTargets())
-function submit(action:'preview'|'import',report:unknown) {
+function submit(action:'preview'|'import',report:string) {
   const r=props.revision
   if(r) {
-    const body={report,...goals.value,trade_date:r.trade_date,report_type:r.report_type,version:r.version}
-    if(action==='preview')return api<RevisionReceipt>('/report-repairs/preview',body)
-    return api<RevisionReceipt>('/report-repairs/confirm',{...body,confirmation:receipt.value?.repair?.confirmation})
+    const body={...goals.value,trade_date:r.trade_date,report_type:r.report_type,version:r.version}
+    if(action==='preview')return sendReport<RevisionReceipt>('/report-repairs/preview',report,body)
+    return sendReport<RevisionReceipt>('/report-repairs/confirm',report,{...body,confirmation:receipt.value?.repair?.confirmation})
   }
   const targeted=Object.values(goals.value).some(Boolean)
-  return api<RevisionReceipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
-    targeted?{...goals.value,report}:report)
+  return sendReport<RevisionReceipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
+    report,targeted?{...goals.value}:undefined)
 }
 function targetQuery() {
   const t=props.target
@@ -38,7 +39,7 @@ function targetQuery() {
 const busy = ref(false)
 const error = ref('')
 const receipt = ref<RevisionReceipt>()
-const pending = shallowRef<unknown>()
+const pending = shallowRef<string>()
 const emit = defineEmits<{ saved:[r:Receipt] }>()
 const status: Record<string,string> = { created:'新建', updated:'补更', duplicate:'重复，不新增版本' }
 function statusText(code:string) {
@@ -46,6 +47,7 @@ function statusText(code:string) {
 }
 const problems: Record<string,string> = {
   ...rejectionHints,
+  report_unreadable:'原版无法读取，请先核对备份。', version_not_found:'未找到该版本，请刷新历史目录。',
   repair_test_not_allowed:'测试报告不能作为正式修订稿。',
   repair_target_mismatch:'交易日、时段或基准版本不匹配，请从所选版本重新准备修订稿。',
   repair_preview_changed:'修订内容、质量目标或行情核对结果已变化，请重新预检。',
@@ -67,17 +69,7 @@ async function downloadBase() {
   reset()
   busy.value=true
   try {
-    const q=new URLSearchParams({version:String(r.version),report_type:r.report_type})
-    const data=await api<ReportEnvelope>('/reports/'+r.trade_date+'?'+q)
-    if(data.is_test || data.report.trade_date!==r.trade_date || data.report_type!==r.report_type ||
-       data.version!==r.version || data.latest_version!==r.version)throw new Error('base_version_mismatch')
-    const text=JSON.stringify({...data.report,base_version:r.version},null,2)
-    const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))
-    const link=document.createElement('a')
-    link.href=url
-    link.download='financedesk-'+r.trade_date+'-'+r.report_type+'-v'+r.version+'-draft.json'
-    link.click()
-    setTimeout(()=>URL.revokeObjectURL(url),1000)
+    await downloadReport(r,true)
   } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '读取基准版本失败' }
   finally { busy.value=false }
 }
@@ -90,7 +82,7 @@ async function preflight(event:Event) {
   if(file.size>4*1024*1024){error.value='文件超过 4 MiB';return}
   busy.value=true
   try {
-    const report=JSON.parse(await file.text())
+    const report=await file.text()
     const result=await submit('preview',report)
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
@@ -132,7 +124,7 @@ async function save() {
   <template v-if="revision">
     <p>正式归档 · {{revision.trade_date}} · {{sessionTitle(revision.report_type)}} · 基准 V{{revision.version}}</p>
     <n-button size="small" :disabled="busy" @click="downloadBase">下载此版修订底稿</n-button>
-    <p class="muted small">底稿含原文和可能的持仓信息，请妥善保管。依据原始来源补全记录，保留交易日、时段和 base_version={{revision.version}}，更新 generated_at 为实际修订时间。请勿更改测试标记或降低已有核实状态。</p>
+    <p class="muted small">底稿含原文和可能的持仓信息，请妥善保管。底稿和提交保留原始数字，编辑时请使用支持超长整数的工具。依据原始来源补全记录，保留交易日、时段和 base_version={{revision.version}}，更新 generated_at 为实际修订时间。请勿更改测试标记或降低已有核实状态。</p>
     <p>预检只展示差异。确认后将新增正式版本，保留原版，并按现有订阅发送通知。</p>
   </template>
   <QualityTargets v-model="goals" :busy="busy" @changed="reset"/>
@@ -153,11 +145,17 @@ async function save() {
           （{{receipt.repair.previous_statistics[key].usable}} / {{receipt.repair.previous_statistics[key].total}} → {{receipt.quality.statistics[key].usable}} / {{receipt.quality.statistics[key].total}}）
         </template>
       </div>
+      <p class="muted small">按原始顺序对比，每个模块最多列出前 20 个变动行，每条最多列出 20 个变动字段。</p>
       <ul>
         <li v-for="item in receipt.repair.changes" :key="item.section">
           {{fieldLabel(item.section)}} · {{item.content_changed?'内容有变动':'内容未变动'}}
           <span v-if="item.quality_changed"> · 核实信息已变更（{{qualityLabels[item.before_status]}} → {{qualityLabels[item.after_status]}}）</span>
+          <div v-if="item.fields?.length">变动字段 · {{item.fields.map(fieldLabel).join('、')}}</div>
+          <div v-if="item.quality_fields?.length">核实字段 · {{item.quality_fields.map(fieldLabel).join('、')}}</div>
           <span v-if="item.changed_count"> · {{item.before_count}} → {{item.after_count}} 条，按顺序比较有 {{item.changed_count}} 行差异（行号 {{item.changed_rows?.join('、')}}{{item.changed_count>20?'…':''}}）</span>
+          <template v-for="row in item.row_fields" :key="row.row">
+            <div v-if="row.fields.length">第 {{row.row}} 行 · {{row.fields.map(fieldLabel).join('、')}}</div>
+          </template>
         </li>
       </ul>
     </div>

@@ -30,6 +30,16 @@ def _changed(before, after):
     return json.dumps(before, sort_keys=True) != json.dumps(after, sort_keys=True)
 
 
+def _fields(before, after):
+    # Only field names and one-based row numbers. Do not echo values or arbitrarily
+    # large user-supplied keys. Stop at the top level within each record.
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    keys = sorted(before.keys() | after.keys())
+    return [key[:80] for key in keys
+            if key not in before or key not in after or _changed(before[key], after[key])][:20]
+
+
 def _changes(previous, payload):
     """Only return module names, statuses and coordinates, never report contents."""
     changes = []
@@ -41,8 +51,16 @@ def _changes(previous, payload):
             continue
         entry = {"section": key, "content_changed": content_changed, "quality_changed": old != new,
                  "before_status": old["status"], "after_status": new["status"]}
+        if old != new:
+            entry["quality_fields"] = _fields(old, new)
+        if isinstance(after, dict):
+            entry["fields"] = _fields(before, after)
         if isinstance(after, list):
             rows = [i for i, (a, b) in enumerate(zip_longest(before, after), 1) if _changed(a, b)]
+            entry["row_fields"] = [
+                {"row": i, "fields": _fields(before[i-1], after[i-1])}
+                for i in rows[:20] if i <= min(len(before), len(after))
+            ]
             entry.update(before_count=len(before), after_count=len(after),
                          changed_count=len(rows), changed_rows=rows[:20])
         changes.append(entry)

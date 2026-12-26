@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from sqlalchemy import and_, func, insert, select, update
 
-from .db import app_settings, notification_batches as batches, publication_deliveries as links
+from .db import app_settings, calendar, notification_batches as batches, publication_deliveries as links
 from .notifications import NotificationError
 from .period_reports import daily_flow
 from .report_values import series_readings
@@ -108,13 +108,13 @@ def report_ref(message):
     return {}
 
 
-def market_lines(payload, day):
+def market_lines(payload, day, *, saved_at=None):
     lines = []
     for key, name in (("market_indices", "指数"), ("sector_rankings", "板块")):
-        valid = [r.value for r in series_readings(payload, key, day) if r.value is not None]
+        valid = [r.value for r in series_readings(payload, key, day, saved_at=saved_at) if r.value is not None]
         if valid:
             lines.append(f"报告所列{name} · 涨 {sum(x > 0 for x in valid)}，平 {valid.count(0)}，跌 {sum(x < 0 for x in valid)}")
-    flow = daily_flow({"payload": payload, "trade_date": day})
+    flow = daily_flow({"payload": payload, "trade_date": day, "saved_at": saved_at})
     if flow["turnover_cny"] is not None:
         amount = Decimal(flow["turnover_cny"])
         lines.append("报告成交额 · " + (f"{amount / 100000000:,.2f} 亿元" if amount >= 100000000 else f"{amount:,.2f} 元"))
@@ -129,12 +129,13 @@ def render_report(engine, message, settings):
     if session not in settings.report_sessions or (version > 1 and not settings.report_updates):
         raise NotificationError("settings_changed")
     with engine.connect() as conn:
-        raw = conn.scalar(select(formal_versions.c.payload).where(
+        record = conn.execute(select(formal_versions.c.payload, formal_versions.c.saved_at).where(
             formal_versions.c.trade_date == day, formal_versions.c.report_type == storage_key(session),
-            formal_versions.c.version == version))
-    if not raw:
+            formal_versions.c.version == version)).first()
+        opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
+    if not record:
         raise NotificationError("report_unavailable")
-    payload = json.loads(raw)
+    payload = json.loads(record.payload)
     title = f"{day} {SESSION_NAMES[session]} V{version} 已" + ("更新" if version > 1 else "发布")
     lines = [title]
     data = json.loads(message)
@@ -147,7 +148,8 @@ def render_report(engine, message, settings):
         check = re.sub(r"(?<=\d)\.(?=\d)", "", excerpt)
         if excerpt and not re.search(r"[:/@.<>\[\]`\\]|(?:SCT|scx-|Bearer |sk-)", check, re.I):
             lines.append("市场摘要 · " + excerpt[:120] + ("…" if len(excerpt) > 120 else ""))
-    lines.extend(market_lines(payload, day))
+    if opened == 1:
+        lines.extend(market_lines(payload, day, saved_at=record.saved_at))
     counts = Counter(x["status"] for x in payload["data_quality"].values())
     lines.append(f"已核实 {counts['verified']} 个模块 · 部分核实 {counts['partial']} 个 · 待补 {counts['pending']} 个")
     origin = data.get("origin", "")

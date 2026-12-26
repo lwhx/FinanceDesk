@@ -130,7 +130,11 @@ function legacyMark(line: Token[], first: boolean, structured: boolean) {
     && key.length <= 80 && !/[:。!?]/.test(key)) return { label, level: 1, rest: [] }
   if (key.length > 32 || !sectionLabel(key)) return
   const separated = rest[0]?.type === 'text' && /^\s*[|｜]/.test(rest[0].content)
-  if (structured && !standalone && !separated) return
+  if (structured && !standalone && !separated) {
+    // Restrict inline legacy chapters inside a structured article to familiar headings.
+    const title = key.replace(/^(?:[一二三四五六七八九十百\d]{1,3}[、.]|\([一二三四五六七八九十百\d]{1,3}\))\s*/, '').replace(/[。:]$/, '').trim()
+    if (!/^(?:市场温度|市场概况|市场情绪|板块轮动|资金流向|龙虎榜|你的持仓|我的持仓|明日观察|重要公告|风险提示)$/.test(title)) return
+  }
   if (/[:。!?;]/.test(key.slice(0, -1)) || /[\d,.]+\s*(?:%|元|股|份|万|亿)|披露时间|合计市值/.test(key)) return
   if (!standalone && !/[。:：]$/.test(text)) {
     if (rest[0]?.type !== 'text' || !/^\s*[：:|｜]/.test(rest[0].content)) return

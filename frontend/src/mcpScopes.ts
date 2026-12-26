@@ -84,3 +84,20 @@ export function compareParameters(parameters:string[], input:string) {
   return {invalid:false, missing:parameters.filter(name=>!supplied.has(name)),
     extra:[...supplied].filter(name=>!parameters.includes(name))} as const
 }
+
+export interface PublicationSchema {fields:string[]; report_types:string[]; test_flag:boolean}
+
+export function validPublicationSchema(schema?:PublicationSchema):schema is PublicationSchema {
+  return !!schema && names(schema.fields) && names(schema.report_types) && schema.test_flag===true &&
+    ['report_type','is_test','base_version','trade_date','generated_at'].every(k=>schema.fields.includes(k)) &&
+    ['daily_market','pre_market','intraday','post_market'].every(k=>schema.report_types.includes(k))
+}
+
+export function comparePublication(schema:PublicationSchema|undefined, fields:string, types:string) {
+  if (!validPublicationSchema(schema)) return
+  const nested=compareParameters(schema.fields,fields)
+  const sessions=compareParameters(schema.report_types,types)
+  const legacyOnly=!!sessions && !sessions.invalid && !sessions.extra.length &&
+    !sessions.missing.includes('daily_market') && sessions.missing.length===schema.report_types.length-1
+  return {nested,sessions,legacyOnly,missingFlag:!!nested && !nested.invalid && nested.missing.includes('is_test')}
+}

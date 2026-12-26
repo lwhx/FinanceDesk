@@ -50,3 +50,20 @@ test('客户端参数只在本地按名字对比，忽略次序和重复，不�
   assert.deepEqual(compareParameters([], '{"report":{}}'),{invalid:true})
   assert.deepEqual(catalogIssues(tools.toReversed().map(t=>({...t,parameters:t.parameters.toReversed()}))),[])
 })
+
+import { comparePublication } from '../src/mcpScopes.ts'
+test('比较嵌套字段、布尔标记和时段，不把未提供或非法输入判为兼容',()=>{
+  const schema={fields:['report_type','trade_date','generated_at','base_version','is_test'],
+    report_types:['daily_market','pre_market','intraday','post_market'],test_flag:true}
+  assert.equal(comparePublication(undefined,'',''),undefined)
+  const legacy=comparePublication(schema,'report_type、trade_date, generated_at','daily_market')
+  assert.deepEqual(legacy.nested.missing,['base_version','is_test'])
+  assert.equal(legacy.missingFlag,true)
+  assert.equal(legacy.legacyOnly,true)
+  assert.equal(comparePublication(schema,'','').sessions,undefined)
+  assert.equal(comparePublication(schema,'{"report":{}}','').nested.invalid,true)
+  const modern=comparePublication(schema,schema.fields.join(','),schema.report_types.join(' '))
+  assert.equal(modern.missingFlag,false)
+  assert.equal(modern.legacyOnly,false)
+  assert.deepEqual(modern.sessions.missing,[])
+})

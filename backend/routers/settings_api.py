@@ -58,6 +58,10 @@ class BackupSettingsUpdate(BaseModel):
     timeout: int | None = None
 
 
+class BackupRun(BaseModel):
+    revision: str | None = Field(default=None, min_length=1, max_length=64)
+
+
 class BackupTestInput(BaseModel):
     webdav_url: str | None = Field(default=None, max_length=500)
     webdav_username: str | None = Field(default=None, max_length=200)
@@ -268,8 +272,8 @@ def backup_status(ctx: AppContext = Depends(get_ctx)):
 
 
 @router.post("/api/v1/backups/run", dependencies=[Depends(require_session), Depends(browser_write)])
-def run_backup(ctx: AppContext = Depends(get_ctx)):
-    accepted, code = ctx.backup_manager.request()
+def run_backup(body: BackupRun | None = None, ctx: AppContext = Depends(get_ctx)):
+    accepted, code = ctx.backup_manager.request(body.revision if body else None)
     if not accepted:
         raise HTTPException(409, code)
     return {"success": True, "status": "queued"}

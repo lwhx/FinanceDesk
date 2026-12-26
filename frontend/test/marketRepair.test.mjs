@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { exclusionNotice, explicitSessions, repairTask, sourceLabel } from '../src/marketRepair.ts'
+import { exclusionNotice, issueLabel, priceConflict, explicitSessions, repairTask, sourceLabel } from '../src/marketRepair.ts'
 import { reasonLabels } from '../src/qualityHints.ts'
 
 test('calendar paste preserves gaps, validates dates and rejects contradictions',()=>{
@@ -32,4 +32,13 @@ test('latest excluded close explains the reason and identifies an older displaye
   assert.doesNotMatch(label,/invalid_close_time|invalid_basis/)
   assert.match(exclusionNotice({...rejected,reasons:['price_conflict']}),/冲突.*暂无可用收盘价/)
   assert.doesNotMatch(exclusionNotice({...rejected,reasons:['private_field']}),/private_field|undefined/)
+})
+
+test('K 线和补录任务按字段说明冲突，保留无争议收盘价',()=>{
+  assert.match(priceConflict(['open','high','volume']),/开盘价、最高价冲突.*保留一致的收盘价/)
+  assert.match(exclusionNotice({trade_date:'2026-01-05',version:2,reasons:['price_conflict'],
+    conflict_fields:['low','close']}),/最低价、收盘价冲突.*收盘价及 K 线已留空/)
+  assert.match(issueLabel({reasons:['price_conflict','volume_conflict'],fields:['high','volume']}),/最高价冲突.*成交量冲突/)
+  assert.doesNotMatch(priceConflict(['secret','constructor']),/secret|constructor|undefined/)
+  for(const reason of ['invalid_source_time','calendar_closed','calendar_unknown']) assert.ok(reasonLabels[reason])
 })

@@ -16,7 +16,7 @@ from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
 from .schemas import SH
 from .notifications import CHANNELS,alert_text,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
-from .settings import MONITOR_RULE_KEYS, backup_target_after, default_rules
+from .settings import MONITOR_RULE_KEYS, backup_schedule_start, backup_target_after, default_rules
 from .oauth_activity import checks as oauth_checks
 from .report_notifications import expire_superseded, latest_report_delivery, render_report, report_ref, slot_available
 
@@ -245,14 +245,19 @@ def make_checks(conn,now,config,backup,disk,active):
         check("backup_retention","backup_retention","webdav","active" if latest and latest["status"]=="success" and latest["warning_code"] else
               "resolved" if not latest or latest["status"]=="success" else None,"WebDAV 备份已验证，但远端保留策略执行异常")
         due_tz = backup_tz or now.tzinfo or SH
-        due_now = now.astimezone(due_tz)
-        due = datetime.combine(due_now.date(), backup_cfg.at, tzinfo=due_tz)
-        if due_now < due + timedelta(hours=1):
+        # Look back from the end of the grace period, which can cross midnight.
+        cutoff = datetime.fromtimestamp(now.timestamp() - 3600, due_tz)
+        due = datetime.combine(cutoff.date(), backup_cfg.at, tzinfo=due_tz)
+        if cutoff < due:
             due -= timedelta(days=1)
         success=conn.execute(select(func.max(backup_runs.c.finished_at)).where(
             current_target, backup_runs.c.status=="success")).scalar_one()
         # Give the scheduled job one hour, including the configured retry windows.
-        overdue=success is None or success<int(due.timestamp())
+        # Never require yesterday's success from a target activated today.
+        # After today's scheduled time the scheduler also runs newly enabled targets.
+        first_day = backup_schedule_start(conn, due_tz)
+        overdue = (first_day is None or due.date() >= first_day) and (
+            success is None or success < int(due.timestamp()))
         check("backup_overdue","backup_overdue","webdav","active" if overdue else "resolved","最近一次应完成的 WebDAV 备份尚无成功记录")
     return checks
 

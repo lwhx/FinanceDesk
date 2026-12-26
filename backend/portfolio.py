@@ -402,12 +402,14 @@ def share_count(value):
     return None
 
 
-def archive_quantities(payload):
+def archive_quantities(payload, *, saved_at=None):
     if not verified_section(payload,"portfolio_snapshot"):
         return None
     result={}
     day=payload.get("trade_date")
-    evidence = RowEvidence(payload, "portfolio_snapshot", day)
+    evidence = RowEvidence(payload, "portfolio_snapshot", day, saved_at=saved_at)
+    if not payload.get("portfolio_snapshot") and evidence.problems({}):
+        return None
     for row in payload.get("portfolio_snapshot",[]):
         if not valid_symbol(row) or evidence.problems(row):
             return None
@@ -433,7 +435,7 @@ def portfolio(engine, day, requested_version=None):
         opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
         calendar_status = {1: "open", 0: "closed"}.get(opened, "unknown")
         known, archived = verified_closes(conn, payload, day, saved_at=saved_at) if opened == 1 else ({}, set())
-        archive=archive_quantities(payload)
+        archive=archive_quantities(payload, saved_at=saved_at) if opened == 1 else None
     rows=[]
     total_cost,total_realized,total_sold,total_fees=ZERO,ZERO,ZERO,ZERO
     market_value=ZERO
@@ -499,22 +501,28 @@ def snapshot_history(engine, limit=200, through=None):
     """Summarize immutable, latest report snapshots; no account-return assumptions."""
     join=reports.join(versions,and_(reports.c.trade_date==versions.c.trade_date,
         reports.c.report_type==versions.c.report_type,reports.c.latest_version==versions.c.version))
-    stmt=select(versions.c.trade_date,versions.c.version,versions.c.payload).select_from(join).where(
-        versions.c.report_type=="daily_market")
+    # Retain the archived amounts even when the current calendar no longer
+    # supports a valuation. Consumers can exclude these dates from charts.
+    join = join.outerjoin(calendar, calendar.c.trade_date == versions.c.trade_date)
+    stmt=select(versions.c.trade_date,versions.c.version,versions.c.payload,versions.c.saved_at,
+                calendar.c.is_open).select_from(join).where(versions.c.report_type=="daily_market")
     if through:
         stmt=stmt.where(versions.c.trade_date<=through)
     # Decode and discard each full report before reading the next one.
     result = []
     with engine.connect() as conn:
         for record in conn.execute(stmt.order_by(versions.c.trade_date.desc()).limit(limit)).mappings():
-            result.append(snapshot_totals(json.loads(record["payload"]), record["trade_date"], record["version"]))
+            item = snapshot_totals(json.loads(record["payload"]), record["trade_date"], record["version"],
+                                   saved_at=record["saved_at"])
+            item["calendar_status"] = {1: "open", 0: "closed"}.get(record["is_open"], "unknown")
+            result.append(item)
     result.reverse()
     return result
 
 
-def snapshot_totals(payload, day, version):
+def snapshot_totals(payload, day, version, *, saved_at=None):
     rows=payload.get("portfolio_snapshot",[])
-    quantity=archive_quantities(payload)
+    quantity=archive_quantities(payload, saved_at=saved_at)
     item={"trade_date":day,"version":version,
           "status":payload.get("data_quality",{}).get("portfolio_snapshot",{}).get("status","unverified"),
           "positions":len([q for q in quantity.values() if q>0]) if quantity is not None else None}

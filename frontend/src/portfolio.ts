@@ -20,6 +20,7 @@ export interface Ledger {
   archive_comparison:{status:string;rows:Comparison[]}
 }
 export interface Snapshot {
+  calendar_status?:'open'|'closed'|'unknown'
   trade_date:string;version:number;status:string;positions:number|null;
   market_value_cny:string|null;unrealized_pnl_cny:string|null;daily_pnl_cny:string|null
 }

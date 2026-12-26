@@ -90,7 +90,7 @@ def series_summary(records, section, expected, calendar_complete):
         payload = record["payload"]
         whole_section = verified(record, section)
         grouped = defaultdict(list)
-        for row, reading in zip(payload.get(section, []), series_readings(payload, section, day)):
+        for row, reading in zip(payload.get(section, []), series_readings(payload, section, day, saved_at=record.get("saved_at"))):
             if reading.key and (whole_section or reading.value is not None):
                 grouped[reading.key].append((row, reading))
         for key, entries in grouped.items():
@@ -141,14 +141,14 @@ def turnover_value(row):
     return next(iter(values)) if len(values) == 1 else None
 
 
-def aggregate_problems(payload, section, day):
-    return RowEvidence(payload, section, day).problems(payload.get(section, {}), require_section=True)
+def aggregate_problems(payload, section, day, *, saved_at=None):
+    return RowEvidence(payload, section, day, saved_at=saved_at).problems(payload.get(section, {}), require_section=True)
 
 
 def daily_flow(record):
     row=record["payload"].get("market_funds",{})
     day=record["trade_date"]
-    if aggregate_problems(record["payload"], "market_funds", day):
+    if aggregate_problems(record["payload"], "market_funds", day, saved_at=record.get("saved_at")):
         return {"scope":None,"method":None,"turnover_cny":None,"net_inflow_cny":None}
     scope=market_scope(row.get("market_scope"))
     method=identifier(row.get("net_inflow_method"))
@@ -197,7 +197,7 @@ def sentiment_counts(row):
 
 def daily_sentiment(record):
     row = record["payload"].get("market_sentiment", {})
-    if aggregate_problems(record["payload"], "market_sentiment", record["trade_date"]):
+    if aggregate_problems(record["payload"], "market_sentiment", record["trade_date"], saved_at=record.get("saved_at")):
         return dict.fromkeys(SENTIMENT_FIELDS)
     return sentiment_counts(row)[0]
 
@@ -212,7 +212,9 @@ def dragon_summary(records, expected, calendar_complete):
         day=record["trade_date"]
         rows=record["payload"].get("dragon_tiger_list",[])
         # A verified empty list is a valid observation; malformed/mismatched rows are not.
-        if any(not valid_symbol(row) or row.get("trade_date",day)!=day for row in rows):
+        evidence = RowEvidence(record["payload"], "dragon_tiger_list", day, saved_at=record.get("saved_at"))
+        if ((not rows and evidence.problems({}))
+                or any(not valid_symbol(row) or evidence.problems(row) for row in rows)):
             continue
         covered+=1
         entries+=len(rows)
@@ -323,7 +325,7 @@ def build_period_report(engine,kind,anchor,now=None):
                 "conclusion":string(payload.get("market_summary",{}).get("conclusion"),1000),
                 "conclusion_quality":payload.get("data_quality",{}).get("market_summary",{}).get("status","unverified"),
                 "funds":daily_flow(record),"sentiment":daily_sentiment(record),
-                "portfolio":snapshot_totals(payload,day,record["version"])})
+                "portfolio":snapshot_totals(payload,day,record["version"],saved_at=record["saved_at"])})
         snapshots=[d["portfolio"] for d in daily if d["portfolio"] is not None]
         daily_pnl=[Decimal(p["daily_pnl_cny"]) for p in snapshots if p["daily_pnl_cny"] is not None]
         full_pnl=complete_calendar and bool(expected) and len(daily_pnl)==len(expected)

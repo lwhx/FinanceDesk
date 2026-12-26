@@ -144,3 +144,10 @@ test('汇总优先使用指数或板块名称，数字与十进制字符串的�
   assert.equal(sector[0].name,'芯片')
   assert.equal(sector[0].label,'-1.01%')
 })
+
+test('复检排除的旧版无标识行不能绕过日历或来源时间限制',()=>{
+  const report={trade_date:'2026-01-05',data_quality:{market_indices:{status:'verified'}},
+    market_indices:[{name:'旧记录',pct_change:2}]}
+  const quality={rows:{market_indices:{usable_indices:[],reasons:{invalid_source_time:1}}}}
+  assert.deepEqual(dailySeries(report,'market_indices',quality),[])
+})
