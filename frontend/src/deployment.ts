@@ -5,6 +5,7 @@ export interface BackupSummary {
 }
 export interface Runtime extends Build {
   static?: Build|null
+  market_revision?: string
   pending_tests?: {days:number; versions:number; first:string|null}
   backup?: BackupSummary
   acceptance?: {checked_at:number;schema_expected:string;schema_current:boolean;

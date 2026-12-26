@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { archiveJson } from '../archiveJson'
 import { computed, ref, watch } from 'vue'
 import { fieldLabel, fieldValue } from '../sections'
 import { formatFinance } from '../financeFormat'
@@ -22,7 +23,7 @@ const nested = computed(() => Object.entries(props.value as object))
   <details v-else-if="typeof value === 'object'" :open="open" @toggle="open = ($event.target as HTMLDetailsElement).open">
     <summary>查看详情</summary>
     <template v-if="open">
-      <pre v-if="(depth || 0) >= 4 || !nested.length">{{ JSON.stringify(value, null, 2) }}</pre>
+      <pre v-if="(depth || 0) >= 4 || !nested.length">{{ archiveJson(value, 2) }}</pre>
       <dl v-else class="nested-record">
         <template v-for="[key,item] in nested" :key="key">
           <dt :title="key">{{ Array.isArray(value) ? '第 ' + (Number(key) + 1) + ' 项' : fieldLabel(key) }}</dt>

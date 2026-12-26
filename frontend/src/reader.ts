@@ -5,6 +5,26 @@ import { webUrl } from './reportFields.ts'
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true, maxNesting: 32 })
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 
+function legacySection(key:string) {
+  const title = key.replace(/^(?:[一二三四五六七八九十百\d]{1,3}[、.]|\([一二三四五六七八九十百\d]{1,3}\))\s*/, '').replace(/[。:]$/, '').trim()
+  return /^(?:市场温度|市场概况|市场情绪|板块轮动|资金流向|龙虎榜|你的持仓|我的持仓|明日观察|重要公告|风险提示)$/.test(title)
+}
+
+// CommonMark will not close a bold span after Chinese punctuation if the
+// body follows immediately. Only pair known short labels at line starts.
+// Code spans, escapes, links and nested emphasis are left to MarkdownIt.
+md.inline.ruler.before('emphasis','legacy-section',(state,silent)=>{
+  const {src,pos,posMax}=state
+  if (silent || (pos && src[pos-1]!=='\n') || !src.startsWith('**',pos)) return false
+  const match=/^\*\*([^*\r\n]{1,31}[。:：])\*\*(?=[^\s*])/.exec(src.slice(pos,Math.min(posMax,pos+37)))
+  if (!match || !legacySection(match[1].normalize('NFKC'))) return false
+  state.push('strong_open','strong',1)
+  state.push('text','',0).content=match[1]
+  state.push('strong_close','strong',-1)
+  state.pos=pos+match[0].length
+  return true
+})
+
 // Punctuation at a Han boundary can prevent CommonMark from pairing the
 // delimiters. Recognize bounded quote expressions, leaving nested markup,
 // escapes, URLs, code and the original copy/export text with the parser.
@@ -132,8 +152,7 @@ function legacyMark(line: Token[], first: boolean, structured: boolean) {
   const separated = rest[0]?.type === 'text' && /^\s*[|｜]/.test(rest[0].content)
   if (structured && !standalone && !separated) {
     // Restrict inline legacy chapters inside a structured article to familiar headings.
-    const title = key.replace(/^(?:[一二三四五六七八九十百\d]{1,3}[、.]|\([一二三四五六七八九十百\d]{1,3}\))\s*/, '').replace(/[。:]$/, '').trim()
-    if (!/^(?:市场温度|市场概况|市场情绪|板块轮动|资金流向|龙虎榜|你的持仓|我的持仓|明日观察|重要公告|风险提示)$/.test(title)) return
+    if (!legacySection(key)) return
   }
   if (/[:。!?;]/.test(key.slice(0, -1)) || /[\d,.]+\s*(?:%|元|股|份|万|亿)|披露时间|合计市值/.test(key)) return
   if (!standalone && !/[。:：]$/.test(text)) {

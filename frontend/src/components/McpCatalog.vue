@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
-import { catalogIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
+import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Catalog={tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
@@ -21,7 +21,7 @@ const comparisons=computed(()=>[
   {name:'report.report_type 可选值',diff:comparison.value?.sessions},
 ])
 function clearInput() { input.value=fields.value=types.value='' }
-const issues=computed(()=>catalogIssues(catalog.value?.tools))
+const issues=computed(()=>[...catalogIssues(catalog.value?.tools),...publicationIssues(schema.value)])
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 async function load(){
   busy.value=true;failed.value=false
@@ -50,7 +50,7 @@ onMounted(load)
       <p>全部注册工具显示本站目录总数。可在此筛选独立 Bearer 令牌，或<a href="#oauth-tools">核对各项 OAuth 实际授权</a>。</p>
       <n-alert v-if="issues.length" type="warning">本站目录与本版不符，请检查运行版本。{{issues.join('、')}}</n-alert>
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
-      <p v-else-if="!issues.length">投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
+      <p v-else-if="!issues.length">已核对 {{schema?.fields.length}} 个报告子字段、嵌套类型和必填标记。投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
       <details v-if="publish">
         <summary>对比客户端 publish_daily_report 投递参数</summary>
@@ -86,7 +86,7 @@ onMounted(load)
           </template>
           <p class="muted">只比对填入的名称。请另行确认 report.is_test 支持布尔值。扩大 OAuth 权限不能更新客户端缓存的参数。</p>
         </template>
-        <p v-else>本站未提供完整的时段和布尔测试标记定义，请核对前后端版本，暂停投递。</p>
+        <p v-else>本站投递参数或报告结构不完整，请核对前后端版本，暂停投递。</p>
         <n-button v-if="input||fields||types" size="tiny" @click="clearInput">清空</n-button>
       </details>
       <details><summary>查看工具、必要权限及参数</summary>

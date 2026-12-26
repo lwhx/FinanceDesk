@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { archiveJson } from '../archiveJson'
 import { computed, onMounted, ref } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api, type ReportEnvelope, type ReportIndex } from '../api'
@@ -107,7 +108,8 @@ async function move(plan: Plan) {
   finally { busy.value = false }
 }
 function download() {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(detail.value?.report,null,2)],{type:'application/json'}))
+  if(!detail.value)return
+  const url = URL.createObjectURL(new Blob([archiveJson(detail.value?.report,2)],{type:'application/json'}))
   const a = document.createElement('a')
   a.href = url
   a.download = 'financedesk-test-'+day.value+'-'+session.value+'-v'+version.value+'.json'
@@ -171,7 +173,7 @@ onMounted(async()=>{
       <n-button v-if="rows.length>size" size="small" :disabled="busy" @click="page++;load()">下一页</n-button>
     </div>
     <p v-if="!rows.length&&!busy" class="muted">{{plans.length && session==='post_market' ? '测试区暂无已迁入的日报，待迁移版本见上方预览。' : '暂无测试日报'}}</p>
-    <details v-if="detail"><summary>查看归档原文</summary><pre>{{JSON.stringify(detail.report,null,2)}}</pre></details>
+    <details v-if="detail"><summary>查看归档原文</summary><pre>{{archiveJson(detail.report,2)}}</pre></details>
   </n-card>
   <ReportQuality v-if="detail" :quality="detail.quality"/>
 </template>

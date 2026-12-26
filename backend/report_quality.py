@@ -8,7 +8,8 @@ from .db import calendar, market_daily
 from .period_reports import (
     TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
 )
-from .report_values import PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, identifier, market_scope, percent, series_readings
+from .report_values import (PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, dragon_issues,
+                            identifier, market_scope, percent, series_readings)
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
 from .quality_targets import Targets, coverage_targets
@@ -25,6 +26,7 @@ FIELDS = {
     "invalid_source_time": "data_sources.acquired_at",
     "invalid_close_time": "data_sources.acquired_at",
     "wrong_day": "trade_date", "unverified_source": "source_ids",
+    "partial_list": "data_quality.dragon_tiger_list.status",
     "unverified": "verification_status", "invalid_symbol": "market / code",
     "invalid_basis": "price_basis", "invalid_close": "close", "conflict": "close",
     "invalid_ohlc": "open / high / low / close", "incomplete_ohlc": "open / high / low / close",
@@ -35,7 +37,7 @@ FIELDS = {
 REPAIR_HINTS = {
     "calendar_closed": "当前交易日历标记为休市。原报告保留，行情不计入统计和估值，请先核对交易日历。",
     "calendar_unknown": "当前交易日历缺失。原报告保留，行情不计入统计和估值，请先补全交易日历。",
-    "invalid_source_time": "核对取得时间、生成时间及时区。来源不得晚于报告生成，生成不得晚于归档或当前时间。",
+    "invalid_source_time": "核对来源日期及取得时区。当日行情及龙虎榜来源须在交易日北京时间 00:00 起取得。持仓数量可提前确认。来源不得晚于报告生成，生成不得晚于归档或当前时间。",
     "invalid_close_time": "核对来源取得、报告生成和归档的时间及时区。来源须在交易日北京时间 15:00 起至报告生成时取得，生成不得晚于归档或当前时间。",
     "invalid_volume_unit": "按原始来源注明成交量单位。支持股、份、手（每手 100 股或份）、万股、万份。未知单位请保留原始记录并核实。",
     "invalid_volume": "核对成交量，换算为股或份后须为非负整数且不超过 10 的 15 次方。成交量不影响独立核实的价格。",
@@ -45,7 +47,8 @@ REPAIR_HINTS = {
     "unverified": "核对记录和模块的原始证据。不能确认时保留未核实状态。",
     "invalid_symbol": "核对市场和六位证券代码，代码须保留前导零。",
     "invalid_basis": "请从原始来源核对未复权收盘价及其 price_basis，不要将复权价直接改标。",
-    "invalid_ohlc": "核对未复权价格。开盘价和收盘价须在最低价与最高价之间，价格须为正且至多四位小数。同一证券的重复报价须一致。",
+    "invalid_ohlc": "核对该行未复权价格。开盘价和收盘价须在最低价与最高价之间，价格须为正且至多四位小数。",
+    "ohlc_conflict": "同一证券有多条单独有效的报价。请核对所列行的冲突字段及来源，开高低不参与绘图。收盘价单独判断。",
     "incomplete_ohlc": "开盘、最高、最低价须同时提供。只有收盘依据时只填收盘价，请勿推算其他价格。",
     "supplement_conflict": "与当日已补录的行情冲突。请核对来源、交易日、复权口径和成交量单位。收盘价冲突影响估值，成交量冲突仅排除争议成交量。",
     "invalid_close": "补充当日有效收盘价，须大于零且至多四位小数。",
@@ -53,6 +56,7 @@ REPAIR_HINTS = {
     "invalid_quantity": "核对该日持仓数量，须为非负整数。",
     "duplicate_symbol": "核对持仓记录，同一市场及代码只保留一条已确认的数量。",
     "partial_snapshot": "逐项核对整份持仓快照，部分核实仅能作为独立报价。",
+    "partial_list": "龙虎榜按完整交易日统计。请核对全榜及每条记录的来源，部分核实的清单不计入覆盖天数。",
     "missing_scope": "按来源实际覆盖范围填写 market_scope，区分沪深两市和沪深京三市。",
     "invalid_turnover": "核对以元计的非负成交额。turnover_cny 和 amount_cny 同时填写时须一致。",
     "invalid_net_inflow": "按原始净流入口径填入以元计的有符号金额。",
@@ -178,16 +182,22 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
                 field = f"data_quality.{section}.status" if reason == "unverified" and modules[section] != "verified" else None
                 explain(section, 0, reason, field)
 
-    for section in ("portfolio_snapshot", "dragon_tiger_list"):
-        evidence = RowEvidence(payload, section, day, saved_at=saved_at)
-        if not payload[section] and "invalid_source_time" in evidence.problems({}):
-            problems.append(section + ".invalid_source_time")
-        for index, row in enumerate(payload[section]):
-            if "invalid_source_time" in evidence.problems(row):
-                code = section + ".invalid_source_time"
-                if code not in problems:
-                    problems.append(code)
-                explain(section, index, "invalid_source_time")
+    def flag(section, index, reason):
+        code = section + "." + reason
+        if code not in problems:
+            problems.append(code)
+        if index is not None:
+            explain(section, index, reason)
+
+    for index, reason in dragon_issues(payload, day, saved_at=saved_at):
+        flag("dragon_tiger_list", index, reason)
+    snapshot = payload["portfolio_snapshot"]
+    evidence = RowEvidence(payload, "portfolio_snapshot", day, saved_at=saved_at)
+    if not snapshot and "invalid_source_time" in evidence.problems({}):
+        flag("portfolio_snapshot", None, "invalid_source_time")
+    for index, row in enumerate(snapshot):
+        if "invalid_source_time" in evidence.problems(row):
+            flag("portfolio_snapshot", index, "invalid_source_time")
 
     funds = payload["market_funds"]
     flow = daily_flow({"payload": payload, "trade_date": day, "saved_at": saved_at})
@@ -224,6 +234,11 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
     session = session_name(payload.get("report_type", "daily_market"))
     # Early reports can carry quotes and reference prices. They never supply an EOD close.
     stats["closes"] = {"total": 0, "usable": 0}
+    if session != "post_market" and payload["stock_daily"]:
+        evidence = RowEvidence(payload, "stock_daily", day, saved_at=saved_at)
+        for index, row in enumerate(payload["stock_daily"]):
+            if evidence.early_quote_time_invalid(row):
+                flag("stock_daily", index, "invalid_source_time")
     if session == "post_market":
         supplements = {}
         if conn is not None and not test_marker(payload) and (payload["stock_daily"] or payload["portfolio_snapshot"]):
@@ -231,7 +246,7 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
             stmt = select(c.market, c.code, c.open, c.high, c.low, c.close, c.volume).where(c.trade_date == day)
             supplements = {(row.market, row.code): row._mapping for row in conn.execute(stmt)}
         prices = closes(payload, day, explain=explain, supplements=supplements, saved_at=saved_at)
-        for reason in ("incomplete_ohlc", "invalid_ohlc", "invalid_close_time", "invalid_volume_unit",
+        for reason in ("incomplete_ohlc", "invalid_ohlc", "ohlc_conflict", "invalid_close_time", "invalid_volume_unit",
                        "invalid_volume", "volume_conflict", "supplement_conflict"):
             if any(r == reason for _, r, _ in excluded):
                 problems.append("closes." + reason)
@@ -243,7 +258,6 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
             problems.append("closes.missing")
         if usable < len(prices):
             problems.append("closes.conflict")
-        snapshot = payload["portfolio_snapshot"]
         if snapshot and archive_quantities(payload, saved_at=saved_at) is None:
             problems.append("portfolio_snapshot.invalid")
             symbols = Counter((r["market"], r["code"]) for r in snapshot)

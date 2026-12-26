@@ -169,4 +169,5 @@ def test_strict_flags_two_different_candles_with_same_usable_close(db):
     assert blocked["error_code"] == "quality_review_required"
     assert blocked["quality"]["statistics"]["closes"]["usable"] == 1
     item = blocked["quality"]["exclusions"][0]
-    assert item["reason"] == "invalid_ohlc" and item["field"] == "high" and item["indices"] == [0, 1]
+    assert item["reason"] == "ohlc_conflict" and item["field"] == "high" and item["indices"] == [0, 1]
+    assert blocked["quality"]["warnings"] == ["closes.ohlc_conflict"]

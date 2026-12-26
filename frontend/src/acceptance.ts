@@ -1,8 +1,8 @@
 import type { Build, Runtime } from './deployment'
 import { catalogIssues, validPublicationSchema, type PublicationSchema, type McpTool } from './mcpScopes.ts'
 import { labels, qualityLabels } from './sections.ts'
-import { sessions } from './marketSessions.ts'
-import { finding, metrics, type Review } from './recheck.ts'
+import { sessions, sessionTitle } from './marketSessions.ts'
+import { finding, metrics, metricCoverage, verificationCoverage, type Review } from './recheck.ts'
 import { diagnosis, backupReminder } from './deployment.ts'
 import { activeIncidentGroups } from './monitor.ts'
 import { gapBreakdown, publicationChecks, publicationLabels, type PublicationData } from './publications.ts'
@@ -13,6 +13,27 @@ export type Probes = {
   review?:{items:Review[];more:boolean}
 }
 export type Destination = 'publications'|'monitor'|'governance'|'test'|'mcp'|'backup'|'calendar'
+
+type Health = {title:string;status:string;note:string;action:Destination;level:'ok'|'warn'|'neutral'|'error'}
+
+function reportHealth(reviewed:boolean, latest?:Review):Health {
+  const base={title:'报告质量',action:'governance'} as const
+  if (!reviewed) return {...base,status:'无法核验',note:'最新复检摘要缺失或异常',level:'neutral'}
+  if (!latest?.quality) return {...base,status:'暂无正式报告',note:'有正式归档后可核验',level:'neutral'}
+  const checked=verificationCoverage(latest.quality)
+  const issues=finding(latest,0).issues.length
+  const names={market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+  const details=metrics.flatMap(key=>{
+    const n=metricCoverage(latest,key)
+    if (!n || (n.total && n.usable===n.total)) return []
+    return [names[key]+(!n.total?'无样本':'可用 '+n.usable+'/'+n.total)]
+  })
+  const warn=issues>0 || details.length>0 || checked.usable<checked.total
+  const note=[latest.trade_date+' '+sessionTitle(latest.report_type)+' V'+latest.version,
+    checked.total?'已核实 '+checked.usable+'/'+checked.total+' 个模块':'无适用模块',...details].join(' · ')
+  return {...base,note,status:issues?issues+' 项提示':warn?'待核对':checked.total?'未见异常':'不适用',
+    level:warn?'warn':checked.total?'ok':'neutral'}
+}
 
 const sections=Object.keys(labels).filter(name=>name!=='data_sources')
 const sessionIds=sessions.map(s=>s.id)
@@ -95,6 +116,7 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   if (groups.length) add('未恢复告警 · '+groups.map(g=>g.title+' '+g.count).join('、'),'monitor',undefined,true)
   const valid=completeCenter(center,info?.checked_at)
   checks.push({title:'当天三时段发布记录',ok:valid})
+  const publication:Health={title:'自动发布',action:'publications',status:'无法核验',note:'发布中心响应缺失或异常',level:'neutral'}
   if (!valid) add('发布中心响应不完整，请重查','publications',undefined,true)
   else {
     const gaps=gapBreakdown(center.rows)
@@ -110,9 +132,36 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
     }
     const issues=publicationChecks(center).filter(item=>item.issues.length)
     if (issues.length) add('核对发布配置 · '+issues.map(item=>item.title).join('、'),'publications')
+    const active=groups.find(g=>g.action==='publications')?.count??0
+    const enabled=sessionIds.some(id=>center.plans[id].enabled)
+    const due=center.rows.filter(row=>row.in_plan && row.calendar==='open' && (row.overdue || row.version!==null))
+    const alarms=[
+      gaps.missing && '超期缺报 '+gaps.missing+' 份',
+      failed.length && '推送失败 '+failed.length+' 份',
+      active && '未恢复告警 '+active+' 项',
+      center.worker_running===false && '后台服务未运行',
+    ].filter(Boolean)
+    const hints=[
+      gaps.unconfirmed && '计划待核对 '+gaps.unconfirmed+' 个时段',
+      missing.size && '日历待补 '+missing.size+' 天',
+      issues.length && '配置待核对 '+issues.length+' 个时段',
+      typeof center.worker_running!=='boolean' && '后台状态未知',
+      !info?.active_by_kind && '告警状态未知',
+    ].filter(Boolean)
+    publication.level=alarms.length?'error':hints.length?'warn':enabled && due.length?'ok':'neutral'
+    publication.status=alarms.length?'需处理':hints.length?'待核对':!enabled?'未启用计划':!due.length?'暂无到期样本':'未见异常'
+    publication.note=['近 7 天站内记录',...alarms,...hints,
+      '计划内已归档 '+due.filter(row=>row.version!==null).length+' 份'].join(' · ')
   }
   if (server?.pending_tests?.days) add('有历史测试稿待迁移 · '+server.pending_tests.days+' 天，请先备份','test')
   const reminder=backupReminder(server?.backup)
   if (reminder) add(reminder,'backup')
-  return {checks,todo:todo.sort((a,b)=>Number(b.urgent)-Number(a.urgent))}
+  const passed=checks.filter(c=>c.ok).length
+  const health:Health[]=[
+    {title:'升级验收',action:'monitor',status:passed===checks.length?'基础检查通过':'待核对',
+      level:passed===checks.length?'ok':'error',
+      note:diagnosis(web,server) || (passed===checks.length?'网页、服务与容器构建一致':checks.filter(c=>!c.ok).map(c=>c.title).join('、'))},
+    reportHealth(reviewed,latest),publication,
+  ]
+  return {health,checks,todo:todo.sort((a,b)=>Number(b.urgent)-Number(a.urgent))}
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { archiveJson } from '../archiveJson'
 import { computed, defineAsyncComponent, h, ref, watch } from 'vue'
 import { NCard, NInput, NButton, NTag } from 'naive-ui'
 import { fieldLabel, fieldValue, qualityLabels } from '../sections'
@@ -38,7 +39,7 @@ const expanded = ref(false)
 const columns = computed(() => expanded.value ? [...layout.value.visible,...layout.value.extra] : layout.value.visible)
 const filtered=computed(()=>{
   const query = filter.value.trim().toLowerCase()
-  return !query ? rows.value : rows.value.filter(({row})=>JSON.stringify(row).toLowerCase().includes(query)
+  return !query ? rows.value : rows.value.filter(({row})=>archiveJson(row).toLowerCase().includes(query)
     || Object.entries(row).some(([k,v])=>fieldValue(k,v)?.toLowerCase().includes(query)))
 })
 const visible=computed(()=>filtered.value.slice((page.value-1)*size,page.value*size))
@@ -115,7 +116,7 @@ function openStock(row:Record<string,unknown>){
     <div v-else-if="!article" class="empty">{{quality?.status==='verified'?'本次归档无记录':'暂无可展示的数据'}}</div>
     <details v-if="pairs.length || rows.length || article" class="archive-data" :open="raw" @toggle="raw=($event.target as HTMLDetailsElement).open">
       <summary>查看原始数据</summary>
-      <pre v-if="raw">{{JSON.stringify(data,null,2)}}</pre>
+      <pre v-if="raw">{{archiveJson(data,2)}}</pre>
     </details>
   </n-card>
 </template>

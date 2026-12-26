@@ -51,29 +51,38 @@ def _quote_hash(payload, digest, *, saved_at=None):
     return hashlib.sha256((digest + json.dumps(late_or_early)).encode()).hexdigest()
 
 
-def _timed_sections(payload):
+def _timed_sections(payload, *, legacy_118=False):
     for section in TIMED_SECTIONS:
         status = payload["data_quality"][section]["status"]
         # A verified empty snapshot/list is itself a statistical observation.
         if (status in ("verified", "partial") and payload[section]
                 or status == "verified" and section in ("portfolio_snapshot", "dragon_tiger_list")):
             yield section
+    if (not legacy_118 and payload.get("stock_daily")
+            and session_name(payload.get("report_type", LIVE)) != "post_market"):
+        yield "stock_daily"
 
 
-def _evidence_hash(payload, legacy, *, saved_at):
+def _evidence_hash(payload, legacy, *, saved_at, legacy_118=False):
     """Hash the change in eligibility, not harmless timestamp churn or timezone notation."""
     digest = _quote_hash(payload, legacy, saved_at=saved_at)
-    sections = list(_timed_sections(payload))
+    sections = list(_timed_sections(payload, legacy_118=legacy_118))
     if not sections:
         return digest
     excluded = []
     for section in sections:
-        evidence = RowEvidence(payload, section, payload["trade_date"], saved_at=saved_at, check_now=False)
+        evidence = RowEvidence(payload, section, payload["trade_date"], saved_at=saved_at,
+                               check_now=False, legacy_times=legacy_118)
         rows = payload[section]
         for index, row in enumerate((rows or [{}]) if isinstance(rows, list) else [rows]):
-            if "invalid_source_time" in evidence.problems(row):
+            invalid = (evidence.early_quote_time_invalid(row) if section == "stock_daily"
+                       else "invalid_source_time" in evidence.problems(row))
+            if invalid:
                 excluded.append((section, index))
-    return hashlib.sha256(("timed-evidence-v3/" + digest + json.dumps(excluded)).encode()).hexdigest()
+    # A previously accepted pre-day source can now be repaired. Do not let
+    # its stored signature collide with a freshly validated observation.
+    namespace = "timed-evidence-v3/" if legacy_118 else "timed-evidence-v4/"
+    return hashlib.sha256((namespace + digest + json.dumps(excluded)).encode()).hexdigest()
 
 
 def canonical_hash(payload, *, saved_at=None):
@@ -166,10 +175,11 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if duplicate is not None:
             return result("duplicate", duplicate)
         if digest != legacy and current is not None:
-            # Read pre-v1.1.8 versions in place. Compare the eligibility they
+            # Read pre-v1.1.9 versions in place. Compare the eligibility they
             # actually had at write time, keeping all legacy formats intact.
             old_hashes = {legacy, _quote_hash(payload, legacy),
-                          _quote_hash(payload, legacy, saved_at=saved_at)}
+                          _quote_hash(payload, legacy, saved_at=saved_at),
+                          _evidence_hash(payload, legacy, saved_at=saved_at, legacy_118=True)}
             for old in conn.execute(select(versions.c.version, versions.c.payload, versions.c.saved_at)
                                     .where(version_key, versions.c.content_hash.in_(old_hashes))):
                 if _evidence_hash(json.loads(old.payload), legacy, saved_at=old.saved_at) == digest:

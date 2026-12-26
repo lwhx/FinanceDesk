@@ -262,3 +262,17 @@ test('mixed punctuation chapters preserve prose, quote blocks, field labels and 
   assert.match(body,/<strong>数据边界。<\/strong>/)
   assert.match(body,/<p>正文。/)
 })
+
+test('旧式章节和正文紧贴时识别句号和冒号，保留代码、链接、引文与正文', async()=>{
+  const src=['## 复盘要点','','**市场温度。**正文','**资金流向：**详见[原文](https://example.org/a)',
+    '**（三）龙虎榜。**成交 **20 元**。','','**披露时间：** 19:20','','> **市场概况。**引文',
+    '', '`**资金流向：**字面量`','','~~~','**市场温度。**代码','~~~'].join('\n')
+  const result=parseReport(src,'旧版报告','dec')
+  assert.deepEqual(result.chapters.map(c=>c.text),['复盘要点','市场温度。','资金流向：','（三）龙虎榜。'])
+  const html=await render(result.body)
+  assert.match(html,/<p>正文/)
+  assert.match(html,/详见<a href="https:\/\/example.org\/a"/)
+  assert.match(html,/<code>\*\*资金流向：\*\*字面量<\/code>/)
+  assert.match(html,/\*\*市场温度。\*\*代码/)
+  assert.doesNotMatch(html,/\*\*市场温度。\*\*正文/)
+})

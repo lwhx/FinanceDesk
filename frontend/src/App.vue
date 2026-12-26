@@ -86,6 +86,7 @@ const server=ref<Runtime|null>(null),probing=ref(false),checked=ref(false)
 const deploymentIssue=computed(()=>checked.value?diagnosis(web,server.value):'')
 const backupWarning=computed(()=>backupReminder(server.value?.backup))
 const pending=computed(()=>server.value?.pending_tests)
+let marketRevision:string|undefined
 let probeId=0,probeTimer:ReturnType<typeof setInterval>|undefined
 async function checkVersion(){
   if(!logged.value)return
@@ -93,7 +94,13 @@ async function checkVersion(){
   probing.value=true
   try{
     const data=await api<Runtime>('/runtime?details=true')
-    if(seq===probeId)server.value=data?.version?data:null
+    if(seq!==probeId)return
+    server.value=data?.version?data:null
+    if(data?.market_revision){
+      const changed=marketRevision!==undefined && marketRevision!==data.market_revision
+      marketRevision=data.market_revision
+      if(changed)void invalidateMarket()
+    }
   }catch{if(seq===probeId)server.value=null}
   finally{if(seq===probeId){probing.value=false;checked.value=true}}
 }
@@ -110,6 +117,7 @@ function onVisible(){
 function reloadPage(){window.location.reload()}
 let systemRequest=0,reportRequest=0,stockRequest=0,searchRequest=0,sessionEpoch=0
 function clearSession(){
+  marketRevision=undefined
   backfill.value=undefined;probeId++;indexRequest++;server.value=null;checked.value=false;probing.value=false
   selectedSession.value='post_market';dayRows.value=[];logSession.value='';logTest.value=''
   advanceApiSession();sessionEpoch++;reportRequest++;stockRequest++;searchRequest++
@@ -324,6 +332,17 @@ async function loadCalendar(){
   const epoch=sessionEpoch,requestedYear=year.value
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
+// Calendar and price changes do not create a report version. Keep the
+// selected historical version and discard cached quality before reloading.
+const marketEpoch=ref(0)
+async function invalidateMarket(){
+  marketEpoch.value++
+  await loadDetail()
+}
+async function marketChanged(){
+  marketRevision=undefined
+  await Promise.all([invalidateMarket(),loadCalendar(),checkVersion()])
+}
 function openCalendar(target?:number){
   year.value=target?String(target):beijingToday().slice(0,4)
   calendar.value=[]
@@ -366,7 +385,7 @@ async function uploadCalendar(event:Event){
     const result=await api<Record<string,unknown>>('/calendar',payload)
     if(result.success!==true){error.value=String(result.error_code||'导入被拒绝');return}
     notice.value='交易日历已导入'
-    await loadCalendar()
+    await marketChanged()
   }catch(e){fail(e)}finally{busy.value=false}
 }
 async function exportReport(){
@@ -467,7 +486,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <p v-else-if="reports[0] && (reports[0].trade_date>selectedDate || (reports[0].trade_date===selectedDate && reports[0].report_type===selectedSession && detail && reports[0].latest_version>detail.version))" class="muted">当前为历史版本。最新报告为 {{reports[0].trade_date}} · {{sessionTitle(reports[0].report_type)}} V{{reports[0].latest_version}}。</p>
         <p v-if="menu!=='home'&&!detail&&!reportBusy&&selectedDate&&!error" class="muted">{{selectedDate}} · {{session.title}} 尚未归档</p>
         </template>
-        <KeepAlive>
+        <KeepAlive :key="marketEpoch">
           <RecheckPanel @changed="centerChanged" v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
         <MarketTasks v-if="menu==='governance'" @import="openCalendar()"/>
@@ -491,13 +510,13 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :section="key" :archive="archiveLabel" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>
         </template>
-        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :entries="stockEntries" :dark="dark"/><MarketGaps v-if="activeStock" :stock="activeStock" @import="systemTab='data';navigate('system')"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :section="entry.section" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel :key="marketEpoch" v-if="activeStock" :stock="activeStock" :entries="stockEntries" :dark="dark"/><MarketGaps v-if="activeStock" :stock="activeStock" @import="systemTab='data';navigate('system')"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :section="entry.section" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :key="selectedSession" :session="selectedSession" :fixed-date="selectedDate" @stock="openStock" @report="openReport" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal :opening-date="openingDate" @stock="openStock"/></template>
-        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades',$event)"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
+        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :key="marketEpoch" :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades',$event)"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='publications'">
           <div v-if="backfill" ref="fillPanel">
             <n-card class="panel" :title="'补报 · '+backfill.day+' '+sessionTitle(backfill.session)">
@@ -532,7 +551,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <BackupPanel v-else-if="systemTab==='backup'" @changed="checkVersion"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>
-            <MarketImport @changed="loadCalendar"/>
+            <MarketImport @changed="marketChanged"/>
             <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="uploadCalendar"></label></div><ReportImport @saved="reportSaved"/><n-button size="small" @click="navigate('test')">测试归档与迁移</n-button> <n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
             <div class="history-tools">
               <label>投递时段 <select class="archive-date" v-model="logSession" @change="loadSystem"><option value="">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label>

@@ -1,3 +1,5 @@
+import types from '../src/publicationTypes.json' with { type:'json' }
+import { publicationFields } from '../src/mcpScopes.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { acceptance } from '../src/acceptance.ts'
@@ -5,7 +7,7 @@ import { validTargets } from '../src/api.ts'
 
 import tools from '../src/mcpContract.json' with { type:'json' }
 import { labels } from '../src/sections.ts'
-const web={version:'1.1.8',revision:'a'.repeat(40)}
+const web={version:'1.1.9',revision:'a'.repeat(40)}
 const server={...web,static:web,acceptance:{schema_expected:'0018_oauth_access_scope',schema_current:true,active_by_kind:{},open_tasks:0}}
 const ids=['pre_market','intraday','post_market']
 const center={today:'2026-12-31',plans:Object.fromEntries(ids.map(id=>[id,{enabled:false,start_date:null}])),
@@ -13,7 +15,7 @@ const center={today:'2026-12-31',plans:Object.fromEntries(ids.map(id=>[id,{enabl
   rows:ids.map(report_type=>({trade_date:'2026-12-31',report_type,calendar:'open',state:'outside_plan',
     planned:'09:00',deadline:'09:15',monitor_enabled:false,in_plan:false,version:null,overdue:true})),report_sessions:[]}
 const catalog={...web,tools,publication_schema:{
-  fields:['report_type','is_test','base_version','trade_date','generated_at'],
+  fields:publicationFields,types,
   report_types:['daily_market',...ids],test_flag:true,
 }}
 const review={items:[],more:false}
@@ -96,4 +98,25 @@ test('复检核对模块计数、时段、可用行上限、日期与摘要，�
     {modules:{}},{session:'intraday'},{counts:{verified:14}},{warnings:'ok'},{empty_modules:['x']},
     {statistics:{...statistics,closes:{usable:3,total:1}}}
   ].map(diff=>({...latest,quality:{...quality,...diff}}))])assert.equal(valid([row]),false)
+})
+
+test('升级验收通过时仍单独展示报告质量、缺报、后台状态和运行告警',()=>{
+  const modules=Object.fromEntries(Object.keys(labels).filter(k=>k!=='data_sources').map(k=>[k,'verified']))
+  const metric={usable:1,total:1}
+  const statistics={market_indices:metric,sector_rankings:metric,closes:metric,turnover:true,net_inflow:true}
+  const quality={session:'post_market',closing_archive:true,modules,counts:{verified:15},statistics,warnings:[],empty_modules:[]}
+  const latest={trade_date:'2026-12-23',report_type:'post_market',version:2,quality}
+  const check=(q,source,service=server)=>acceptance(web,service,{catalog,center:source,review:{items:[{...latest,quality:q}],more:false}}).health
+  const idle={...center,worker_running:true}
+  assert.deepEqual(check(quality,idle).map(h=>h.level),['ok','ok','neutral'])
+  assert.deepEqual(acceptance(web,server,{catalog,center:idle,review}).health.map(h=>h.status),['基础检查通过','暂无正式报告','未启用计划'])
+  const gaps={...idle,rows:[{...center.rows[0],in_plan:true},...center.rows.slice(1)]}
+  const state=check({...quality,statistics:{...statistics,closes:{usable:0,total:2}},warnings:['closes.missing']},gaps)
+  assert.deepEqual(state.map(h=>h.level),['ok','warn','error'])
+  assert.match(state[1].note,/收盘价可用 0\/2/)
+  assert.match(state[2].note,/超期缺报 1 份/)
+  assert.equal(check({...quality,statistics:{...statistics,market_indices:{usable:0,total:0}}},idle)[1].level,'warn')
+  assert.match(check(quality,{...idle,worker_running:false})[2].note,/后台服务未运行/)
+  assert.match(check(quality,idle,{...server,acceptance:{...server.acceptance,active_by_kind:{report_missing:2}}})[2].note,/未恢复告警 2 项/)
+  assert.deepEqual(check(null,undefined).map(h=>h.level),['error','neutral','neutral'])
 })

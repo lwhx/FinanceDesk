@@ -24,3 +24,12 @@ test('copyable example is synthetic and uses strictly read-only preview flags', 
   assert.ok(example.report.is_test===true && example.dry_run===true && example.require_clean===true)
   assert.equal(Object.keys(example.report.data_quality).length,15)
 })
+
+test('Dot 模板按真实来源核对时点，预检失败不降级，按字段和一基行号报告',()=>{
+  for (const session of ['pre_market','intraday','post_market']){
+    const prompt=dotPrompt(session)
+    for (const phrase of ['不得用正式投递代替预检','不得编造来源编号','核对北京时间的交易日','龙虎榜逐行核对',
+      'quality.preflight.zero_usable','quality.preflight.guidance','missing_indices','显示时加 1','禁止放宽目标重试'])
+      assert.ok(prompt.includes(phrase))
+  }
+})

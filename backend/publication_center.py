@@ -12,7 +12,7 @@ from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .publication_plans import in_plan, read_plans
 from .quality_targets import Targets
-from .report_quality import assess
+from .report_quality import assess, mcp_exclusions
 from .report_spaces import LIVE, SESSIONS, formal_reports, formal_versions, session_name, storage_key, test_marker
 
 # These are expectations for external publishers, not evidence of job execution.
@@ -112,7 +112,11 @@ def _latest_report(conn, session):
     targets = check["targets"]
     result["quality"] = dict(met=targets["met"] and not (check["warnings"] or check["exclusions"]),
                              warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
-                             rows=targets["rows"], empty=len(targets["completeness"]["gaps"]))
+                             rows=targets["rows"], empty=len(targets["completeness"]["gaps"]),
+                             zero_usable=check["preflight"]["zero_usable"],
+                             guidance=check["preflight"]["guidance"],
+                             # Only protocol fields, reasons and bounded coordinates, no user content.
+                             details=mcp_exclusions(check))
     return result
 
 

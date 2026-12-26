@@ -48,6 +48,13 @@ onBeforeUnmount(()=>{sequence++})
       <n-button size="tiny" :loading="busy" @click="emit('refresh')">重新验收</n-button>
     </div>
     <template v-if="!busy">
+      <div class="health">
+        <button v-for="item in summary.health" :key="item.action" type="button" :class="item.level" @click="go(item.action)">
+          <span class="line"><strong>{{item.title}}</strong><b>{{item.status}}</b></span>
+          <span class="muted small">{{item.note}}</span>
+          <span class="destination small">{{names[item.action]}} →</span>
+        </button>
+      </div>
       <details :open="!home||nOK!==summary.checks.length">
         <summary>查看检查范围</summary>
         <div class="line"><span v-for="c in summary.checks" :key="c.title" :class="{issue:!c.ok}">{{c.title}} · {{c.ok?'通过':'待核对'}}</span></div>
@@ -69,6 +76,14 @@ onBeforeUnmount(()=>{sequence++})
 </template>
 <style scoped>
 .acceptance{overflow-wrap:anywhere}
+.health{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));margin:10px 0}
+.health button{display:flex;flex-direction:column;gap:4px;min-width:0;padding:10px;text-align:left;background:transparent;color:inherit;font:inherit;border:1px solid var(--border);border-radius:8px;cursor:pointer}
+.health button:hover,.health button:focus-visible{border-color:var(--accent)}
+.health .line{width:100%;justify-content:space-between}
+.health .destination{color:var(--accent);margin-top:auto}
+.health .ok b{color:var(--accent)}
+.health .warn b{color:#bb7219}
+.health .error b{color:#d05050}
 .line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
 summary{cursor:pointer;margin:6px 0}
 .task{justify-content:space-between;border-top:1px solid var(--border);padding:6px 0}

@@ -60,6 +60,38 @@ def publish_receipt(result):
     return receipt
 
 
+def publication_types(schema):
+    """Compare real SDK types and required flags without returning examples or defaults."""
+    result = {}
+
+    def visit(node, path, required, depth):
+        if depth > 8 or not isinstance(node, dict):
+            result[path] = "invalid"
+            return
+        ref = node.get("$ref", "")
+        if ref.startswith("#/$defs/"):
+            name = ref.removeprefix("#/$defs/")
+            target = schema.get("$defs", {}).get(name)
+            if name == "JsonValue" and target == {}:
+                result[path] = "json"
+                return
+            visit(target, path, required, depth+1)
+            return
+        types = "|".join(sorted(t.get("type", "?") for t in node.get("anyOf", [node])))
+        fmt = node.get("format")
+        result[path] = types + (":" + fmt if fmt else "") + ("!" if required else "")
+        for name, child in node.get("properties", {}).items():
+            visit(child, path+"."+name, name in node.get("required", []), depth+1)
+        if "items" in node:
+            visit(node["items"], path+"[]", False, depth+1)
+        if isinstance(node.get("additionalProperties"), dict):
+            visit(node["additionalProperties"], path+".*", False, depth+1)
+
+    for name, node in schema.get("properties", {}).items():
+        visit(node, name, name in schema.get("required", []), 0)
+    return result
+
+
 class ScopedMCP(FastMCP):
     def __init__(self, *args, identity, dispatch, **kwargs):
         self.identity = identity
@@ -80,7 +112,7 @@ class ScopedMCP(FastMCP):
         fields = report.get("properties", {})
         flag = fields.get("is_test", {})
         publication = {
-            "fields": list(fields),
+            "fields": list(fields), "types": publication_types(schema),
             "report_types": fields.get("report_type", {}).get("enum", []),
             "test_flag": any(t.get("type") == "boolean" for t in flag.get("anyOf", [flag])),
         }

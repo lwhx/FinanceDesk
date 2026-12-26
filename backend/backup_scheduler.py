@@ -1,7 +1,7 @@
 """单工作线程、支持动态配置热重载与重启恢复的每日 WebDAV 备份调度器。"""
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event, Lock, Thread
 from zoneinfo import ZoneInfo
@@ -11,11 +11,50 @@ from sqlalchemy import insert, select, update
 
 from .db import backup_runs
 from .schemas import SH
-from .settings import backup_revision, backup_target_after
+from .settings import backup_revision, backup_schedule_start, backup_target_after
 from .webdav_backup import BackupConfig, BackupError, backup_to_webdav
 
 MAX_ATTEMPTS = 3
 RETRY_SECONDS = 900
+GRACE_SECONDS = 3600
+
+
+def _pending_schedule(conn, now, at, cutoff, *, monitor=False, managed=True):
+    """One automatic success per target and local day, even if its clock time changes."""
+    # Count real elapsed seconds across midnight and timezone transitions.
+    reference = now.timestamp() - (GRACE_SECONDS if monitor else 0)
+    day = datetime.fromtimestamp(reference, now.tzinfo).date()
+    due = datetime.combine(day, at, tzinfo=now.tzinfo)
+    if reference < due.timestamp():
+        if not monitor:
+            return None  # The worker only catches up today's job.
+        day -= timedelta(days=1)
+        due = datetime.combine(day, at, tzinfo=now.tzinfo)
+    activated = backup_schedule_start(conn, now.tzinfo) if managed else None
+    if activated:
+        if day < activated.date() or reference < activated.timestamp():
+            return None
+        if activated.timestamp() > due.timestamp():
+            due = activated
+    c = backup_runs.c
+    rows = conn.execute(select(c.status, c.started_at, c.finished_at).where(
+        c.id > cutoff, c.backup_day == day.isoformat(), c.trigger == "scheduled"
+    ).order_by(c.id.desc())).mappings().all()
+    if any(row["status"] == "success" for row in rows):
+        return None
+    return due, rows
+
+
+def backup_overdue(conn, now, at, cutoff):
+    window = _pending_schedule(conn, now, at, cutoff, monitor=True)
+    if window is None:
+        return False
+    due, _ = window
+    # A later verified backup (including a manual one) resolves an alert but
+    # does not use today's automatic retry budget.
+    return conn.scalar(select(backup_runs.c.id).where(
+        backup_runs.c.id > cutoff, backup_runs.c.status == "success",
+        backup_runs.c.finished_at >= int(due.timestamp())).limit(1)) is None
 
 
 class BackupManager:
@@ -29,6 +68,7 @@ class BackupManager:
         self.guard = Lock()
         self._queued_revision = None
         self.manual_cancelled_at = None
+        self.waiting_for_lock = False
         self.running = False
         self.thread = None
         self.tz_name = "Asia/Shanghai"
@@ -75,6 +115,7 @@ class BackupManager:
             if self._queued_revision is not None and (
                     not new_config or new_config.revision != self._queued_revision):
                 self._queued_revision = None
+                self.waiting_for_lock = False
                 self.manual_cancelled_at = int(time.time())
             self.enabled = new_enabled
             self.config = new_config
@@ -122,6 +163,7 @@ class BackupManager:
         with self.guard:
             queued, running = self._queued_revision is not None, self.running
             cancelled_at = self.manual_cancelled_at
+            waiting_for_lock = self.waiting_for_lock
             enabled, cfg, config_error, tz_name = self.enabled, self.config, self.config_error, self.tz_name
         with self.engine.connect() as conn:
             conn.exec_driver_sql("BEGIN")
@@ -139,6 +181,7 @@ class BackupManager:
             "timezone": tz_name,
             "keep": cfg.keep if cfg else None,
             "queued": queued,
+            "waiting_for_lock": waiting_for_lock,
             "manual_cancelled_at": cancelled_at,
             "running": running or any(r["status"] == "running" for r in rows),
             "runs": rows,
@@ -158,15 +201,15 @@ class BackupManager:
         if cfg is None:
             return False
         now = now or datetime.now(tz)
-        if now.time() < cfg.at:
-            return False
+        now = now.astimezone(tz) if now.tzinfo else now.replace(tzinfo=tz)
         with self.engine.connect() as conn:
-            cutoff = backup_target_after(conn) if self.settings_store is not None else 0
-            rows = list(conn.execute(select(backup_runs).where(
-                backup_runs.c.id > cutoff,
-                backup_runs.c.backup_day == now.date().isoformat(),
-                backup_runs.c.trigger == "scheduled").order_by(backup_runs.c.id.desc())).mappings())
-        if len(rows) >= MAX_ATTEMPTS or any(r["status"] == "success" for r in rows):
+            managed = self.settings_store is not None
+            cutoff = backup_target_after(conn) if managed else 0
+            window = _pending_schedule(conn, now, cfg.at, cutoff, managed=managed)
+        if window is None:
+            return False
+        _, rows = window
+        if len(rows) >= MAX_ATTEMPTS:
             return False
         if rows and rows[0]["status"] == "running":
             return False
@@ -229,16 +272,22 @@ class BackupManager:
             if revision is None:
                 return False
             self._queued_revision = None
+            self.waiting_for_lock = False
             self.running = True
+        outcome = None
         try:
             # The configuration can also change between dequeue and BEGIN IMMEDIATE.
-            result = self.run_once("manual", expected_revision=revision)
-            if result["status"] == "skipped":
-                with self.guard:
-                    self.manual_cancelled_at = int(time.time())
+            outcome = self.run_once("manual", expected_revision=revision)["status"]
         finally:
             with self.guard:
                 self.running = False
+                if outcome == "busy" and self.config and self.config.revision == revision:
+                    # Retry on the next worker tick without spinning or accepting
+                    # a second request. Never rebind to a replacement target.
+                    self._queued_revision = revision
+                    self.waiting_for_lock = True
+                elif outcome in ("busy", "skipped"):
+                    self.manual_cancelled_at = int(time.time())
         return True
 
     def loop(self):

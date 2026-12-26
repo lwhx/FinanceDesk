@@ -13,7 +13,7 @@ from sqlalchemy import and_, select
 from .db import calendar, versions, trades
 from .report_spaces import live_reports as reports
 from .schemas import SECTION_NAMES, SH, valid_symbol
-from .report_values import RowEvidence, identifier, market_scope, number, series_readings
+from .report_values import RowEvidence, dragon_issues, identifier, market_scope, number, series_readings
 from .portfolio import LedgerError, active_rows, replay, fmt, snapshot_totals
 from .observations import verify_observations
 
@@ -212,9 +212,7 @@ def dragon_summary(records, expected, calendar_complete):
         day=record["trade_date"]
         rows=record["payload"].get("dragon_tiger_list",[])
         # A verified empty list is a valid observation; malformed/mismatched rows are not.
-        evidence = RowEvidence(record["payload"], "dragon_tiger_list", day, saved_at=record.get("saved_at"))
-        if ((not rows and evidence.problems({}))
-                or any(not valid_symbol(row) or evidence.problems(row) for row in rows)):
+        if any(dragon_issues(record["payload"], day, saved_at=record.get("saved_at"))):
             continue
         covered+=1
         entries+=len(rows)

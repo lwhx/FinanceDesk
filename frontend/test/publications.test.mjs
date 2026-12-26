@@ -265,3 +265,43 @@ test('archive quality distinguishes template goals from incomplete modules and u
   const rows={...check.rows,closes:{total:15,usable:0,minimum:1,met:false}}
   assert.match(archiveQuality({...check,rows,met:false,exclusions:5}),/未达模板门槛 · 收盘价 0\/15 未达标 · 5 组排除项/)
 })
+
+import {archiveGroups, plansDiffer, planScope} from '../src/publications.ts'
+
+test('计划未动时保留待核对，主动选择全历史时才计入缺报',()=>{
+  const slots=[gap,...Array.from({length:21},()=>({...gap,gap_kind:'unconfirmed'}))]
+  const plans=Object.fromEntries(['pre_market','intraday','post_market'].map(k=>[k,{enabled:true,start_date:null}]))
+  const draft=structuredClone(plans)
+  draft.intraday.start_date=''
+  assert.equal(plansDiffer(plans,draft),false)
+  assert.match(planScope(draft.intraday,true),/推断/)
+  assert.equal(planScope(draft.intraday,false),'全部日期')
+  assert.deepEqual(planChanges(slots,draft,false),{previous:1,unconfirmed:21,planned:1,outside:0,historical:0})
+  assert.equal(planChanges(slots,draft,true).planned,22)
+  draft.intraday.enabled=false
+  assert.ok(plansDiffer(plans,draft))
+  assert.equal(planChanges(slots,draft,true).outside,22)
+  draft.intraday.enabled=true
+  draft.intraday.start_date='2026-12-26'
+  assert.ok(plansDiffer(plans,draft))
+  assert.equal(planChanges(slots,draft,true).historical,22)
+})
+
+test('发布复核按指标展示排除字段和零可用建议，区分无样本并保留其他诊断',()=>{
+  const noData={met:false,minimum:1,total:0,usable:0}
+  const zero={...noData,total:2}
+  const details=['stock_daily','portfolio_snapshot','market_indices','market_funds'].map(section=>({section}))
+  const rows={market_indices:zero,sector_rankings:noData,closes:zero}
+  const groups=archiveGroups({rows,details,zero_usable:['market_indices','closes'],
+    guidance:{market_indices:'核对来源',sector_rankings:'补齐后复检',closes:'核对持仓口径'}})
+  assert.deepEqual(groups.map(g=>g.key),['market_indices','sector_rankings','closes','other'])
+  assert.match(groups[0].title,/全部不可用/)
+  assert.match(groups[1].title,/无样本/)
+  const marked={...rows,sector_rankings:{...noData,reason:'not_applicable'}}
+  assert.match(archiveGroups({rows:marked})[1].title,/不适用/)
+  assert.equal(groups[1].guidance,'补齐后复检')
+  assert.deepEqual(groups[2].items,details.slice(0,2))
+  assert.deepEqual(groups[3].items,[details[3]])
+  const empty={total:0,usable:0,minimum:0,met:true}
+  assert.deepEqual(archiveGroups({rows:{market_indices:empty,sector_rankings:empty,closes:empty}}),[])
+})

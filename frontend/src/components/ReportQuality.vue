@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { NAlert, NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
-import { verificationCoverage, percentage } from '../recheck'
+import { applicableMetric, verificationCoverage, percentage } from '../recheck'
 import { reasonLabels, rowRanges } from '../qualityHints'
 import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
@@ -23,10 +23,10 @@ const zero = computed(() => props.quality.preflight?.zero_usable || [])
 const coverage = computed(() => {
   const s = props.quality.statistics
   const fraction = (key:'market_indices'|'sector_rankings'|'closes') => {
+    if (!applicableMetric(props.quality,key)) return '不适用'
     const {usable, total} = s[key]
-    if (!total) return '无数据'
-    const rate = props.quality.preflight?.rates_pct[key] ?? Number((100 * usable / total).toFixed(2))
-    return usable + ' / ' + total + ' · ' + rate + '%'
+    if (!total) return '无样本'
+    return usable + ' / ' + total + ' · ' + percentage(s[key])
   }
   const items = [['指数', fraction('market_indices')], ['板块', fraction('sector_rankings')]]
   if (props.quality.session==='post_market') items.push(['收盘价', fraction('closes')])

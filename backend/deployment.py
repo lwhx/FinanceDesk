@@ -10,6 +10,7 @@ from sqlalchemy import func, inspect, select
 from . import __version__
 from .db import backup_runs, legacy_tests, market_tasks, monitor_incidents
 from .webdav_backup import SCHEMA_REVISIONS
+from .market_revision import market_revision
 from .settings import backup_target_after
 
 STALE_AFTER_DAYS = 7
@@ -40,6 +41,7 @@ def maintenance(ctx, now=None):
     enabled, cfg, _ = ctx.backup_manager.snapshot_runtime()
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
+        market = market_revision(conn)
         db = inspect(conn)
         schema = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all() if db.has_table("alembic_version") else []
         expected = SCHEMA_REVISIONS[-1][0]
@@ -56,6 +58,7 @@ def maintenance(ctx, now=None):
             func.min(legacy_tests.c.trade_date))).one()
     age = (stamp - last) // 86400 if last is not None else None
     return {
+        "market_revision": market,
         "acceptance": {"checked_at": stamp, "schema_expected": expected,
                        "schema_current": schema == [expected] and tasks is not None and scope_migrated,
                        "active_by_kind": active, "open_tasks": tasks},

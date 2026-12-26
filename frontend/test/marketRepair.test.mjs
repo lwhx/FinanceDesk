@@ -42,3 +42,10 @@ test('K 线和补录任务按字段说明冲突，保留无争议收盘价',()=>
   assert.doesNotMatch(priceConflict(['secret','constructor']),/secret|constructor|undefined/)
   for(const reason of ['invalid_source_time','calendar_closed','calendar_unknown']) assert.ok(reasonLabels[reason])
 })
+
+test('单行错误、多条有效报价冲突和部分龙虎榜分别说明',()=>{
+  assert.match(reasonLabels.invalid_ohlc,/单行/)
+  assert.match(reasonLabels.ohlc_conflict,/多条有效报价.*冲突/)
+  assert.match(reasonLabels.partial_list,/龙虎榜.*周月报/)
+  assert.match(priceConflict(['high']),/多条有效报价.*最高价冲突.*保留一致的收盘价/)
+})

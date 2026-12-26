@@ -36,7 +36,7 @@ class WizardCommit(Wizard):
 def configure(store, body: Wizard, *, preview: bool):
     with store.engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if preview else "BEGIN IMMEDIATE")
-        _, revision = read_plans(conn)
+        plans, revision = read_plans(conn)
         snapshot = store.read_snapshot(conn)
         if revision != body.revision or settings_revision(snapshot) != body.settings_revision:
             raise SettingsError("publication_settings_changed", status=409)
@@ -65,8 +65,11 @@ def configure(store, body: Wizard, *, preview: bool):
         # Bind confirmation to this specific draft, active settings and queued items.
         draft = body.model_dump(exclude={"confirmation"})
         marker = hashlib.sha256(json.dumps([draft, affected, trimmed], sort_keys=True).encode()).hexdigest()
+        plans_changed = body.changes_plans(plans)
+        changed = plans_changed or rules != snapshot.monitor.rules or proposed != current
         if preview:
             return {"confirmation": store.crypto.encrypt(PURPOSE, marker),
+                    "plans_changed": plans_changed, "changed": changed,
                     "expired": len(affected) - len(trimmed), "trimmed": len(trimmed),
                     "reports": sum(row[2] == "report" for row in affected),
                     "sending": sum(row[1] == "sending" for row in affected)}
@@ -77,7 +80,9 @@ def configure(store, body: Wizard, *, preview: bool):
         if not confirmed:
             raise SettingsError("publication_preview_changed", status=409)
 
-        writes = {KEY: body.plans.model_dump()}
+        if not changed:
+            return {"plans_revision": revision}
+        writes = {KEY: body.plans.model_dump()} if plans_changed else {}
         if rules != snapshot.monitor.rules:
             writes["monitor.rules"] = rules
         store._upsert_entries(conn, writes)

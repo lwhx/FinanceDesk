@@ -11,10 +11,19 @@ const counts = (): Counts => ({ usable: 0, total: 0 })
 export const metrics = ['market_indices', 'sector_rankings', 'closes'] as const
 
 export type Metric = typeof metrics[number]
+export function applicableMetric(quality:ReportQuality, key:Metric, session=quality.session) {
+  if (key!=='closes') return quality.modules[key]!=='not_applicable'
+  return session==='post_market' && ['stock_daily','portfolio_snapshot'].some(k=>quality.modules[k]!=='not_applicable')
+}
 export function metricCoverage(row:Review, key:Metric) {
-  if (!row.quality || (key==='closes' && row.report_type!=='post_market')) return
-  if (key!=='closes' && row.quality.modules[key]==='not_applicable') return
+  if (!row.quality || !applicableMetric(row.quality,key,row.report_type)) return
   return row.quality.statistics[key]
+}
+
+export function metricText(row: Review, key:Metric) {
+  const count=metricCoverage(row,key)
+  if (!count) return row.quality?'不适用':'无法解析'
+  return count.total ? count.usable+' / '+count.total+' · '+percentage(count) : '无样本'
 }
 
 // Compare the raw fraction. A missing sample is different from rejected rows.
@@ -29,7 +38,14 @@ export function matchesCoverage(row:Review, filter:string, minimum:number) {
 }
 
 export function percentage(value: Counts) {
-  return value.total ? Math.round(1000 * value.usable / value.total) / 10 + '%' : '—'
+  if (!value.total) return '—'
+  const exact = 100 * value.usable / value.total
+  const rounded = Math.round(exact * 10) / 10
+  // All cutoffs are integer percentages. Do not round a failing ratio up
+  // to an exact threshold, or a tiny positive fraction down to zero.
+  if (rounded === 0 && value.usable > 0) return '<0.1%'
+  if (Number.isInteger(rounded) && value.usable*100 < rounded*value.total) return '<'+rounded+'%'
+  return rounded+'%'
 }
 
 export function moduleCoverage(quality: Review['quality']) {
@@ -76,9 +92,10 @@ export function summarize(rows: Finding[]) {
     verified.usable += checked.usable
     verified.total += checked.total
     for (const key of metrics) {
-      if (key === 'closes' && row.report_type !== 'post_market') continue
-      data[key].total += q.statistics[key].total
-      data[key].usable += q.statistics[key].usable
+      const stat=metricCoverage(row,key)
+      if (!stat) continue
+      data[key].total += stat.total
+      data[key].usable += stat.usable
     }
   }
   return { complete, verified, data, affected, unreadable,
