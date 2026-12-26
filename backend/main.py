@@ -20,9 +20,9 @@ from .mcp_gateway import build_mcp_gateway
 from .mcp_tokens import resolve_app_bridge_token
 from .monitoring import Monitor
 from .oauth import OAuthError
-from .report_spaces import log_session, test_marker
+from .report_spaces import log_day, log_session, test_marker
 from .portfolio import LedgerError
-from .routers import market_api, auth_setup, oauth_api, research_api, settings_api, recheck
+from .routers import schedule_api, publication_api, market_api, auth_setup, oauth_api, research_api, settings_api, recheck
 from .routers.deps import AppContext
 from .schemas import SH
 from .security import LoginLimiter
@@ -137,6 +137,8 @@ def create_app(
         credential_limiter=LoginLimiter(),
     )
 
+    from .scheduled_reports import ScheduleWorker
+    schedules = ScheduleWorker(ctx)
     mcp_gateway_app, mcp_session_manager = build_mcp_gateway(ctx)
 
     @asynccontextmanager
@@ -145,10 +147,12 @@ def create_app(
             conn.execute(select(reports.c.latest_version).limit(1))
         backup_manager.start()
         monitor.start()
+        schedules.start()
         try:
             async with mcp_session_manager.run():
                 yield
         finally:
+            schedules.stop()
             monitor.stop()
             backup_manager.stop()
             engine.dispose()
@@ -218,7 +222,7 @@ def create_app(
                     conn.execute(
                         insert(logs).values(
                             saved_at=datetime.now(SH).isoformat(),
-                            trade_date="unknown",
+                            trade_date=log_day(exc.body),
                             status="rejected", is_test=int(test_marker(exc.body)),
                             report_type=log_session(exc.body),
                             error_code="validation_failed",
@@ -243,6 +247,8 @@ def create_app(
     app.include_router(settings_api.router)
     app.include_router(research_api.router)
     app.include_router(market_api.router)
+    app.include_router(schedule_api.router)
+    app.include_router(publication_api.router)
     app.include_router(recheck.router)
 
     dist = Path(os.environ.get("FINANCEDESK_STATIC", "frontend/dist")).resolve()

@@ -261,3 +261,35 @@ market_daily = Table("market_daily", metadata,
     Column("low", String(24)), Column("close", String(24), nullable=False),
     Column("volume", Integer), *_provenance())
 Index("ix_market_daily_date", market_daily.c.trade_date)
+
+# Reports staged by the local administrator. Keep at most one active job per slot.
+scheduled_reports = Table("scheduled_reports", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("trade_date", String(10), nullable=False),
+    Column("report_type", String(32), nullable=False),
+    Column("run_at", Integer, nullable=False),
+    Column("created_at", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("payload", Text),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("next_attempt", Integer, nullable=False),
+    Column("last_error", String(64)),
+    Column("finished_at", Integer),
+    Column("version", Integer),
+    Column("result", String(24)))
+Index("uq_scheduled_slot", scheduled_reports.c.trade_date, scheduled_reports.c.report_type,
+      unique=True, sqlite_where=scheduled_reports.c.status.in_(("pending", "running")))
+Index("ix_scheduled_due", scheduled_reports.c.status, scheduled_reports.c.next_attempt)
+
+# One immutable publication decision, followed by optional admin-requested retry batches.
+publication_deliveries = Table("publication_deliveries", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("trade_date", String(10), nullable=False),
+    Column("report_type", String(32), nullable=False),
+    Column("version", Integer, nullable=False),
+    Column("decision", String(24), nullable=False),
+    Column("created_at", Integer, nullable=False),
+    Column("batch_id", Integer))
+Index("ix_publication_delivery", publication_deliveries.c.trade_date,
+      publication_deliveries.c.report_type, publication_deliveries.c.version)
+Index("uq_publication_batch", publication_deliveries.c.batch_id, unique=True)

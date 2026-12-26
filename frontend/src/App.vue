@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, nextTick, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { dailySeries } from './marketSeries'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
@@ -10,6 +10,34 @@ import SessionTabs from './components/SessionTabs.vue'
 import { sessions, sessionInfo, sessionTitle, type MarketSession } from './marketSessions'
 import { version as webVersion } from '../package.json'
 const RecheckPanel=defineAsyncComponent(()=>import('./components/RecheckPanel.vue'))
+const PublicationCenter=defineAsyncComponent(()=>import('./components/PublicationCenter.vue'))
+const ScheduledReports=defineAsyncComponent(()=>import('./components/ScheduledReports.vue'))
+const center=ref<{refresh:()=>Promise<void>}>()
+const backfill=ref<{day:string;session:MarketSession}>()
+const fillPanel=ref<HTMLElement>()
+async function prepareBackfill(day:string,session:MarketSession) {
+  backfill.value={day,session}
+  notice.value=''
+  await nextTick()
+  fillPanel.value?.scrollIntoView({block:'center'})
+}
+async function centerChanged() {
+  void center.value?.refresh()
+  const seq=reportRequest
+  await refreshIndex()
+  if(!logged.value || seq!==reportRequest || reportBusy.value || indexError.value)return
+  if(!selectedDate.value && reports.value[0]) {
+    selectedDate.value=reports.value[0].trade_date
+    selectedSession.value=reports.value[0].report_type
+  }
+  // Keep explicit historical versions pinned while refreshing their day and session tabs.
+  if(selectedDate.value)await loadDetail()
+}
+function backfilled(receipt:Receipt) {
+  backfill.value=undefined
+  notice.value=receipt.status==='duplicate'?'其他入口已归档相同版本，未重复发送。':receipt.trade_date+' '+sessionTitle(receipt.report_type)+' 已补入正式区。'
+  centerChanged()
+}
 const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
 const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
@@ -67,7 +95,7 @@ function onVisible(){
 function reloadPage(){window.location.reload()}
 let systemRequest=0,reportRequest=0,stockRequest=0,historyRequest=0,searchRequest=0,sessionEpoch=0
 function clearSession(){
-  probeId++;indexRequest++;serviceVersion.value='';versionUnavailable.value=false
+  backfill.value=undefined;probeId++;indexRequest++;serviceVersion.value='';versionUnavailable.value=false
   selectedSession.value='post_market';dayRows.value=[];historySession.value='all';logSession.value='';logTest.value=''
   advanceApiSession();sessionEpoch++;reportRequest++;stockRequest++;historyRequest++;searchRequest++
   logged.value=false;detail.value=null;reports.value=[];historyRows.value=[];historyPage.value=0;historyMore.value=false;historyBusy.value=false;historyStart.value='';historyEnd.value=''
@@ -178,7 +206,7 @@ async function loadDetail(){
       detail.value=data;version.value=String(data.version)
       url.set('version',String(data.version))
     }else version.value=''
-    if(menu.value==='review')url.set('view','review')
+    if(menu.value==='review'||menu.value==='publications')url.set('view',menu.value)
     if(menu.value!=='test')history.replaceState(null,'','?'+url)
   }catch(e){if(seq===reportRequest)fail(e)}
   finally{if(seq===reportRequest)reportBusy.value=false}
@@ -201,6 +229,7 @@ function loadLinkedReport(){
   }
   const day=q.get('date')||undefined
   if(day && q.get('view')==='review')menu.value='review'
+  if(q.get('view')==='publications')menu.value='publications'
   return loadReports(day,day?q.get('version')||undefined:undefined,
     day||q.has('report_type')?sessionInfo(q.get('report_type')).id:undefined)
 }
@@ -251,6 +280,7 @@ async function logout(){
 }
 async function searchStocks(){
   if(!search.value.trim())return
+  if(menu.value==='publications')navigate('stock')
   const seq=++searchRequest;stockRequest++;error.value='';results.value=[];activeStock.value=null;stockEntries.value=[];stockBusy.value=false;stockMore.value=false;searchBusy.value=true;searchDone.value=false;menu.value='stock';mobileNav.value=false
   try{const data=await api<Stock[]>('/stocks?q='+encodeURIComponent(search.value.trim()));if(seq===searchRequest&&logged.value){results.value=data;searchDone.value=true}}
   catch(e){if(seq===searchRequest)fail(e)}
@@ -289,8 +319,15 @@ async function loadCalendar(){
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
 function navigate(id:string){
+  if(menu.value==='publications' && id!=='publications' && !reportBusy.value)void centerChanged()
+  if(id==='publications'||menu.value==='publications'){
+    const url=new URL(window.location.href)
+    if(id==='publications'){url.searchParams.delete('test');url.searchParams.set('view','publications')}
+    else {backfill.value=undefined;url.searchParams.delete('view')}
+    history.replaceState(null,'',url)
+  }
   if(window.matchMedia('(max-width:850px)').matches)window.scrollTo({top:0})
-  if(menu.value==='test'&&id!=='test')history.replaceState(null,'',location.pathname)
+  if(menu.value==='test'&&id!=='test'&&id!=='publications')history.replaceState(null,'',location.pathname)
   if(id!=='stock'){searchRequest++;searchBusy.value=false}menu.value=id;mobileNav.value=false;error.value='';notice.value='';if(id==='system')void loadSystem();if(id==='history')void loadHistory(true)}
 function closeMobileNav(e:KeyboardEvent){if(e.key==='Escape')mobileNav.value=false}
 async function reportSaved(result:Receipt){
@@ -378,7 +415,7 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onVisible);
           <n-button size="tiny" @click="reloadPage">重新加载</n-button>
         </n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
-        <template v-if="!['stock','system','trades','verification','period','backtest','monitor','history','test'].includes(menu)">
+        <template v-if="!['publications','stock','system','trades','verification','period','backtest','monitor','history','test'].includes(menu)">
         <SessionTabs :active="selectedSession" :rows="dayRows" :busy="reportBusy" @select="selectSession"/>
         <div class="datebar">
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
@@ -424,12 +461,24 @@ onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onVisible);
         <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
+        <template v-else-if="menu==='publications'">
+          <div v-if="backfill" ref="fillPanel">
+            <n-card class="panel" :title="'补报 · '+backfill.day+' '+sessionTitle(backfill.session)">
+              <template #header-extra><n-button size="small" @click="backfill=undefined">取消补报</n-button></template>
+              <p class="muted">请上传已核对的正式报告 JSON。预检不会入库。确认后按现有订阅推送，不能用测试件、其他时段或修订版补缺。</p>
+              <ReportImport :key="backfill.day+backfill.session" :target="backfill" @saved="backfilled"/>
+            </n-card>
+          </div>
+          <PublicationCenter ref="center" @open="openReport" @backfill="prepareBackfill"/>
+          <ScheduledReports @changed="centerChanged"/>
+        </template>
         <template v-else-if="menu==='monitor'">
           <n-card title="部署诊断" class="panel" size="small">
             <template #header-extra><n-button size="small" @click="checkVersion">重新核对</n-button></template>
             网页 v{{webVersion}} · 后端 {{versionUnavailable?'未能读取':serviceVersion?'v'+serviceVersion:'检查中'}}
             <p class="muted small">{{mismatch?'若重新加载后仍不一致，请核对运行中的容器版本，并检查代理的首页缓存。':versionUnavailable?'请检查容器与反向代理。':'此处对照当前页面与运行中的服务，不访问外部更新源。'}}</p>
             <n-button size="small" @click="systemTab='notify';navigate('system')">查看 Server酱 订阅与投递状态</n-button>
+            <n-button size="small" @click="navigate('publications')">自动发布中心</n-button>
           </n-card><MonitorPanel/>
         </template>
         <template v-else-if="menu==='system'">

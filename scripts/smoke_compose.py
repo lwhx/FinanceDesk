@@ -232,6 +232,14 @@ def main():
     detail = obj(WEB + "/api/v1/reports/" + day + "?version=1", opener=browser)
     assert detail["version"] == 1 and detail["latest_version"] == 1
     assert detail["report"]["market_summary"] == payload["market_summary"]
+    check = obj(WEB + "/api/v1/report-recheck?end_date=" + day, opener=browser)
+    assert len(check["items"]) == 1 and check["items"][0]["quality"]["rows"] == detail["quality"]["rows"]
+    assert obj(WEB + "/api/v1/runtime", opener=browser)["version"]
+    assert obj(WEB + "/api/v1/scheduled-reports", opener=browser)["items"] == []
+    center = obj(WEB + "/api/v1/publications?days=1&end_date=" + day, opener=browser)
+    slots = center["rows"]
+    assert len(slots) == 3 and [slot["state"] for slot in slots] == ["test_only", "test_only", "archived"]
+    assert slots[2]["submission"]["status"] == "duplicate" and slots[2]["delivery"]["status"] == "disabled"
     obj(WEB + "/api/v1/logout", {}, csrf, browser)
     request(WEB + "/api/v1/reports", opener=browser, expected=401)
     print("Compose app/MCP setup, dynamic token, archive and persistence smoke test passed")

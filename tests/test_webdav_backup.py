@@ -239,7 +239,7 @@ def test_restored_notification_queue_cannot_resend(config,db,tmp_path):
         assert conn.execute(select(notification_batches.c.status)).scalar_one()=="sending"
 
 
-@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports", "0011_market_sessions", "0012_mcp_portfolio", "0013_market_data", "0014_asset_types"])
+@pytest.mark.parametrize("revision", ["0009_chatgpt_oauth", "0010_reliable_reports", "0011_market_sessions", "0012_mcp_portfolio", "0013_market_data", "0014_asset_types", "0015_publication_center"])
 def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path, revision):
     engine, path = db
     with engine.begin() as conn:
@@ -260,3 +260,50 @@ def test_restored_oauth_backup_requires_reauthorization(config, db, tmp_path, re
         assert conn.execute("SELECT count(*) FROM reports").fetchone()[0] == 1
         for table in ("oauth_clients", "oauth_credentials"):
             assert conn.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
+
+
+def test_restoring_does_not_reactivate_scheduled_jobs(config, db, tmp_path):
+    engine, path = db
+    with engine.begin() as c:
+        c.exec_driver_sql("UPDATE alembic_version SET version_num='0015_publication_center'")
+        for kind, status in [("intraday", "pending"), ("post_market", "running")]:
+            c.exec_driver_sql("""INSERT INTO scheduled_reports
+                (trade_date,report_type,run_at,created_at,status,payload,next_attempt)
+                VALUES ('2026-01-05',?,12,1,?,'ciphertext',12)""", (kind, status))
+    dav = FakeDAV()
+    name = backup_to_webdav(path, config, transport=dav.transport)["filename"]
+    restored = tmp_path / "schedule.sqlite3"
+    restore_to_file(config, name, restored, transport=dav.transport)
+    with sqlite3.connect(restored) as c:
+        assert c.execute("SELECT status,last_error,payload FROM scheduled_reports").fetchall() == [
+            ("cancelled", "restored_queue", None)] * 2
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT count(*) FROM scheduled_reports WHERE payload IS NOT NULL").scalar() == 2
+
+
+def test_local_restore_stages_separate_copy_without_replaying_jobs(db, tmp_path, monkeypatch):
+    from backend.webdav_backup import restore_local_to_file
+    engine, path = db
+    with engine.begin() as c:
+        c.exec_driver_sql("UPDATE alembic_version SET version_num='0015_publication_center'")
+        c.exec_driver_sql("""INSERT INTO scheduled_reports
+            (trade_date,report_type,run_at,created_at,status,payload,next_attempt)
+            VALUES ('2026-01-05','post_market',12,1,'pending','ciphertext',12)""")
+        c.exec_driver_sql("""INSERT INTO notification_batches
+            (channel,kind,incident_ids,message,status,created_at,next_attempt,attempts)
+            VALUES ('serverchan','report','[]','{}','pending',1,2,0)""")
+    staged = tmp_path / "restored.db"
+    monkeypatch.setenv("FINANCEDESK_DB", str(staged))
+    with pytest.raises(BackupError):
+        restore_local_to_file(path, staged)
+    monkeypatch.setenv("FINANCEDESK_DB", str(path))
+    restore_local_to_file(path, staged)
+    with pytest.raises(BackupError):
+        restore_local_to_file(path, staged)
+    with sqlite3.connect(staged) as c:
+        assert c.execute("SELECT status,payload FROM scheduled_reports").fetchone() == ("cancelled", None)
+        assert c.execute("SELECT status FROM notification_batches").fetchone() == ("expired",)
+        assert c.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+        assert check_database(c) == "0015_publication_center"
+    with engine.connect() as c:
+        assert c.exec_driver_sql("SELECT status,payload FROM scheduled_reports").one() == ("pending", "ciphertext")

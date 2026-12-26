@@ -34,6 +34,10 @@ def main():
     backup = sub.add_parser("backup", help="执行本地 SQLite 一致性快照备份")
     backup.add_argument("--output", required=True)
 
+    restore = sub.add_parser("restore-local", help="离线校验本地快照，生成取消待发任务的独立恢复副本")
+    restore.add_argument("--input", required=True)
+    restore.add_argument("--output", required=True)
+
     reset_origin = sub.add_parser("reset-origin", help="救援命令：重置数据库中的 Web 访问地址（防止误配自锁）")
     reset_origin.add_argument("--origin", required=True)
 
@@ -65,6 +69,15 @@ def main():
         if len(password) < 10 or password != getpass.getpass("Confirm: "):
             raise SystemExit("Use matching passwords of at least 10 characters")
         print(password_hash(password))
+        return
+
+    if args.command == "restore-local":
+        from .webdav_backup import BackupError, restore_local_to_file
+        try:
+            restore_local_to_file(args.input, args.output)
+        except BackupError as exc:
+            raise SystemExit(exc.code) from None
+        print("Staged restored database:", args.output)
         return
 
     if args.command == "backup":

@@ -9,35 +9,44 @@ from urllib.parse import urlencode
 
 from sqlalchemy import insert, select
 
-from .db import app_settings, notification_batches as batches
+from .db import app_settings, notification_batches as batches, publication_deliveries as links
 from .notifications import NotificationError
 from .period_reports import daily_flow
 from .report_values import series_readings
 from .report_spaces import SESSION_NAMES, SESSIONS, formal_versions, storage_key
 
 
-def queue_report(conn, day, session, version, origin):
+def queue_report(conn, day, session, version, origin, *, retry=False):
+    ts = int(time.time())
+
+    def record(reason, batch=None):
+        conn.execute(insert(links).values(trade_date=day, report_type=session, version=version,
+            decision=reason, batch_id=batch, created_at=ts))
+        return batch
+
     # Called only after inserting a new formal version under BEGIN IMMEDIATE.
     # Reading preferences in that same transaction also orders opt-outs against publication.
     rows = dict(conn.execute(select(app_settings.c.key, app_settings.c.value).where(
         app_settings.c.key.in_(("notify.enabled", "notify.report_sessions", "notify.report_updates",
                                 "notify.report_excerpt")), app_settings.c.is_secret == 0)).all())
-    if rows.get("notify.enabled") != "true" or (version > 1 and rows.get("notify.report_updates") != "true"):
-        return
+    if rows.get("notify.enabled") != "true":
+        return record("disabled")
+    if version > 1 and rows.get("notify.report_updates") != "true":
+        return record("updates_disabled")
     try:
         selected = json.loads(rows.get("notify.report_sessions", "[]"))
     except ValueError:
-        return
+        return record("unsubscribed")
     if not isinstance(selected, list) or session not in selected or any(s not in SESSIONS for s in selected):
-        return
+        return record("unsubscribed")
     if not conn.scalar(select(app_settings.c.is_secret).where(
             app_settings.c.key == "notify.serverchan_sendkey", app_settings.c.value != "")):
-        return
+        return record("no_key")
     ref = dict(trade_date=day, report_type=session, version=version, origin=origin,
-               excerpt=rows.get("notify.report_excerpt") == "true")
-    ts = int(time.time())
-    conn.execute(insert(batches).values(channel="serverchan", kind="report", incident_ids="[]",
-        message=json.dumps(ref), status="pending", created_at=ts, next_attempt=ts, attempts=0))
+               excerpt=not retry and rows.get("notify.report_excerpt") == "true")
+    identity = conn.execute(insert(batches).values(channel="serverchan", kind="report", incident_ids="[]",
+        message=json.dumps(ref), status="pending", created_at=ts, next_attempt=ts, attempts=0)).inserted_primary_key[0]
+    return record("retry" if retry else "queued", identity)
 
 
 def report_ref(message):
