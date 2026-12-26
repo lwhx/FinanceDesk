@@ -581,3 +581,40 @@ def test_due_old_retry_waits_during_revision_send_then_expires(engine, settings)
         job.result(timeout=5)
     assert [b["status"] for b in notifications(engine)] == ["expired", "accepted"]
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_revision_reply_after_opt_out_preserves_actual_acceptance(engine, settings, accepted):
+    settings.update_notify(report_sessions=["post_market"], report_updates=True)
+    sent = []
+
+    def sender(_dest, title, _message):
+        sent.append(title)
+        if len(sent) == 1:
+            raise NotificationError("provider_http_429", True, 900)
+        if len(sent) == 2:
+            settings.update_notify(report_updates=False)
+            if not accepted:
+                raise NotificationError("provider_transport_error", True)
+
+    publish(engine, sample("post_market"), ORIGIN)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    m = worker(engine, settings, sender)
+    m.tick(now)
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    m.tick(now + timedelta(minutes=1))
+    assert "V2" in sent[-1] and not settings.snapshot().notify.report_updates
+    worker(engine, settings, sender).tick(now + timedelta(minutes=16))
+    first, revision = notifications(engine)
+    with engine.connect() as conn:
+        log = list(conn.execute(select(attempts.c.status, attempts.c.error_code).order_by(attempts.c.id)))
+    assert log[0] == ("failed", "provider_http_429")
+    if accepted:
+        assert len(sent) == 2 and log[1] == ("accepted", None)
+        assert first["status"] == "expired" and first["last_error"] == "report_superseded"
+        assert revision["status"] == "accepted" and revision["last_error"] is None
+        assert m.status()["report_diagnostics"]["post_market"]["superseded_count"] == 1
+    else:
+        assert len(sent) == 3 and "V1" in sent[-1] and first["status"] == "accepted"
+        assert log[1] == ("unknown", "settings_changed")
+        assert revision["status"] == "expired" and revision["last_error"] == "settings_changed"

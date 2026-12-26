@@ -11,6 +11,7 @@ from sqlalchemy import insert, select, update
 
 from .db import backup_runs
 from .schemas import SH
+from .settings import backup_revision, backup_target_after
 from .webdav_backup import BackupConfig, BackupError, backup_to_webdav
 
 MAX_ATTEMPTS = 3
@@ -112,11 +113,16 @@ class BackupManager:
             queued, running = self.queued, self.running
             enabled, cfg, config_error, tz_name = self.enabled, self.config, self.config_error, self.tz_name
         with self.engine.connect() as conn:
-            rows = [dict(row) for row in conn.execute(select(backup_runs).order_by(
-                backup_runs.c.id.desc()).limit(50)).mappings()]
+            conn.exec_driver_sql("BEGIN")
+            cutoff = backup_target_after(conn) if self.settings_store is not None else 0
+            verified = conn.scalar(select(backup_runs.c.id).where(
+                backup_runs.c.id > cutoff, backup_runs.c.status == "success").limit(1))
+            rows = [dict(row, current_target=row.id > cutoff) for row in conn.execute(
+                select(backup_runs).order_by(backup_runs.c.id.desc()).limit(50)).mappings()]
         return {
             "enabled": enabled,
             "configured": cfg is not None,
+            "target_verified": verified is not None,
             "config_error": config_error,
             "schedule": cfg.at.strftime("%H:%M") if cfg else None,
             "timezone": tz_name,
@@ -143,7 +149,9 @@ class BackupManager:
         if now.time() < cfg.at:
             return False
         with self.engine.connect() as conn:
+            cutoff = backup_target_after(conn) if self.settings_store is not None else 0
             rows = list(conn.execute(select(backup_runs).where(
+                backup_runs.c.id > cutoff,
                 backup_runs.c.backup_day == now.date().isoformat(),
                 backup_runs.c.trigger == "scheduled").order_by(backup_runs.c.id.desc())).mappings())
         if len(rows) >= MAX_ATTEMPTS or any(r["status"] == "success" for r in rows):
@@ -176,10 +184,14 @@ class BackupManager:
         started = int(time.time())
         today = datetime.now(tz).date().isoformat()
         with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if self.settings_store is not None and backup_revision(conn) != cfg.revision:
+                return {"status": "skipped"}
+            cutoff = backup_target_after(conn) if self.settings_store is not None else 0
             run_id = conn.execute(insert(backup_runs).values(
                 backup_day=today, trigger=trigger, started_at=started, status="running")).inserted_primary_key[0]
             names = set(conn.execute(select(backup_runs.c.filename).where(
-                backup_runs.c.status == "success", backup_runs.c.filename.is_not(None))).scalars())
+                backup_runs.c.id > cutoff, backup_runs.c.status == "success", backup_runs.c.filename.is_not(None))).scalars())
         try:
             info = backup_to_webdav(self.source, cfg, names)
             result = {"status": "success", **info}

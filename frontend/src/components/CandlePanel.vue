@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {quoteLabels, sourceLabel, type FieldSource} from '../marketRepair'
+import {exclusionNotice, quoteLabels, sourceLabel, type FieldSource, type QuoteExclusion} from '../marketRepair'
 import FinanceValue from './FinanceValue.vue'
 import {ref,computed,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {NCard,NButton,NAlert} from 'naive-ui'
@@ -17,9 +17,12 @@ const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
 const volumeConflicts=ref<string[]>([])
+const latestExcluded=ref<QuoteExclusion|null>(null)
+const otherConflicts=computed(()=>conflicts.value.filter(day=>day!==latestExcluded.value?.trade_date))
 const el=ref<HTMLDivElement>(),active=ref<number|null>(null)
 let instance:echarts.ECharts|undefined,observer:ResizeObserver|undefined,seq=0
 const available=computed(()=>rows.value.filter(x=>x.bar))
+const notice=computed(()=>exclusionNotice(latestExcluded.value,available.value.at(-1)?.trade_date))
 const selected=computed(()=>active.value===null?available.value[available.value.length-1]:rows.value[active.value])
 const full=computed(()=>available.value.filter(x=>x.bar?.open))
 function paint(){
@@ -40,12 +43,13 @@ function paint(){
 }
 async function load(){
   const id=++seq
-  rows.value=[];active.value=null;error.value='';conflicts.value=[];volumeConflicts.value=[];busy.value=true
+  rows.value=[];active.value=null;error.value='';conflicts.value=[];volumeConflicts.value=[];latestExcluded.value=null;busy.value=true
   try{
     const query=new URLSearchParams({market:props.stock.market,code:props.stock.code,limit:String(size.value),end_date:end.value})
-    const data=await api<{items:Row[];conflicts:string[];volume_conflicts?:string[]}>('/market/chart?'+query)
+    const data=await api<{items:Row[];conflicts:string[];volume_conflicts?:string[];latest_excluded?:QuoteExclusion|null}>('/market/chart?'+query)
     if(id!==seq)return
     rows.value=data.items;conflicts.value=data.conflicts;volumeConflicts.value=data.volume_conflicts??[]
+    latestExcluded.value=data.latest_excluded??null
   }catch{if(id===seq)error.value='日线加载失败，请检查日期。'}
   finally{if(id===seq){busy.value=false;await nextTick();paint()}}
 }
@@ -71,7 +75,8 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
       <label>截至 <input type="date" v-model="end" :max="beijingToday()"></label>
     </div>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
-    <n-alert v-if="conflicts.length" type="warning">价格冲突已留空 {{conflicts.join('、')}}</n-alert>
+    <n-alert v-if="notice" type="warning">{{notice}}</n-alert>
+    <n-alert v-if="otherConflicts.length" type="warning">价格冲突已留空 {{otherConflicts.join('、')}}</n-alert>
     <n-alert v-if="volumeConflicts.length" type="warning">成交量冲突已留空 {{volumeConflicts.join('、')}}。价格另行核对。</n-alert>
     <div v-if="selected" class="reading">
       <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :row="instrument" :value="selected.bar?.open"/></span>
@@ -81,7 +86,7 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
       <small>{{!selected.bar?'未取得':selected.bar.source==='report'?'盘后 V'+selected.bar.version:'补充日线'}}</small>
     </div>
     <div v-show="available.length" ref="el" class="candle" role="img" :aria-label="stock.code+' 日线图，详细价格可展开查看'"></div>
-    <div v-if="!error&&!available.length" class="empty">{{busy?'正在读取日线…':'所选时段暂无已核实收盘价'}}</div>
+    <div v-if="!error&&!notice&&!available.length" class="empty">{{busy?'正在读取日线…':'所选时段暂无已核实收盘价'}}</div>
     <p class="muted small">已录入 {{rows.length}} 个交易日 · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
     <details v-if="available.length"><summary>查看日线明细</summary>
       <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th><th>行情来源</th></tr></thead>

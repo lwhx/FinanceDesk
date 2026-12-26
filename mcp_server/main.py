@@ -74,7 +74,9 @@ def create_mcp_app(
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False,
-                                   min_completeness: Percent = 0, min_verified: Percent = 0) -> dict:
+                                   min_completeness: Percent = 0, min_verified: Percent = 0,
+                                   min_indices: Percent = 0, min_sectors: Percent = 0,
+                                   min_closes: Percent = 0) -> dict:
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -93,10 +95,11 @@ def create_mcp_app(
                 # check supplemental quotes under the archive transaction lock.
                 path = "/internal/v1/reports/" + ("preview" if dry_run else "publish")
                 body = report.model_dump(mode="json")
-                if min_completeness or min_verified:
+                if min_completeness or min_verified or min_indices or min_sectors or min_closes:
                     path += "/targets"
                     body = {"report": body, "require_clean": require_clean,
-                            "min_completeness": min_completeness, "min_verified": min_verified}
+                            "min_completeness": min_completeness, "min_verified": min_verified,
+                            "min_indices": min_indices, "min_sectors": min_sectors, "min_closes": min_closes}
                 elif require_clean:
                     path += "/strict"
                 res = await client.post(

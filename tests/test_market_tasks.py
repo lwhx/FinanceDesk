@@ -73,7 +73,7 @@ def test_upgrade_keeps_verified_backup_and_task_survives_restart(tmp_path):
     _run_alembic(path, "head")
     assert list(tmp_path.glob("115.db.pre-0017-*.bak")) == [backup]
     with sqlite3.connect(path) as conn:
-        assert check_database(conn) == "0017_market_tasks"
+        assert check_database(conn) == "0018_oauth_access_scope"
     db = make_engine(path)
     with db.connect() as conn:
         assert progress(conn, 1)["total"] == 2

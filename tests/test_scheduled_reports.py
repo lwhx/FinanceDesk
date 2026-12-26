@@ -231,3 +231,36 @@ def test_schedule_targets_are_bound_to_confirmation_and_rechecked(engine, web, m
     monkeypatch.setattr(tasks,"publish",record)
     tasks.ScheduleWorker(web.app.state.ctx).tick(DUE)
     assert row(engine).status == "completed" and seen == [1]
+
+
+def test_row_goals_persist_and_bind_scheduling(engine, web, monkeypatch):
+    login(web)
+    args = {**draft(), "min_indices": 75}
+    failure = web.post(PATH+"/preview", json=args, headers=HEAD).json()
+    assert failure["error_code"] == "quality_target_missed" and "confirmation" not in failure
+    args["report"]["market_indices"] = [{"market": "SH", "code": "000001", "pct_change": 1.2}]
+    args["report"]["data_quality"]["market_indices"] = {"status": "verified", "source_ids": ["example"]}
+    checked = preview(web, args)
+    assert web.post(PATH, json={**checked, "min_indices": 74}, headers=HEAD).status_code == 409
+    assert web.post(PATH, json=checked, headers=HEAD).status_code == 200
+    seen = []
+    def capture(*args, **kw):
+        seen.append(kw["targets"].min_indices)
+        return publish(*args, **kw)
+    monkeypatch.setattr(tasks, "publish", capture)
+    assert tasks.ScheduleWorker(web.app.state.ctx).tick(DUE)
+    assert seen == [75] and row(engine).status == "completed"
+
+
+def test_pending_schedule_blocks_history_repair_even_after_preview(engine, web):
+    login(web)
+    publish(engine, report(), ORIGIN)
+    proposal = draft(base_version=1, market_summary={"conclusion":"repair"}, generated_at=DAY+"T20:41:00+08:00")
+    repair = {"trade_date": DAY, "report_type": "post_market", "version": 1, "report": proposal["report"]}
+    path = "/api/v1/report-repairs/"
+    check = web.post(path+"preview", json=repair, headers=HEAD).json()
+    confirmed = {**repair, "confirmation": check["repair"]["confirmation"]}
+    queue(web, proposal)
+    assert web.post(path+"preview", json=repair, headers=HEAD).json()["error_code"] == "schedule_slot_busy"
+    assert web.post(path+"confirm", json=confirmed, headers=HEAD).json()["error_code"] == "schedule_slot_busy"
+    assert count(engine, versions) == 1 and row(engine).status == "pending"

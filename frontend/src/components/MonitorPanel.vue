@@ -23,6 +23,7 @@ const RULE_LABELS: Record<string, string> = {
 }
 
 interface MonitorForm {
+  revision?: string
   enabled: boolean
   pre_market_deadline: string
   intraday_deadline: string
@@ -51,6 +52,7 @@ const activeOnly = ref(true)
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
 const loaded=ref(false)
+const configChanged=ref(false)
 
 const stale = computed(() => !data.value?.last_check || Date.now() / 1000 - data.value.last_check > 180)
 const reliable = computed(()=>data.value?.enabled && data.value.worker_running && !stale.value && !data.value.config_error && !data.value.last_error)
@@ -72,7 +74,7 @@ async function load(statusOnly=false) {
     ])
     if (!disposed) {
       data.value = value
-      if(cfg){form.value = cfg;loaded.value = true}
+      if(cfg){form.value = cfg;loaded.value = true;configChanged.value=false}
       error.value = ''
     }
   } catch (e) {
@@ -91,6 +93,7 @@ async function saveMonitor() {
   notice.value = ''
   try {
     form.value = await apiPut<MonitorForm>('/settings/monitor', {
+      revision: form.value.revision,
       enabled: form.value.enabled,
       pre_market_deadline: form.value.pre_market_deadline.trim(),
       intraday_deadline: form.value.intraday_deadline.trim(),
@@ -102,7 +105,8 @@ async function saveMonitor() {
     notice.value = '系统监控配置已保存并立即生效。'
     data.value = await api<MonitorStatus>('/monitor')
   } catch (e) {
-    error.value = errorLabel(e instanceof Error ? e.message : '保存监控配置失败')
+    configChanged.value=e instanceof Error && e.message==='monitor_settings_changed'
+    error.value = configChanged.value ? '监控设置已在其他页面修改，请重新载入后核对。' : errorLabel(e instanceof Error ? e.message : '保存监控配置失败')
   } finally {
     saving.value = false
   }
@@ -170,6 +174,7 @@ onBeforeUnmount(() => {
   </n-card>
 
   <n-card v-if="loaded" title="监控阈值与告警规则" class="panel">
+    <n-button v-if="configChanged" size="small" :disabled="busy || saving" @click="load()">载入最新配置并放弃当前修改</n-button>
     <form class="cfg-form" @submit.prevent="saveMonitor">
       <label class="toggle-row">
         <input type="checkbox" v-model="form.enabled" />

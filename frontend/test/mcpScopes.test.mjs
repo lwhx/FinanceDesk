@@ -40,3 +40,13 @@ test('缺少实际授权或目录时不推断默认匹配数',()=>{
   assert.equal(compareGrant([],['reports.write']),undefined)
   assert.equal(compareGrant([tool('unknown')],['reports.write']),undefined)
 })
+
+import { compareParameters, catalogIssues } from '../src/mcpScopes.ts'
+import tools from '../src/mcpContract.json' with { type:'json' }
+test('客户端参数只在本地按名字对比，忽略次序和重复，不接收凭据或报告正文',()=>{
+  assert.equal(compareParameters([],''),undefined)
+  assert.deepEqual(compareParameters(['report','dry_run'],'report、report，foo'),{invalid:false,missing:['dry_run'],extra:['foo']})
+  assert.deepEqual(compareParameters(['report','dry_run'],'dry_run, report'),{invalid:false,missing:[],extra:[]})
+  assert.deepEqual(compareParameters([], '{"report":{}}'),{invalid:true})
+  assert.deepEqual(catalogIssues(tools.toReversed().map(t=>({...t,parameters:t.parameters.toReversed()}))),[])
+})

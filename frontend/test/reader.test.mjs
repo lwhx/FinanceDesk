@@ -238,3 +238,15 @@ test('全角和半角竖线连接的涨跌幅按原字形加粗，保护代码�
   assert.equal(html.match(/<td>/g)?.length,2)
   assert.match(html, /收盘<strong>－2.68%｜－3.21%<\/strong>后/)
 })
+
+test('混合目录保留独立加粗章节、竖线后的正文及标准标题，排除正文标签',async()=>{
+  const source=['# 收盘复盘','','**市场概况**｜成交额回落。','','## 板块轮动','',
+    '**核心结论：** 留意成交量。','','**资金流向**','详细信息。','','- **风险提示**','',
+    '> **龙虎榜**','','**持仓** | 详见表格。','','### 核实情况','正文'].join('\n')
+  const view=parseReport(source,'复盘','mixed')
+  assert.deepEqual(view.chapters.map(c=>c.text),['市场概况','板块轮动','资金流向','持仓','核实情况'])
+  const html=await render(view.body)
+  assert.match(html,/<p>成交额回落。<\/p>/)
+  assert.match(html,/<p>详见表格。<\/p>/)
+  assert.match(html,/<strong>核心结论：<\/strong>/)
+})

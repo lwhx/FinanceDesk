@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import type { PublicationTargets } from '../api'
+const options = [
+  ['min_completeness','最低完整度'], ['min_verified','最低核实率'],
+  ['min_indices','指数最低可用率'], ['min_sectors','板块最低可用率'], ['min_closes','收盘价最低可用率'],
+] as const
 const model = defineModel<PublicationTargets>({required:true})
 defineProps<{busy:boolean}>()
 const emit = defineEmits<{changed:[]}>()
@@ -11,15 +15,16 @@ function update(key:keyof PublicationTargets, event:Event) {
 }
 </script>
 <template>
-  <details :open="!!(model.min_completeness || model.min_verified)">
+  <details :open="Object.values(model).some(value=>value!==0)">
     <summary>本次投递质量目标（可选）</summary>
     <div class="table-tools">
-      <label>最低完整度 <input type="number" min="0" max="100" step="1" required :disabled="busy"
-        :value="model.min_completeness" @input="update('min_completeness',$event)"> %</label>
-      <label>最低核实率 <input type="number" min="0" max="100" step="1" required :disabled="busy"
-        :value="model.min_verified" @input="update('min_verified',$event)"> %</label>
+      <label v-for="[key,label] in options" :key="key">{{label}}
+        <input type="number" min="0" max="100" step="1" required :disabled="busy"
+          :value="model[key]" @input="update(key,$event)"> %
+      </label>
     </div>
-    <p class="muted small">填写 0 至 100 的整数，0 表示不限制。按适用模块计算，内容非空计入完整度，全部核实的模块计入核实率。低于目标将阻止入库。修改后需重新预检。</p>
+    <p class="muted small">填写 0 至 100 的整数，0 表示不限制。按适用模块计算，内容非空计入完整度，声明为已核实的模块计入核实率。低于目标将阻止入库。修改后需重新预检。</p>
+    <p class="muted small">指数、板块逐行计算，收盘价按证券去重。目标大于 0 时，空数据和不适用项目均无法通过。盘前和开盘分析请将收盘价目标设为 0。实际达标判断使用原始条数。</p>
   </details>
 </template>
 <style scoped>

@@ -46,6 +46,7 @@ SCHEMA_REVISIONS = (
     ("0015_publication_center", ("scheduled_reports", "publication_deliveries")),
     ("0016_market_provenance", ("market_daily",)),
     ("0017_market_tasks", ("market_tasks",)),
+    ("0018_oauth_access_scope", ("oauth_events",)),
 )
 
 
@@ -65,6 +66,7 @@ class BackupConfig:
     at: clock_time = clock_time(3, 0)
     keep: int = 0
     timeout: int = 60
+    revision: str = "initial"
 
     @classmethod
     def from_env(cls):
@@ -120,7 +122,8 @@ class BackupConfig:
                 raise ValueError()
         except (ValueError, binascii.Error, TypeError):
             raise BackupError("invalid_webdav_config") from None
-        return cls(url.rstrip("/") + "/", username, password, key, at, keep, timeout)
+        return cls(url.rstrip("/") + "/", username, password, key, at, keep, timeout,
+                   getattr(s, "revision", "initial"))
 
 
 def valid_name(name):
@@ -179,6 +182,8 @@ def check_database(conn):
             if table not in metadata.tables:
                 continue
             expected = set(metadata.tables[table].columns.keys())
+            if table == "oauth_events" and revision < "0018_oauth_access_scope":
+                expected.discard("access_scope")
             if table == "market_daily" and revision < "0016_market_provenance":
                 expected.discard("field_sources")
             if table == "trades" and revision < "0014_asset_types":

@@ -10,6 +10,7 @@ from sqlalchemy import func, inspect, select
 from . import __version__
 from .db import backup_runs, legacy_tests, market_tasks, monitor_incidents
 from .webdav_backup import SCHEMA_REVISIONS
+from .settings import backup_target_after
 
 STALE_AFTER_DAYS = 7
 
@@ -42,19 +43,21 @@ def maintenance(ctx, now=None):
         db = inspect(conn)
         schema = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all() if db.has_table("alembic_version") else []
         expected = SCHEMA_REVISIONS[-1][0]
+        scope_migrated = db.has_table("oauth_events") and any(
+            col["name"] == "access_scope" for col in db.get_columns("oauth_events"))
         tasks = conn.scalar(select(func.count()).select_from(market_tasks).where(
             market_tasks.c.archived == 0)) if db.has_table("market_tasks") else None
         active = dict(conn.execute(select(monitor_incidents.c.kind, func.count()).where(
             monitor_incidents.c.state == "active").group_by(monitor_incidents.c.kind)).all())
         last = conn.scalar(select(func.max(backup_runs.c.finished_at)).where(
-            backup_runs.c.status == "success"))
+            backup_runs.c.id > backup_target_after(conn), backup_runs.c.status == "success"))
         days, records, first = conn.execute(select(
             func.count(legacy_tests.c.trade_date.distinct()), func.count(legacy_tests.c.version),
             func.min(legacy_tests.c.trade_date))).one()
     age = (stamp - last) // 86400 if last is not None else None
     return {
         "acceptance": {"checked_at": stamp, "schema_expected": expected,
-                       "schema_current": schema == [expected] and tasks is not None,
+                       "schema_current": schema == [expected] and tasks is not None and scope_migrated,
                        "active_by_kind": active, "open_tasks": tasks},
         "pending_tests": {"days": days, "versions": records, "first": first},
         "backup": {"enabled": enabled, "configured": cfg is not None, "last_success": last,

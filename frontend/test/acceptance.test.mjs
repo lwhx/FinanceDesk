@@ -3,14 +3,17 @@ import assert from 'node:assert/strict'
 import { acceptance } from '../src/acceptance.ts'
 import { validTargets } from '../src/api.ts'
 
-const web={version:'1.1.6',revision:'a'.repeat(40)}
-const server={...web,static:web,acceptance:{schema_expected:'0017_market_tasks',schema_current:true,active_by_kind:{},open_tasks:0}}
+import tools from '../src/mcpContract.json' with { type:'json' }
+import { labels } from '../src/sections.ts'
+const web={version:'1.1.7',revision:'a'.repeat(40)}
+const server={...web,static:web,acceptance:{schema_expected:'0018_oauth_access_scope',schema_current:true,active_by_kind:{},open_tasks:0}}
 const ids=['pre_market','intraday','post_market']
 const center={today:'2026-12-31',plans:Object.fromEntries(ids.map(id=>[id,{enabled:false,start_date:null}])),
-  rows:ids.map(report_type=>({report_type,calendar:'open',in_plan:false,version:null,overdue:true})),report_sessions:[]}
-const catalog={...web,tools:[{name:'publish_daily_report',parameters:['dry_run','require_clean','min_completeness','min_verified']},
-  ...['sync_trading_calendar','get_market_backfill_plan','sync_price_history'].map(name=>({name}))]}
-const review={items:[]}
+  now:Date.parse('2026-12-31T00:00Z')/1000,timezone:'Asia/Shanghai',alert_channels:[],alert_sessions:[],future_missing:[],
+  rows:ids.map(report_type=>({trade_date:'2026-12-31',report_type,calendar:'open',state:'outside_plan',
+    planned:'09:00',deadline:'09:15',monitor_enabled:false,in_plan:false,version:null,overdue:true})),report_sessions:[]}
+const catalog={...web,tools}
+const review={items:[],more:false}
 
 test('local acceptance separates operational reminders from endpoint success',()=>{
   const ok=acceptance(web,server,{center,catalog,review})
@@ -36,4 +39,48 @@ test('missing responses, old MCP and unreadable latest cannot pass acceptance',(
 test('publication percentages require integers within range',()=>{
   assert.ok(validTargets({min_verified:0,min_completeness:100}))
   for(const n of [NaN,-1,0.3,101,Infinity])assert.ok(!validTargets({min_verified:n,min_completeness:0}))
+})
+
+test('升级验收拒绝子集、重复工具、旧权限、旧参数和损坏响应',()=>{
+  assert.equal(tools.length,20)
+  for(const changed of [
+    tools.slice(0,4),tools.slice(0,-1),[...tools,tools[0]], [null],
+    [{...tools[0],parameters:tools[0].parameters.slice(0,-1)},...tools.slice(1)],
+    [{...tools[0],scopes:['reports.read']},...tools.slice(1)],
+  ])assert.equal(acceptance(web,server,{catalog:{...catalog,tools:changed},center,review}).checks[2].ok,false)
+  assert.equal(acceptance(web,{...server,acceptance:{schema_expected:'0017_market_tasks',schema_current:true}},
+    {catalog,center,review}).checks[1].ok,false)
+})
+
+test('发布中心要求服务当天三个不同的时段，按服务时区跨日，异常置顶',()=>{
+  const staleServer={...server,acceptance:{...server.acceptance,checked_at:center.now+86400}}
+  assert.equal(acceptance(web,staleServer,{catalog,center,review}).checks[4].ok,false)
+  const bad=center.rows.map(row=>({...row,trade_date:'2026-12-30'}))
+  for(const override of [{rows:bad},{rows:[...center.rows,center.rows[2]]},{rows:[null]}, {alert_channels:{}},
+    {today:'2026-12-30',rows:bad},{timezone:'invalid'},{now:center.now+86400},{plans:{}}]){
+    const r=acceptance(web,{...server,acceptance:{...server.acceptance,open_tasks:2}},
+      {catalog,center:{...center,...override},review})
+    assert.equal(r.checks[4].ok,false)
+    assert.ok(r.todo[0].urgent)
+    assert.equal(r.todo[0].action,'publications')
+  }
+  assert.equal(acceptance(web,server,{catalog,review,center:{...center,now:center.now-3600}}).checks[4].ok,true)
+})
+
+test('复检核对模块计数、时段、可用行上限、日期与摘要，质量提醒不等于接口失败',()=>{
+  const modules=Object.fromEntries(Object.keys(labels).filter(k=>k!=='data_sources').map(k=>[k,'verified']))
+  const metric={usable:1,total:2}
+  const statistics={market_indices:metric,sector_rankings:metric,closes:metric,turnover:true,net_inflow:false}
+  const quality={session:'post_market',closing_archive:true,modules,counts:{verified:15},
+    statistics,warnings:['closes.missing'],empty_modules:[]}
+  const latest={trade_date:'2026-12-23',report_type:'post_market',version:2,quality}
+  const check=review=>acceptance(web,server,{catalog,center,review}).checks[3].ok
+  const valid=items=>check({items,more:true})
+  assert.equal(valid([latest]),true)
+  assert.equal(valid([]),false)
+  assert.equal(check({items:[]}),false)
+  for(const row of [null,{...latest,quality:{}},{...latest,trade_date:'2026-02-30'},...[
+    {modules:{}},{session:'intraday'},{counts:{verified:14}},{warnings:'ok'},{empty_modules:['x']},
+    {statistics:{...statistics,closes:{usable:3,total:1}}}
+  ].map(diff=>({...latest,quality:{...quality,...diff}}))])assert.equal(valid([row]),false)
 })

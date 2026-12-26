@@ -1,0 +1,22 @@
+[
+  {"name": "publish_daily_report", "scopes": ["reports.write"], "parameters": ["report", "dry_run", "require_clean", "min_completeness", "min_verified", "min_indices", "min_sectors", "min_closes"]},
+  {"name": "get_portfolio_analysis", "scopes": ["portfolio.read", "trades.read"], "parameters": ["as_of"]},
+  {"name": "get_portfolio", "scopes": ["portfolio.read"], "parameters": ["as_of", "source", "version"]},
+  {"name": "get_report_status", "scopes": ["reports.read"], "parameters": ["limit", "offset", "trade_date", "report_type"]},
+  {"name": "get_daily_report", "scopes": ["reports.read"], "parameters": ["limit", "offset", "trade_date", "report_type", "version", "section"]},
+  {"name": "get_trade_history", "scopes": ["trades.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code"]},
+  {"name": "get_stock_research", "scopes": ["research.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code", "report_type"]},
+  {"name": "get_pending_observations", "scopes": ["research.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code", "report_type", "kind", "as_of"]},
+  {"name": "get_research_performance", "scopes": ["research.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code", "report_type", "kind", "as_of"]},
+  {"name": "get_observation_results", "scopes": ["research.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code", "report_type", "kind", "as_of"]},
+  {"name": "get_data_quality", "scopes": ["reports.read"], "parameters": ["trade_date", "report_type", "version"]},
+  {"name": "get_system_health", "scopes": ["reports.read"], "parameters": []},
+  {"name": "get_trading_calendar", "scopes": ["reports.read"], "parameters": ["limit", "offset", "start_date", "end_date"]},
+  {"name": "get_market_backfill_plan", "scopes": ["market.read", "research.read"], "parameters": ["start_date", "end_date", "symbols"]},
+  {"name": "sync_price_history", "scopes": ["market.sync"], "parameters": ["provider", "tool", "acquired_at", "status", "dry_run", "confirmation", "series"]},
+  {"name": "sync_trading_calendar", "scopes": ["market.sync"], "parameters": ["sessions", "provider", "tool", "acquired_at", "status", "dry_run", "confirmation"]},
+  {"name": "sync_market_data", "scopes": ["market.sync"], "parameters": ["provider", "tool", "acquired_at", "status", "calendar", "prices", "dry_run", "confirmation"]},
+  {"name": "get_price_history", "scopes": ["market.read"], "parameters": ["market", "code", "start_date", "end_date", "limit", "offset"]},
+  {"name": "get_market_data_gaps", "scopes": ["market.read", "research.read"], "parameters": ["limit", "offset", "start_date", "end_date", "market", "code", "report_type", "kind", "as_of"]},
+  {"name": "sync_portfolio", "scopes": ["portfolio.read", "portfolio.sync"], "parameters": ["as_of", "source", "positions", "allow_empty", "dry_run", "confirmation"]}
+]

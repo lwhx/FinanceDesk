@@ -1,3 +1,5 @@
+import expectedTools from './mcpContract.json' with { type:'json' }
+
 export const mcpScopeOptions = [
   ['reports.write', '投递日报', '预检、归档和补更三个时段的日报'],
   ['reports.read', '查询日报', '报告正文、质量、归档状态、健康摘要和日历'],
@@ -10,6 +12,7 @@ export const mcpScopeOptions = [
 ]
 
 export function scopeLabel(code:string) {
+  if (code==='offline_access') return '自动续期'
   return mcpScopeOptions.find(([scope])=>scope===code)?.[1] ?? '其他权限'
 }
 
@@ -44,4 +47,40 @@ export function compareGrant(tools:McpTool[], scopes?:string[]) {
     gaps.set(key,group)
   }
   return { matched, gaps:[...gaps.values()] }
+}
+
+const sameNames = (a:string[], b:string[]) => a.length===b.length && b.every(name=>a.includes(name))
+const names = (value:unknown) => Array.isArray(value) && value.every(v=>typeof v==='string' && !!v.trim())
+export function validTools(tools:unknown):tools is McpTool[] {
+  return Array.isArray(tools) && tools.every(t=>typeof t?.name==='string' && !!t.name &&
+    names(t.scopes) && t.scopes.length && names(t.parameters))
+}
+
+// Compare the full service contract, independently of the current user's access.
+export function catalogIssues(tools:unknown) {
+  if(!validTools(tools))return ['工具目录结构不完整']
+  const issues:string[]=[]
+  const seen=new Set<string>()
+  for (const tool of tools) {
+    if(seen.has(tool.name))issues.push(tool.name+' 重复注册')
+    seen.add(tool.name)
+    const expected=expectedTools.find(t=>t.name===tool.name)
+    if(!expected)issues.push(tool.name+' 不在本版目录中')
+    else {
+      if(!sameNames(tool.scopes,expected.scopes))issues.push(tool.name+' 权限不一致')
+      if(!sameNames(tool.parameters,expected.parameters))issues.push(tool.name+' 参数不一致')
+    }
+  }
+  for(const t of expectedTools)if(!seen.has(t.name))issues.push('缺少 '+t.name)
+  return issues
+}
+
+// Only accept names. No schema, token, payload or persistent storage required.
+export function compareParameters(parameters:string[], input:string) {
+  const tokens=input.trim().split(/[，,、\s]+/).filter(Boolean)
+  if(!tokens.length)return
+  if(tokens.some(name=>!/^[a-z][a-z0-9_]{0,63}$/.test(name)))return {invalid:true} as const
+  const supplied=new Set(tokens)
+  return {invalid:false, missing:parameters.filter(name=>!supplied.has(name)),
+    extra:[...supplied].filter(name=>!parameters.includes(name))} as const
 }

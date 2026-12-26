@@ -1,5 +1,7 @@
 """The same permission-filtered tools must work through both MCP transports."""
 from contextlib import nullcontext
+import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -33,6 +35,9 @@ def test_catalog_matches_scopes_without_leaking_identity(web, engine):
     assert catalog.json()["version"] == __version__ and all_scopes not in catalog.text
     assert {t["name"]: t["parameters"] for t in catalog.json()["tools"]} == {
         k: list(v["inputSchema"]["properties"]) for k, v in full.items()}
+    contract = json.loads((Path(__file__).parents[1] / "frontend/src/mcpContract.json").read_text())
+    assert len(contract) == len(full) == 20
+    assert sorted(contract, key=lambda t: t["name"]) == sorted(catalog.json()["tools"], key=lambda t: t["name"])
     assert set(rpc(web, bearer(engine, "reports.write"))) == {"publish_daily_report"}
     assert PLAN not in rpc(web, bearer(engine, "market.read"))
     assert PLAN not in rpc(web, bearer(engine, "research.read"))

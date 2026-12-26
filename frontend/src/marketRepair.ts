@@ -1,7 +1,18 @@
 import { archiveStamp } from './time.ts'
+import { reasonLabels } from './qualityHints.ts'
 
 export const quoteLabels: Record<string,string> = {
   open: '开盘', high: '最高', low: '最低', close: '收盘', volume: '成交量',
+}
+
+export type QuoteExclusion = {trade_date:string; version:number; reasons:string[]}
+
+export function exclusionNotice(rejected:QuoteExclusion|null, lastDay?:string) {
+  if(!rejected)return ''
+  const reasons = rejected.reasons.map(reason=>reason==='price_conflict'
+    ? '同日价格冲突，已留空' : Object.hasOwn(reasonLabels,reason) ? reasonLabels[reason] : '报价未通过核验')
+  const latest = lastDay ? '图中最近可用收盘价日期为 '+lastDay : '所选时段暂无可用收盘价'
+  return rejected.trade_date+' 盘后 V'+rejected.version+' 的最新报价未采纳。'+reasons.join('。')+'。'+latest+'。'
 }
 
 export type FieldSource = {

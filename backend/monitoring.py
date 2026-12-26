@@ -16,7 +16,7 @@ from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
 from .schemas import SH
 from .notifications import CHANNELS,alert_text,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
-from .settings import MONITOR_RULE_KEYS, default_rules
+from .settings import MONITOR_RULE_KEYS, backup_target_after, default_rules
 from .oauth_activity import checks as oauth_checks
 from .report_notifications import expire_superseded, latest_report_delivery, render_report, report_ref, slot_available
 
@@ -237,19 +237,20 @@ def make_checks(conn,now,config,backup,disk,active):
             check(kind,kind,"webdav",None,"备份配置未知")
     else:
         check("backup_config","backup_config","webdav","resolved","WebDAV 自动备份配置无效")
-        latest=conn.execute(select(backup_runs).where(backup_runs.c.status.in_(("success","failed")))
+        current_target = backup_runs.c.id > backup_target_after(conn)
+        latest=conn.execute(select(backup_runs).where(current_target, backup_runs.c.status.in_(("success","failed")))
             .order_by(backup_runs.c.id.desc()).limit(1)).mappings().one_or_none()
         check("backup_failed","backup_failed","webdav","active" if latest and latest["status"]=="failed" else "resolved",
               "最近一次已结束的 WebDAV 备份失败")
         check("backup_retention","backup_retention","webdav","active" if latest and latest["status"]=="success" and latest["warning_code"] else
-              "resolved" if latest and latest["status"]=="success" else None,"WebDAV 备份已验证，但远端保留策略执行异常")
+              "resolved" if not latest or latest["status"]=="success" else None,"WebDAV 备份已验证，但远端保留策略执行异常")
         due_tz = backup_tz or now.tzinfo or SH
         due_now = now.astimezone(due_tz)
         due = datetime.combine(due_now.date(), backup_cfg.at, tzinfo=due_tz)
         if due_now < due + timedelta(hours=1):
             due -= timedelta(days=1)
         success=conn.execute(select(func.max(backup_runs.c.finished_at)).where(
-            backup_runs.c.status=="success")).scalar_one()
+            current_target, backup_runs.c.status=="success")).scalar_one()
         # Give the scheduled job one hour, including the configured retry windows.
         overdue=success is None or success<int(due.timestamp())
         check("backup_overdue","backup_overdue","webdav","active" if overdue else "resolved","最近一次应完成的 WebDAV 备份尚无成功记录")
@@ -483,9 +484,19 @@ class Monitor:
         ts=int(now.timestamp())
         retry=bool(code and retryable and row["attempts"]<MAX_ATTEMPTS and ts-row["created_at"]+delay<QUEUE_TTL)
         with self.engine.begin() as conn:
-            conn.execute(update(attempts).where(attempts.c.id==attempt_id, attempts.c.status=="sending")
+            # An opt-out may have expired this reservation after the request left
+            # the process. A real provider acknowledgement still applies to that
+            # exact attempt. Failed or cancelled requests stay cancelled.
+            attempt_open = attempts.c.status == "sending"
+            batch_open = batches.c.status == "sending"
+            if row["kind"] == "report" and code is None:
+                attempt_open |= (attempts.c.status == "unknown") & (attempts.c.error_code == "settings_changed")
+                batch_open |= (batches.c.status == "expired") & (batches.c.last_error == "settings_changed")
+            recorded = conn.execute(update(attempts).where(attempts.c.id == attempt_id,
+                attempts.c.batch_id == row["id"], attempt_open)
                 .values(status="accepted" if code is None else "failed",error_code=code))
-            completed = conn.execute(update(batches).where(batches.c.id==row["id"], batches.c.status=="sending").values(
+            completed = conn.execute(update(batches).where(batches.c.id == row["id"], batch_open,
+                batches.c.attempts == row["attempts"], recorded.rowcount == 1).values(
                 status="pending" if retry else "accepted" if code is None else "failed",
                 last_error=code,next_attempt=ts+delay,finished_at=None if retry else ts))
 

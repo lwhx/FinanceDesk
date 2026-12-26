@@ -7,6 +7,8 @@ import { stamp } from '../monitor'
 
 interface Grant {
   scopes?:string[]
+  last_access_scopes?:string[]|null; last_access_expires?:number|null
+  active_access?:{scopes:string[];count:number;latest_expiry:number}[]
   ref:string; issued:number|null; refreshed:number|null; access:number|null
   refresh_expires:number|null; access_expires:number|null
 }
@@ -22,7 +24,9 @@ const data=ref<Activity>()
 const now=ref(0)
 const busy=ref(false)
 const error=ref('')
-const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, comparison:compareGrant(props.tools,g.scopes)}))??[])
+const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, comparison:compareGrant(props.tools,g.scopes),
+  last:compareGrant(props.tools,g.last_access_scopes??undefined),
+  groups:g.active_access?.map(row=>({...row,match:compareGrant(props.tools,row.scopes)}))}))??[])
 let timer:number, sync:number, clockOffset=0
 const names:Record<string,string>={
   configured:'生成密钥',disabled:'停用',issued:'授权发放',refreshed:'刷新成功',
@@ -81,14 +85,26 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
         <p class="muted">逐项按已授权范围核对，不合并多个连接。匹配数是授权上限，单次访问令牌可能请求更少权限，客户端缓存也可能尚未更新。</p>
         <n-alert v-if="active===false" type="warning">OAuth 当前未启用，以下范围仅供核对。</n-alert>
         <p v-if="!tools.length">暂未取得工具目录，请在上方重读服务端目录。</p>
-        <template v-else v-for="{grant:g,comparison:c} in coverage" :key="g.ref">
+        <template v-else v-for="{grant:g,comparison:c,last,groups} in coverage" :key="g.ref">
           <details v-if="c">
-            <summary>授权 {{g.ref.slice(0,8)}} · 匹配 {{c.matched.length}} / {{tools.length}} 个工具
+            <summary>授权 {{g.ref.slice(0,8)}} · 授权上限 {{c.matched.length}} / {{tools.length}} 个工具
+              <span v-if="last"> · 最近访问匹配 {{last.matched.length}} 个</span>
               <span v-if="!g.refresh_expires||g.refresh_expires<=now"> · 无有效刷新令牌，请重新授权</span>
               <span v-else-if="!g.access_expires||g.access_expires<=now"> · 访问令牌待续期</span>
               <span v-if="c.gaps.length"> · 查看缺少的权限</span>
             </summary>
-            <p>已匹配工具 · <code>{{c.matched.join('、')||'无'}}</code></p>
+            <template v-if="last">
+              <p>最近访问使用 <code>{{g.last_access_scopes?.join('、')}}</code> · 令牌剩余 {{remaining(g.last_access_expires??null)}}<br>匹配工具 · <code>{{last.matched.join('、')||'无'}}</code></p>
+              <p v-if="last.matched.length<c.matched.length">最近访问令牌的权限较窄。请核对客户端申请的权限，刷新工具目录不会扩大令牌权限。</p>
+            </template>
+            <p v-else>尚无可核对的访问权限记录，等待下次访问。</p>
+            <template v-if="groups">
+              <p v-if="!groups.length">当前无有效访问令牌。</p>
+              <p v-for="row in groups" :key="row.scopes.join(' ')">
+                上次检查时有效 {{row.count}} 枚 · <code>{{row.scopes.join('、')}}</code> · 最晚到期 {{stamp(row.latest_expiry)}} · 匹配 {{row.match?.matched.length??'未知'}} 个
+              </p>
+            </template>
+            <p>授权上限内的工具 · <code>{{c.matched.join('、')||'无'}}</code></p>
             <template v-if="c.gaps.length">
               <p>只补所需工具对应的权限。保留仍需的原权限，在上方保存新连接默认权限后，到 ChatGPT 重新授权并核对授权页。保存默认值或自动续期都不会扩大现有授权。</p>
               <div class="table-scroll"><table>
@@ -103,7 +119,7 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
           <p v-else>授权 {{g.ref.slice(0,8)}} · 权限信息不完整，暂无法核对。</p>
         </template>
       </section>
-      <p class="muted small">北京时间 · 最近访问每分钟最多更新一次 · 计数取当前密钥在最近 2,000 条事件中的记录。升级前未记录的时间显示为「—」。</p>
+      <p class="muted small">北京时间 · 同一权限与有效期的最近访问每分钟最多更新一次 · 计数取当前密钥在最近 2,000 条事件中的记录。升级前未记录的时间显示为「—」。</p>
       <details v-if="data.events.length"><summary>最近 {{data.events.length}} 条授权事件</summary>
         <div class="table-scroll"><table><thead><tr><th>时间</th><th>事件</th><th>授权标识</th><th>错误详情</th></tr></thead>
           <tbody><tr v-for="e in data.events" :key="e.id">

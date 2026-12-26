@@ -216,7 +216,8 @@ oauth_events = Table("oauth_events", metadata,
     Column("event", String(32), nullable=False),
     Column("grant_ref", String(16)),
     Column("error_code", String(64)),
-    Column("expires", Integer))
+    Column("expires", Integer),
+    Column("access_scope", String(256)))
 
 legacy_tests = Table("legacy_tests", metadata,
     Column("trade_date", String(10), primary_key=True),

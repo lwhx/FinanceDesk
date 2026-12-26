@@ -13,13 +13,14 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .crypto import ConfigCrypto, CryptoError
 from .db import (
     admin_users,
     app_settings,
+    backup_runs,
     mcp_tokens,
     monitor_incidents,
     notification_attempts,
@@ -334,6 +335,16 @@ class McpSettings:
     public_url: str = ""
 
 
+def backup_revision(conn):
+    raw = conn.scalar(select(app_settings.c.value).where(app_settings.c.key == "backup.revision"))
+    return json.loads(raw) if raw else "initial"
+
+
+def backup_target_after(conn):
+    raw = conn.scalar(select(app_settings.c.value).where(app_settings.c.key == "backup.target_after_id"))
+    return int(raw or 0)
+
+
 @dataclass(frozen=True)
 class BackupSettings:
     enabled: bool = False
@@ -344,6 +355,7 @@ class BackupSettings:
     schedule_time: str = "03:00"
     keep: int = 0
     timeout: int = 60
+    revision: str = "initial"
 
 
 @dataclass(frozen=True)
@@ -369,6 +381,10 @@ class MonitorSettings:
     disk_used_pct: int = 90
     min_free_mib: int = 512
     rules: dict[str, bool] = field(default_factory=default_rules)
+
+    @property
+    def revision(self) -> str:
+        return hashlib.sha256(json.dumps(vars(self), sort_keys=True).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -433,8 +449,14 @@ class SettingsStore:
     def reload(self) -> SettingsSnapshot:
         """从数据库加载全部配置，解密敏感字段并更新线程安全快照。"""
         with self.engine.connect() as conn:
-            rows = list(conn.execute(select(app_settings)).mappings())
-        raw = self._decode_settings(rows)
+            snap = self.read_snapshot(conn)
+        with self._lock:
+            self._snapshot = snap
+        return snap
+
+    def read_snapshot(self, conn) -> SettingsSnapshot:
+        """Read against the caller's transaction without updating the live cache."""
+        raw = self._decode_settings(conn.execute(select(app_settings)).mappings())
         web_origin = raw.get("system.web_origin") or self.default_origin
         try:
             web_origin = validate_origin(web_origin)
@@ -470,6 +492,7 @@ class SettingsStore:
             schedule_time=str(raw.get("backup.schedule_time", "03:00") or "03:00"),
             keep=int(raw.get("backup.keep", 0)),
             timeout=int(raw.get("backup.timeout", 60)),
+            revision=raw.get("backup.revision", "initial"),
         )
         notify = self._notify_settings(raw)
         rules_raw = raw.get("monitor.rules")
@@ -486,10 +509,7 @@ class SettingsStore:
             min_free_mib=int(raw.get("monitor.min_free_mib", 512)),
             rules=rules,
         )
-        snap = SettingsSnapshot(general=general, mcp=mcp, backup=backup, notify=notify, monitor=monitor)
-        with self._lock:
-            self._snapshot = snap
-        return snap
+        return SettingsSnapshot(general=general, mcp=mcp, backup=backup, notify=notify, monitor=monitor)
 
     def _upsert_entries(self, conn, items: dict[str, Any]) -> None:
         now = _utc_now()
@@ -672,6 +692,7 @@ class SettingsStore:
     def get_backup_public(self) -> dict[str, Any]:
         b = self.snapshot().backup
         return {
+            "revision": b.revision,
             "enabled": b.enabled,
             "webdav_url": b.webdav_url,
             "webdav_username": b.webdav_username,
@@ -685,6 +706,7 @@ class SettingsStore:
     def update_backup(
         self,
         *,
+        revision: str | None = None,
         enabled: bool | None = None,
         webdav_url: str | None = None,
         webdav_username: str | None = None,
@@ -698,6 +720,8 @@ class SettingsStore:
         timeout: int | None = None,
     ) -> dict[str, Any]:
         current = self.snapshot().backup
+        if revision is not None and revision != current.revision:
+            raise SettingsError("backup_settings_changed", status=409)
         new_enabled = current.enabled if enabled is None else enabled
         if not isinstance(new_enabled, bool):
             raise SettingsError("invalid_backup_enabled")
@@ -743,9 +767,20 @@ class SettingsStore:
             raise SettingsError("incomplete_backup_config")
 
         with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if backup_revision(conn) != current.revision:
+                raise SettingsError("backup_settings_changed", status=409)
+            # The scheduler claims each run under the same SQLite write lock.
+            # Even a late success from the previous destination stays historical.
+            previous = (current.webdav_url.rstrip("/"), current.webdav_username,
+                        current.webdav_password, current.encryption_key)
+            if (new_url.rstrip("/"), new_user, new_password, new_key) != previous:
+                last_run = conn.scalar(select(func.max(backup_runs.c.id))) or 0
+                self._upsert_entries(conn, {"backup.target_after_id": last_run})
             self._upsert_entries(
                 conn,
                 {
+                    "backup.revision": secrets.token_hex(16),
                     "backup.enabled": new_enabled,
                     "backup.webdav_url": new_url,
                     "backup.webdav_username": new_user,
@@ -874,7 +909,7 @@ class SettingsStore:
                               revision=current.revision)
 
     @staticmethod
-    def _affected_batches(conn, current: NotifySettings, proposed: NotifySettings):
+    def _affected_batches(conn, current: NotifySettings, proposed: NotifySettings, *, stopped_rules=()):
         """Preview and write share the same cancellation criteria. Never expose a queued message."""
         from .report_notifications import report_ref
 
@@ -885,7 +920,7 @@ class SettingsStore:
         if (disabled or current.telegram_bot_token != proposed.telegram_bot_token
                 or current.telegram_chat_id != proposed.telegram_chat_id):
             changed.add("telegram")
-        dropped_events = set(current.events) - set(proposed.events)
+        dropped_events = (set(current.events) - set(proposed.events)).union(stopped_rules)
         removed = (not set(current.report_sessions).issubset(proposed.report_sessions)
                    or (current.report_updates and not proposed.report_updates))
         if not changed and not dropped_events and not removed:
@@ -945,34 +980,43 @@ class SettingsStore:
                 raise SettingsError("notification_queue_changed", status=409)
             if current == proposed:
                 return self._notify_public(current)
-            updated = replace(proposed, revision=secrets.token_hex(16))
-            self._upsert_entries(conn, {"notify." + k: v for k, v in vars(updated).items()})
-            now = int(datetime.now(timezone.utc).timestamp())
-            if trimmed:
-                site = self.snapshot().general
-                for identity, (created_at, retained) in trimmed.items():
-                    detected = datetime.fromtimestamp(created_at, ZoneInfo(site.timezone))
-                    conn.execute(update(notification_batches).where(notification_batches.c.id == identity)
-                                 .values(incident_ids=json.dumps([i for i, _ in retained]),
-                                         message=alert_text(detected, site.timezone, site.site_name, retained)))
-            expired = [item[0] for item in affected if item[0] not in trimmed]
-            for start in range(0, len(expired), 500):
-                ids = expired[start:start + 500]
-                conn.execute(update(notification_attempts).where(
-                    notification_attempts.c.batch_id.in_(ids), notification_attempts.c.status == "sending"
-                ).values(status="unknown", error_code="settings_changed"))
-                conn.execute(update(notification_batches).where(
-                    notification_batches.c.id.in_(ids)
-                ).values(status="expired", last_error="settings_changed", finished_at=now))
+            updated = self.apply_notify(conn, proposed, affected, trimmed)
         snap = self.reload()
         self._notify("notify", snap)
         return self._notify_public(updated)
+
+    def apply_notify(self, conn, proposed, affected, trimmed):
+        """Persist a validated change and its exact queue impact in one transaction."""
+        updated = replace(proposed, revision=secrets.token_hex(16))
+        self._upsert_entries(conn, {"notify." + k: v for k, v in vars(updated).items()})
+        self.apply_queue(conn, affected, trimmed)
+        return updated
+
+    def apply_queue(self, conn, affected, trimmed):
+        now = int(datetime.now(timezone.utc).timestamp())
+        if trimmed:
+            site = self.snapshot().general
+            for identity, (created_at, retained) in trimmed.items():
+                detected = datetime.fromtimestamp(created_at, ZoneInfo(site.timezone))
+                conn.execute(update(notification_batches).where(notification_batches.c.id == identity)
+                             .values(incident_ids=json.dumps([i for i, _ in retained]),
+                                     message=alert_text(detected, site.timezone, site.site_name, retained)))
+        expired = [item[0] for item in affected if item[0] not in trimmed]
+        for start in range(0, len(expired), 500):
+            ids = expired[start:start + 500]
+            conn.execute(update(notification_attempts).where(
+                notification_attempts.c.batch_id.in_(ids), notification_attempts.c.status == "sending"
+            ).values(status="unknown", error_code="settings_changed"))
+            conn.execute(update(notification_batches).where(
+                notification_batches.c.id.in_(ids)
+            ).values(status="expired", last_error="settings_changed", finished_at=now))
 
     # ---------- 系统监控设置 ----------
 
     def get_monitor_public(self) -> dict[str, Any]:
         m = self.snapshot().monitor
         return {
+            "revision": m.revision,
             "enabled": m.enabled,
             "report_deadline": m.report_deadline,
             "pre_market_deadline": m.pre_market_deadline,
@@ -985,6 +1029,7 @@ class SettingsStore:
     def update_monitor(
         self,
         *,
+        revision: str | None = None,
         enabled: bool | None = None,
         report_deadline: str | None = None,
         pre_market_deadline: str | None = None,
@@ -994,6 +1039,8 @@ class SettingsStore:
         rules: dict[str, bool] | None = None,
     ) -> dict[str, Any]:
         current = self.snapshot().monitor
+        if revision is not None and revision != current.revision:
+            raise SettingsError("monitor_settings_changed", status=409)
         new_enabled = current.enabled if enabled is None else enabled
         if not isinstance(new_enabled, bool):
             raise SettingsError("invalid_monitor_enabled")
@@ -1015,6 +1062,9 @@ class SettingsStore:
         new_rules = dict(current.rules) if rules is None else validate_rules_map({**current.rules, **rules})
 
         with self.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if self.read_snapshot(conn).monitor != current:
+                raise SettingsError("monitor_settings_changed", status=409)
             self._upsert_entries(
                 conn,
                 {

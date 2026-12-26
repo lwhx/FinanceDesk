@@ -95,17 +95,17 @@ def recheck_reports(
             more = len(rows) > limit
         if not keys:
             return {"items": [], "more": False}
-        reports = select(v.trade_date, v.report_type, v.version, v.payload).where(
+        reports = select(v.trade_date, v.report_type, v.version, v.payload, v.saved_at).where(
             tuple_(v.trade_date, v.report_type, v.version).in_(keys)
         )
         results = {}
-        for day, kind, version, raw in conn.execute(reports):
+        for day, kind, version, raw, saved_at in conn.execute(reports):
             try:
                 payload = json.loads(raw)
                 if (payload["trade_date"] != day or test_marker(payload)
                         or storage_key(payload.get("report_type", "daily_market")) != kind):
                     continue
-                quality = assess(payload, conn)
+                quality = assess(payload, conn, saved_at=saved_at)
                 results[day, kind, version] = _summary(payload, quality) if summary else quality
             except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
                 # An unreadable old row must not block its neighbours or echo its content.

@@ -27,6 +27,7 @@ from ..backtest import (
 )
 from ..db import calendar_sources, calendar, logs, mcp_tokens, reports as all_reports, stock_refs, versions as all_versions
 from ..report_quality import assess
+from ..report_repairs import RepairCheck, RepairConfirmation, RepairDraft
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
                              inspect_pending, migrate, preview, session_name, storage_key)
 from ..mcp_tokens import authorize_token_hash
@@ -61,7 +62,7 @@ class McpAuthorizeInput(BaseModel):
 
 
 def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False,
-                    *, backfill: str | None = None, require_clean: bool = False, targets=None):
+                    *, backfill: str | None = None, require_clean: bool = False, targets=None, repair=None):
     if backfill is not None and backfill != f"{body.trade_date}/{session_name(body.report_type)}":
         raise HTTPException(422, "backfill_target_mismatch")
     try:
@@ -71,7 +72,7 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             ctx.current_origin(),
             source=source, dry_run=dry_run, backfill=backfill is not None, require_clean=require_clean, targets=targets,
             token_id=token_id,
-            token_name=token_name,
+            token_name=token_name, repair=repair,
         )
         ctx.monitor.after_publish(result)
         return result
@@ -141,12 +142,21 @@ def sync_positions(body: SyncInput, ctx: AppContext = Depends(get_ctx)):
     return synchronize(ctx, "web", body)
 
 
+@router.post("/api/v1/report-repairs/preview", dependencies=[Depends(require_session), Depends(browser_write)])
+def preview_repair(body: RepairDraft, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body.report, "manual", dry_run=True, targets=body.thresholds(),
+                           repair=RepairCheck(ctx.settings_store.crypto, body))
+
+
+@router.post("/api/v1/report-repairs/confirm", dependencies=[Depends(require_session), Depends(browser_write)])
+def confirm_repair(body: RepairConfirmation, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body.report, "manual", targets=body.thresholds(),
+                           repair=RepairCheck(ctx.settings_store.crypto, body))
+
+
 class TargetedReport(Targets):
     report: DailyReport
     require_clean: StrictBool = False
-
-    def thresholds(self):
-        return Targets(min_completeness=self.min_completeness, min_verified=self.min_verified)
 
 
 # A new route prevents old servers from ignoring the checks as unknown query options.
@@ -313,7 +323,8 @@ def report_detail(day: date, version: int | None = Query(None, ge=1), test: bool
             "latest_version": current,
             "saved_at": row["saved_at"],
             "history": [dict(h) for h in history],
-            "report": payload, "report_type": session_name(report_type), "is_test": test, "quality": assess(payload, conn),
+            "report": payload, "report_type": session_name(report_type), "is_test": test,
+            "quality": assess(payload, conn, saved_at=row["saved_at"]),
         }
 
 

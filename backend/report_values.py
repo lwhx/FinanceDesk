@@ -12,7 +12,7 @@ def closing_time(day):
     return datetime.combine(day, time(15), SH)
 
 
-def _aware(value):
+def aware_timestamp(value):
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(value)
@@ -21,15 +21,19 @@ def _aware(value):
     return value if isinstance(value, datetime) and value.utcoffset() is not None else None
 
 
-def closing_sources(payload, day, *, check_now=True):
+def closing_sources(payload, day, *, saved_at=None, check_now=True):
     """Only the cited same-session evidence may establish a closing quote."""
-    generated = _aware(payload.get("generated_at"))
-    if generated is None:
+    generated = aware_timestamp(payload.get("generated_at"))
+    # A version can never acquire evidence after it was written. A later
+    # recheck must apply both that immutable bound and the current time.
+    saved = aware_timestamp(saved_at)
+    if (generated is None or (saved_at is not None and (saved is None or generated > saved))
+            or (check_now and generated > datetime.now(SH))):
         return set()
     earliest = closing_time(date.fromisoformat(day))
-    latest = min(generated, datetime.now(SH)) if check_now else generated
     return {s["id"] for s in payload.get("data_sources", [])
-            if (at := _aware(s.get("acquired_at"))) and earliest <= at <= latest}
+            if s.get("data_date") == day and (at := aware_timestamp(s.get("acquired_at")))
+            and earliest <= at <= generated}
 
 
 class RowEvidence:
@@ -41,7 +45,7 @@ class RowEvidence:
         self.status = quality.get("status")
         allowed = set(quality.get("source_ids", []))
         self.verified_ids = {s["id"] for s in payload.get("data_sources", [])
-                             if s["id"] in allowed and s["status"] == "verified" and s["data_date"] == day}
+                             if s["id"] in allowed and s.get("status") == "verified" and s.get("data_date") == day}
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
 
     def problems(self, row, *, require_section=False, close_ids=None):

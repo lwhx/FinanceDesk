@@ -112,9 +112,10 @@ def test_recheck_aliases_on_requested_page_only(client, engine, monkeypatch):
     calls = []
     original = recheck.assess
 
-    def observe(payload, conn):
+    def observe(payload, conn, *, saved_at):
+        assert saved_at
         calls.append(payload["report_type"])
-        return original(payload, conn)
+        return original(payload, conn, saved_at=saved_at)
 
     monkeypatch.setattr(recheck, "assess", observe)
     data = client.get(URL + "?limit=1&offset=1").json()

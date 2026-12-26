@@ -38,6 +38,12 @@ def test_both_mcp_gateways_enforce_preview_and_commit_targets(web, engine, monke
         def call(**params):
             return rpc(mcp, token, "publish_daily_report", report=report().model_dump(mode="json"), **params)
         for dry_run in [True, False]:
+            for goal, section in (("min_indices", "market_indices"), ("min_sectors", "sector_rankings"),
+                                  ("min_closes", "closes")):
+                rejected = call(**{goal: 1}, dry_run=dry_run)
+                assert rejected["error_code"] == "quality_target_missed" and not rejected["success"]
+                actual = rejected["quality"]["targets"]["rows"][section]
+                assert actual == dict(total=0, usable=0, reason="no_data", minimum=1, met=False)
             result = call(min_completeness=100, min_verified=100, dry_run=dry_run)
             assert result["error_code"] == "quality_target_missed" and not result["success"]
             assert result["quality"]["preflight"]["next_step"] == "review_targets"
@@ -57,6 +63,7 @@ def test_targeted_web_import_validation(web, engine):
         url = "/api/v1/reports/"+action+"/targets"
         assert web.post(url, json=body).status_code == 403
         for bad in (True, 1.5, "10", 101, -1):
-            assert web.post(url, json={**body,"min_verified":bad}, headers=HEAD).status_code == 422
+            for key in Targets.model_fields:
+                assert web.post(url, json={**body,key:bad}, headers=HEAD).status_code == 422
         assert web.post(url, json=body, headers=HEAD).json()["error_code"] == "quality_target_missed"
     assert web.post(url, json={**body,"min_verified":1}, headers=HEAD).json()["status"] == "created"

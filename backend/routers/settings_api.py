@@ -44,6 +44,7 @@ class AdminPasswordUpdate(BaseModel):
 
 
 class BackupSettingsUpdate(BaseModel):
+    revision: str | None = Field(default=None, min_length=1, max_length=64)
     enabled: bool | None = None
     webdav_url: str | None = Field(default=None, max_length=500)
     webdav_username: str | None = Field(default=None, max_length=200)
@@ -85,6 +86,7 @@ class NotifySettingsUpdate(BaseModel):
 
 
 class MonitorSettingsUpdate(BaseModel):
+    revision: str | None = Field(default=None, min_length=1, max_length=64)
     enabled: bool | None = None
     report_deadline: str | None = Field(default=None, max_length=10)
     pre_market_deadline: str | None = Field(default=None, max_length=10)
@@ -281,6 +283,7 @@ def get_backup_settings(ctx: AppContext = Depends(get_ctx)):
 @router.put("/api/v1/settings/backup", dependencies=[Depends(require_session), Depends(browser_write)])
 def put_backup_settings(body: BackupSettingsUpdate, ctx: AppContext = Depends(get_ctx)):
     return ctx.settings_store.update_backup(
+        revision=body.revision,
         enabled=body.enabled,
         webdav_url=body.webdav_url,
         webdav_username=body.webdav_username,
@@ -397,6 +400,7 @@ def get_monitor_settings(ctx: AppContext = Depends(get_ctx)):
 @router.put("/api/v1/settings/monitor", dependencies=[Depends(require_session), Depends(browser_write)])
 def put_monitor_settings(body: MonitorSettingsUpdate, ctx: AppContext = Depends(get_ctx)):
     return ctx.settings_store.update_monitor(
+        revision=body.revision,
         enabled=body.enabled,
         report_deadline=body.report_deadline,
         pre_market_deadline=body.pre_market_deadline,

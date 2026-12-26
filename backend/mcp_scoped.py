@@ -8,6 +8,7 @@ from . import __version__
 from .mcp_permissions import permitted, REQUIRES, SCOPES
 from .mcp_queries import TOOLS
 from .report_quality import mcp_exclusions
+from .quality_targets import Targets
 
 
 PUBLISH_DESCRIPTION = """Archive a report. First call dry_run=true (no save or notification).
@@ -19,6 +20,9 @@ For strict submissions set require_clean=true on preview and submit. Any diagnos
 warning or exclusion returns quality_review_required without publishing. The default
 remains advisory. Optional min_completeness and min_verified (integer percent, 0-100,
 0 disables) compare non-empty and verified modules against all applicable modules.
+Set min_indices, min_sectors, min_closes (same units) to require usable market_indices,
+sector_rankings and unique closing symbols. Positive targets require non-empty data.
+min_closes is for post_market only. See quality.targets.rows for exact counts and reasons.
 Use identical targets on preview and submit. quality_target_missed blocks publication.
 Inspect quality.targets gaps and verify evidence before submitting with dry_run=false.
 Use report.report_type pre_market (09:00), intraday (10:00) or post_market (20:30,
@@ -29,6 +33,7 @@ Percent points, no % suffix. For partial modules each usable row must explicitly
 verification_status=verified, matching trade_date and source_ids of declared, verified
 same-day sources. Closing prices require close and price_basis=unadjusted.
 Closing evidence must be acquired from 15:00 Beijing on trade_date through generated_at.
+The report generation time must not exceed the time of archival or current time.
 For stock_daily use volume_shares or volume + volume_unit (shares, units, lots of 100).
 If supplying OHLC, include the full candle. Check supplement_conflict against original
 sources before submitting. For verified backfills use sync_price_history if authorized."""
@@ -90,9 +95,10 @@ class ScopedMCP(FastMCP):
             result = {"success": False, "error_code": "insufficient_scope"}
         elif name == "publish_daily_report":
             # Never silently publish if a client misspells a safety flag.
-            if set(arguments) - {"report", "dry_run", "require_clean", "min_completeness", "min_verified"}:
+            if set(arguments) - {"report", "dry_run", "require_clean", *Targets.model_fields}:
                 result = {"success": False, "error_code": "unexpected_parameter",
-                          "hint": "Send report, dry_run, require_clean, min_completeness and min_verified at the top level. Refresh tools/list."}
+                          "hint": "Send report, dry_run, require_clean and the following top-level targets: "
+                                  + ", ".join(Targets.model_fields) + ". Refresh tools/list."}
             else:
                 return await super().call_tool(name, arguments)
         else:

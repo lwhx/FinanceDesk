@@ -59,6 +59,8 @@ export type PublicationData = {
   rows: Slot[]
   plans: PublicationPlans
   plans_revision: string
+  settings_revision?: string
+  monitor_sessions?: MarketSession[]
   serverchan_state: string
   monitor_enabled?: boolean
   alert_sessions?: MarketSession[]
@@ -180,6 +182,19 @@ export function sessionSettings(data:PublicationData, session:MarketSession) {
     unsubscribed: planned && !subscribed}
 }
 
+// Plans refer to the Beijing trade date. Compare site wall times including
+// day rollover and the offset for that date, independent of the browser zone.
+export function sitePlan(day:string, planned:string, timeZone='Asia/Shanghai') {
+  const instant = new Date(day+'T'+planned+':00+08:00')
+  if (!Number.isFinite(instant.valueOf())) return ''
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', {timeZone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+    const parts = Object.fromEntries(formatter.formatToParts(instant).map(p=>[p.type,p.value]))
+    return parts.year.padStart(4,'0')+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute
+  } catch { return '' }
+}
+
 // All three sessions are checked against the current site date even when browsing history.
 // An enabled plan is a local expectation, never evidence that an external job is running.
 export function publicationChecks(data:PublicationData) {
@@ -190,6 +205,7 @@ export function publicationChecks(data:PublicationData) {
     const plan = data.plans[id]
     const planned = plan.enabled && (!plan.start_date || plan.start_date<=data.today)
     const subscribed = data.report_sessions.includes(id)
+    const localPlan = row && sitePlan(data.today,row.planned,data.timezone)
     const issues:string[] = []
     if (settings.outside) issues.push('计划外仍在检查缺报')
     if (!planned && subscribed) issues.push('计划外仍订阅报告')
@@ -199,12 +215,13 @@ export function publicationChecks(data:PublicationData) {
       issues.push('今日 Server酱 请求额度已用完')
     if (planned && !row?.monitor_enabled) issues.push('未启用缺报检查')
     if (row?.monitor_enabled) {
-      if (row.deadline<=row.planned) issues.push('缺报截止时间未晚于计划投递时间')
+      if (!localPlan) issues.push('请核对站点时区及计划投递时间')
+      else if (data.today+' '+row.deadline<=localPlan) issues.push('缺报截止时间未晚于计划投递时间')
       if (!data.alert_sessions?.includes(id)) issues.push('缺报告警仅站内记录')
       else if (!data.alert_channels?.length) issues.push('缺报告警无可用通道')
     }
     if (data.worker_running===false && (subscribed || row?.monitor_enabled)) issues.push('后台服务未运行')
-    return {...session,...settings,planned,issues}
+    return {...session,...settings,planned,issues,localPlan}
   })
 }
 
@@ -259,4 +276,41 @@ export function deliveryAdvice(status:string) {
     case 'updates_disabled': return '归档时未订阅修订通知。'
     default: return '没有完整的历史推送记录，无法判断当时是否发送。'
   }
+}
+
+export type PublicationDraft = {
+  revision:string
+  settings_revision:string
+  plans:PublicationPlans
+  monitor_sessions:MarketSession[]
+  alert_sessions:MarketSession[]
+  report_sessions:MarketSession[]
+}
+
+export function wizardDraft(data:PublicationData):PublicationDraft {
+  return {
+    revision:data.plans_revision,
+    settings_revision:data.settings_revision ?? '',
+    plans:JSON.parse(JSON.stringify(data.plans)),
+    monitor_sessions:[...(data.monitor_sessions ?? [])],
+    alert_sessions:[...(data.alert_sessions ?? [])],
+    report_sessions:[...data.report_sessions],
+  }
+}
+
+// Keep choices independent. A preset must never enable a global switch or
+// subscribe an unavailable channel, even when an old subscription is dormant.
+export function linkPlans(draft:PublicationDraft, data:PublicationData):PublicationDraft {
+  const selected = sessions.filter(s=>draft.plans[s.id].enabled).map(s=>s.id)
+  return {...draft,
+    monitor_sessions:data.monitor_enabled ? selected : draft.monitor_sessions,
+    alert_sessions:data.alert_channels?.length ? [...selected] : draft.alert_sessions,
+    report_sessions:data.serverchan_state==='configured' ? [...selected] : draft.report_sessions,
+  }
+}
+
+export function wizardChecks(draft:PublicationDraft, data:PublicationData) {
+  const rows = data.rows.map(r=>({...r,
+    monitor_enabled:!!data.monitor_enabled && draft.monitor_sessions.includes(r.report_type)}))
+  return publicationChecks({...data,...draft,rows})
 }

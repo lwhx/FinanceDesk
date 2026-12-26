@@ -4,6 +4,7 @@ from sqlalchemy import delete, insert, select, func
 
 from .db import oauth_clients, oauth_credentials as creds, oauth_events as events
 from .security import token_hash
+from .mcp_permissions import normalize
 
 MAX_EVENTS = 2000
 ACCESS_LOG_INTERVAL = 60
@@ -15,21 +16,30 @@ def reference(family):
     return token_hash("oauth-log:" + family)[:16]
 
 
-def record(conn, event, family=None, *, error=None, expires=None):
+def record(conn, event, family=None, *, error=None, expires=None, access_scope=None):
     now = int(time.time())
     ref = reference(family) if family else None
     if event == "access":
         # Throttle diagnostics only. Access validity and scopes are checked on every call.
         match = (events.c.event == "access", events.c.grant_ref == ref)
-        last = conn.scalar(select(events.c.occurred_at).where(*match).order_by(events.c.id.desc()).limit(1))
-        if last is not None and 0 <= now - last < ACCESS_LOG_INTERVAL:
+        last = conn.execute(select(events.c.occurred_at, events.c.access_scope, events.c.expires)
+                            .where(*match).order_by(events.c.id.desc()).limit(1)).first()
+        if (last is not None and 0 <= now - last.occurred_at < ACCESS_LOG_INTERVAL
+                and last.access_scope == access_scope and last.expires == expires):
             return
         conn.execute(delete(events).where(*match))
     conn.execute(insert(events).values(event=event, occurred_at=now, grant_ref=ref,
-                                      error_code=error, expires=expires))
+                                      error_code=error, expires=expires, access_scope=access_scope))
     cutoff = conn.scalar(select(events.c.id).order_by(events.c.id.desc()).offset(MAX_EVENTS).limit(1))
     if cutoff is not None:
         conn.execute(delete(events).where(events.c.id <= cutoff))
+
+
+def _scopes(scope):
+    try:
+        return normalize((scope or "").split(), oauth=True)
+    except ValueError:
+        return []
 
 
 def activity(conn, now=None):
@@ -46,10 +56,22 @@ def activity(conn, now=None):
     ).where(creds.c.kind.in_(("refresh", "access"))).group_by(creds.c.family, creds.c.kind)):
         ref = reference(family)
         item = grants.setdefault(ref, {"ref": ref, "refresh_expires": None, "access_expires": None,
-                                       "issued": None, "refreshed": None, "access": None})
+                                       "issued": None, "refreshed": None, "access": None,
+                                       "last_access_scopes": None, "last_access_expires": None,
+                                       "active_access": []})
         item[kind + "_expires"] = expiry
     for family, scope in conn.execute(select(creds.c.family, creds.c.scope).where(creds.c.kind == "refresh")):
-        grants[reference(family)]["scopes"] = scope.split()
+        grants[reference(family)]["scopes"] = _scopes(scope)
+    # Renewals may be concurrent, independently narrowed and valid at the same time.
+    # Aggregate by permission set, never return any token, family ID or token hash.
+    c = creds.c
+    for family, scope, expiry, count in conn.execute(
+        select(c.family, c.scope, func.max(c.expires), func.count())
+        .where(c.kind == "access", c.expires > now)
+        .group_by(c.family, c.scope).order_by(func.max(c.expires).desc(), c.scope)
+    ):
+        grants[reference(family)]["active_access"].append(
+            {"scopes": _scopes(scope), "latest_expiry": expiry, "count": count})
     failures = 0
     counting = True
     for row in current:
@@ -61,6 +83,9 @@ def activity(conn, now=None):
         grant = grants.get(row["grant_ref"])
         if grant and kind in ("issued", "refreshed", "access") and not grant[kind]:
             grant[kind] = row["occurred_at"]
+            if kind == "access" and row["access_scope"]:
+                grant["last_access_scopes"] = _scopes(row["access_scope"])
+                grant["last_access_expires"] = row["expires"]
     last = next((r["event"] for r in current
                  if r["event"] in ("issued", "refreshed", "revoked", "expired")), None)
     deadlines = [g["refresh_expires"] or 0 for g in grants.values()]
@@ -68,7 +93,8 @@ def activity(conn, now=None):
     valid_until = max(deadlines, default=0)
     connected = valid_until > now
     expired = not connected and (bool(valid_until) or last == "expired")
-    return {"server_time": now, "grants": list(grants.values()), "events": [dict(r) for r in rows[:30]],
+    return {"server_time": now, "grants": list(grants.values()), "events": [
+                {k: v for k, v in r.items() if k != "access_scope"} for r in rows[:30]],
             "refresh_count": sum(r["event"] == "refreshed" for r in current),
             "failure_count": sum(r["event"] == "refresh_failed" for r in current),
             "consecutive_failures": failures, "expired": expired,

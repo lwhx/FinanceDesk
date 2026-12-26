@@ -127,7 +127,7 @@ def _reports(conn, dates, symbol=None):
     """Read only the latest formal post-market versions, including on mixed test days."""
     from .db import stock_refs
     v, r, ref = versions.c, reports.c, stock_refs.c
-    stmt = select(v.trade_date, v.version, v.payload).join_from(versions, reports, and_(
+    stmt = select(v.trade_date, v.version, v.payload, v.saved_at).join_from(versions, reports, and_(
         v.report_type == r.report_type, v.trade_date == r.trade_date, v.version == r.latest_version))
     if symbol:
         stmt = stmt.where(select(ref.code).where(
@@ -135,16 +135,16 @@ def _reports(conn, dates, symbol=None):
             ref.report_type == v.report_type, ref.version == v.version,
             ref.section.in_(("stock_daily", "portfolio_snapshot"))).exists())
     for i in range(0, len(dates), 900):
-        for day, version, raw in conn.execute(stmt.where(v.trade_date.in_(dates[i:i+900]))):
-            yield day, version, json.loads(raw)
+        for day, version, raw, saved_at in conn.execute(stmt.where(v.trade_date.in_(dates[i:i+900]))):
+            yield day, version, json.loads(raw), saved_at
 
 
 def _archive_prices(conn, quotes):
     """Limit the preview to requested symbols. No per-quote database queries."""
     keys = {(q.market, q.code, q.trade_date.isoformat()) for q in quotes}
     prices = {}
-    for day, version, payload in _reports(conn, sorted({key[2] for key in keys})):
-        for _, _, symbol, values in report_quotes(payload, day):
+    for day, version, payload, saved_at in _reports(conn, sorted({key[2] for key in keys})):
+        for _, _, symbol, values in report_quotes(payload, day, saved_at=saved_at):
             key = (*symbol, day)
             if key in keys:
                 prices.setdefault(key, []).append((version, values))
@@ -311,32 +311,49 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
     dates = list(conn.scalars(select(calendar.c.trade_date).where(
         calendar.c.is_open == 1, calendar.c.trade_date.between(start, end)).order_by(calendar.c.trade_date.desc()).limit(limit)))
     if not dates:
-        return {"items": [], "conflicts": [], "volume_conflicts": [], "price_basis": "unadjusted"}
+        return {"items": [], "conflicts": [], "volume_conflicts": [],
+                "price_basis": "unadjusted", "latest_excluded": None}
     candidates = {d: [] for d in dates}
     stmt = select(daily).where(daily.c.market == symbol.market, daily.c.code == symbol.code,
                                daily.c.trade_date.in_(dates))
     for row in conn.execute(stmt).mappings():
         candidates[row["trade_date"]].append(dict(source="supplement", field_sources=_provenance(row),
             **{k:row[k] for k in BAR_FIELDS}))
-    for day, version, report in _reports(conn, dates, symbol):
+    diagnostics = {}
+    for day, version, report, saved_at in _reports(conn, dates, symbol):
+        reasons = set()
+        diagnostics[day] = (version, reasons)
+
+        def explain(section, index, reason, field=None):
+            reasons.add(reason)
+
+        # Filter before collecting issues to prevent private holdings and other
+        # symbols from affecting even the existence of an exclusion notice.
         sources = {s["id"]: s for s in report.get("data_sources", [])}
-        for section, index, key, values in report_quotes(report, day):
-            if (section == 'portfolio_snapshot' and not include_portfolio) or key != (symbol.market, symbol.code):
-                continue
+        for section, index, _, values in report_quotes(
+                report, day, explain, saved_at=saved_at, include_portfolio=include_portfolio,
+                symbol=(symbol.market, symbol.code)):
             candidates[day].append(dict(source="report", version=version,
                 field_sources=_report_sources(report, section, index, version, sources, values),
                 **{k: values.get(k) for k in BAR_FIELDS}))
     conflicts, volume_conflicts, result = [], [], []
+    latest_excluded = None
     for ds in reversed(dates):
         bars = candidates[ds]
+        version, reasons = diagnostics.get(ds, (None, set()))
         volumes = [b for b in bars if b["volume"] is not None]
-        disputed = len({b["volume"] for b in volumes}) > 1
+        disputed = "volume_conflict" in reasons or len({b["volume"] for b in volumes}) > 1
         if disputed:
             volume_conflicts.append(ds)
         if any(len({b[k] for b in bars if b[k] is not None}) > 1 for k in PRICE_FIELDS):
             conflicts.append(ds)
+            reasons = {"price_conflict"}
             bars = []
         best = max(bars, key=lambda b: b["open"] is not None, default=None)
+        if best:
+            latest_excluded = None
+        elif reasons:
+            latest_excluded = {"trade_date": ds, "version": version, "reasons": sorted(reasons)}
         item = {"trade_date": ds, "bar": best}
         # A disagreement on volume alone never invalidates a verified OHLC bar.
         if len(volumes) > 1:
@@ -349,7 +366,7 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
             best["field_sources"]["volume"] = volumes[0]["field_sources"]["volume"]
         result.append(item)
     return {"items": result, "conflicts": conflicts, "volume_conflicts": volume_conflicts,
-            "price_basis": "unadjusted"}
+            "price_basis": "unadjusted", "latest_excluded": latest_excluded}
 
 
 def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):

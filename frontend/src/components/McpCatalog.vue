@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
-import { scopeLabel, type McpTool } from '../mcpScopes'
+import { catalogIssues, compareParameters, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Catalog={tools:McpTool[];version:string}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
@@ -13,10 +13,16 @@ const visible=computed(()=>{
   return catalog.value?.tools.filter(t=>!selection.value||t.scopes.every(x=>allowed.includes(x)))??[]
 })
 const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'))
-const ready=computed(()=>['dry_run','require_clean','min_completeness','min_verified'].every(p=>publish.value?.parameters.includes(p)))
+const input=ref('')
+const issues=computed(()=>catalogIssues(catalog.value?.tools))
+const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 async function load(){
   busy.value=true;failed.value=false
-  try{catalog.value=await api('/settings/mcp/catalog')}
+  try{
+    const data=await api<Catalog>('/settings/mcp/catalog')
+    if(!validTools(data?.tools))throw new Error()
+    catalog.value=data
+  }
   catch{failed.value=true;catalog.value=undefined}
   finally{busy.value=false;emit('catalog',catalog.value?.tools??[])}
 }
@@ -35,10 +41,24 @@ onMounted(load)
     <n-alert v-if="failed" type="error">无法读取服务端目录，请确认前后端版本一致。</n-alert>
     <template v-if="catalog">
       <p>全部注册工具显示本站目录总数。可在此筛选独立 Bearer 令牌，或<a href="#oauth-tools">核对各项 OAuth 实际授权</a>。</p>
+      <n-alert v-if="issues.length" type="warning">本站目录与本版不符，请检查运行版本。{{issues.join('、')}}</n-alert>
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
-      <n-alert v-else-if="!ready" type="warning">服务端预检参数不完整，请先检查运行版本。</n-alert>
-      <p v-else>投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。可选 min_completeness 和 min_verified 分别设置最低完整度、核实率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
+      <p v-else-if="!issues.length">投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
+      <details v-if="publish">
+        <summary>对比客户端 publish_daily_report 投递参数</summary>
+        <p>本站参数 · <code>{{publish.parameters.join('、')}}</code></p>
+        <label>只粘贴客户端列出的顶层参数名，以逗号、顿号或空格分隔。不要输入令牌或报告。仅在此页面比较，不上传、不保存。
+          <textarea v-model="input" maxlength="1024" rows="2" autocomplete="off" spellcheck="false" placeholder="例如 report, dry_run" />
+        </label>
+        <p v-if="differences?.invalid">格式无法识别，请只填写参数名。</p>
+        <template v-else-if="differences">
+          <p v-if="differences.missing.length">客户端缺少 {{differences.missing.join('、')}}。先核对服务地址并刷新工具列表，缺少预检参数时请先在网页预检。</p>
+          <p v-if="differences.extra.length">本站未声明 {{differences.extra.join('、')}}。请核对版本和客户端参数层级。</p>
+          <p v-if="!differences.missing.length&&!differences.extra.length">输入的参数名与本站一致。实际调用还需核对投递权限。</p>
+        </template>
+        <n-button v-if="input" size="tiny" @click="input=''">清空</n-button>
+      </details>
       <details><summary>查看工具、必要权限及参数</summary>
         <div class="table-scroll"><table><thead><tr><th>工具</th><th>需要全部权限</th><th>顶层参数</th></tr></thead>
         <tbody><tr v-for="t in visible" :key="t.name"><td>{{t.name}}</td>
@@ -50,5 +70,6 @@ onMounted(load)
 </template>
 <style scoped>
 label,select{max-width:100%}select{background:var(--bg);color:inherit;padding:5px;border:1px solid var(--border);border-radius:5px}
-summary{cursor:pointer}p{overflow-wrap:anywhere}td{max-width:340px;white-space:normal;overflow-wrap:anywhere}
+textarea{display:block;width:100%;box-sizing:border-box;color:inherit;background:var(--bg);border:1px solid var(--border)}
+summary{cursor:pointer;margin:6px 0}p{overflow-wrap:anywhere}td{max-width:340px;white-space:normal;overflow-wrap:anywhere}
 </style>

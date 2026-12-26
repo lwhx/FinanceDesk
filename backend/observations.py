@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from .db import calendar
 from .conditions import evaluate_condition, accumulate, performance
 from .report_spaces import SESSIONS, formal_versions as versions, session_name, storage_key
-from .portfolio import verified_closes, exact_report, LedgerError
+from .portfolio import verified_closes, exact_report_record, LedgerError
 from .schemas import SH, valid_symbol
 
 HORIZONS = (1, 3, 5, 10, 20)
@@ -79,8 +79,8 @@ class PriceIndex:
     def get(self, day, key):
         day = day.isoformat()
         if day not in self.cache:
-            report, version = exact_report(self.conn, day)
-            prices, archived = verified_closes(self.conn, report, day)
+            report, version, saved_at = exact_report_record(self.conn, day)
+            prices, archived = verified_closes(self.conn, report, day, saved_at=saved_at)
             self.cache[day] = (prices, archived, version)
         values, archived, version = self.cache[day]
         if key not in archived:

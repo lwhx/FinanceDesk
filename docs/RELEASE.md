@@ -48,14 +48,14 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下面以 v1.1.6 为例，发布后可使用对应标签。
+2. 如果镜像需要认证，先交互式执行 `docker login ghcr.io`。从 Release 页面确认正确的镜像标签或 digest，再拉取镜像。下面以 v1.1.7 为例，发布后可使用对应标签。
 
 ```sh
-docker pull ghcr.io/lwhx/financedesk:v1.1.6
-docker run --rm ghcr.io/lwhx/financedesk:v1.1.6 python -m backend.cli keygen
+docker pull ghcr.io/lwhx/financedesk:v1.1.7
+docker run --rm ghcr.io/lwhx/financedesk:v1.1.7 python -m backend.cli keygen
 ```
 
-把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v1.1.6`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
+把输出的主密钥填入 `.env` 的 `FINANCEDESK_MASTER_KEY`（公网首次部署建议额外设置 `FINANCEDESK_SETUP_TOKEN` 防抢注，初始化完成后可删除）。设置 `FINANCEDESK_IMAGE=ghcr.io/lwhx/financedesk:v1.1.7`（生产可选用 Release 标明的完整 digest 固定镜像）。实际密钥和令牌不进入仓库、报告或聊天。
 
 3. 初始化宿主机目录权限并使用预构建镜像运行，不在 VPS 上编译：
 
@@ -70,7 +70,7 @@ docker compose ps
 
 ## 升级
 
-请先查看 [v1.1.6 升级与验收](V1_1_6.md)。固定版本和 latest 均会校验两种架构的网页文件及服务端提交号。
+请先查看 [v1.1.7 升级与验收](V1_1_7.md)。固定版本和 latest 均会校验两种架构的网页文件及服务端提交号。
 
 从 v1.0.2 或 v1.0.3 可直接升级到 [v1.1.0 自动发布中心](V1_1_0.md)。升级前确认备份可用，数据库将升级至 0015。
 

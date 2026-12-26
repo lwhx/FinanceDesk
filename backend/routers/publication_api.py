@@ -8,6 +8,7 @@ from pydantic import Field
 from ..publication_center import publications
 from ..publication_delivery import retry_report
 from ..publication_plans import PlansUpdate, update_plans
+from ..publication_wizard import Wizard, WizardCommit, configure
 from ..schemas import StrictModel
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -25,6 +26,16 @@ def publication_overview(end_date: date | None = None, days: int = Query(14, ge=
 @router.post("/api/v1/publications/plans", dependencies=[Depends(require_session), Depends(browser_write)])
 def set_plans(body: PlansUpdate, ctx: AppContext = Depends(get_ctx)):
     return update_plans(ctx.engine, body)
+
+
+@router.post("/api/v1/publications/wizard/preview", dependencies=[Depends(require_session), Depends(browser_write)])
+def preview_wizard(body: Wizard, ctx: AppContext = Depends(get_ctx)):
+    return configure(ctx.settings_store, body, preview=True)
+
+
+@router.post("/api/v1/publications/wizard", dependencies=[Depends(require_session), Depends(browser_write)])
+def save_wizard(body: WizardCommit, ctx: AppContext = Depends(get_ctx)):
+    return configure(ctx.settings_store, body, preview=False)
 
 
 class RetryNotice(StrictModel):

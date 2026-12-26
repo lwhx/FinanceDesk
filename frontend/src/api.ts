@@ -42,13 +42,19 @@ export function apiPut<T>(path:string,body:unknown):Promise<T>{
 }
 
 type Coverage = { total: number; usable: number }
-export type PublicationTargets = {min_completeness:number; min_verified:number}
+export function defaultTargets() {
+  return {min_completeness:0, min_verified:0, min_indices:0, min_sectors:0, min_closes:0}
+}
+export type PublicationTargets = ReturnType<typeof defaultTargets>
 export function validTargets(t:PublicationTargets) {
   return Object.values(t).every(value=>Number.isInteger(value) && value>=0 && value<=100)
 }
 type Metric = Coverage & {minimum:number; met:boolean; gaps:string[]}
 export interface ReportQuality {
-  targets?: {completeness:Metric; verified:Metric; met:boolean}
+  targets?: {
+    completeness:Metric; verified:Metric; met:boolean; verified_empty?:string[]
+    rows?:Record<'market_indices'|'sector_rankings'|'closes',Coverage & {minimum:number; met:boolean; reason:string|null}>
+  }
   session: MarketSession
   closing_archive:boolean
   modules: Record<string,string>
