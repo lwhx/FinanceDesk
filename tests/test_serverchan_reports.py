@@ -361,3 +361,105 @@ def test_notification_preview_requires_admin_and_protects_secrets(engine):
         stale = c.put(URL, json=change, headers=HEAD)
         assert stale.status_code == 409 and stale.json()["detail"] == "notification_settings_changed"
         assert KEY not in stale.text
+
+
+def enqueue_alert(engine, monitor, *kinds):
+    from backend.db import monitor_incidents
+    ts = int(datetime.now(SH).timestamp())
+    with engine.begin() as conn:
+        ids = [conn.execute(monitor_incidents.insert().values(
+            incident_key=kind, kind=kind, subject="demo", message="alert-" + kind,
+            state="active", first_seen=ts, last_seen=ts)).inserted_primary_key[0] for kind in kinds]
+        monitor.enqueue(conn, "serverchan", "alert", ids, "old body", ts)
+    return ids
+
+
+def test_adding_or_reordering_events_preserves_alerts(engine, settings):
+    settings.update_notify(events=["report_missing"])
+    m = worker(engine, settings, lambda *_: None)
+    enqueue_alert(engine, m, "report_missing")
+    before = notifications(engine)
+    for events in (["report_missing", "disk_space"], ["disk_space", "report_missing"], ["report_missing"]):
+        proposal = settings.update_notify(preview=True, events=events)
+        assert proposal["affected"] == proposal["trimmed"] == 0
+        settings.update_notify(events=events, impact_revision=proposal["impact_revision"])
+        assert before == notifications(engine)
+
+
+def test_removed_alerts_trim_batches_and_bind_preview_to_survivors(engine, settings):
+    m = worker(engine, settings, lambda *_: None)
+    ids = enqueue_alert(engine, m, "report_missing", "disk_space")
+    before = notifications(engine)
+    preview = settings.update_notify(preview=True, events=["report_missing"])
+    assert preview["trimmed"] == 1 and not preview["affected"]
+    assert notifications(engine) == before and "alert-" not in str(preview)
+    with pytest.raises(SettingsError, match="notification_queue_changed"):
+        settings.update_notify(events=["disk_space"], impact_revision=preview["impact_revision"])
+    settings.update_notify(events=["report_missing"], impact_revision=preview["impact_revision"])
+    [after] = notifications(engine)
+    assert json.loads(after["incident_ids"]) == ids[:1]
+    assert "alert-report_missing" in after["message"] and "disk_space" not in after["message"]
+    for key in ("status", "created_at", "id", "attempts", "next_attempt"):
+        assert after[key] == before[0][key]
+    drop = settings.update_notify(preview=True, events=[])
+    assert drop["affected"] == 1 and drop["trimmed"] == 0
+    settings.update_notify(events=[], impact_revision=drop["impact_revision"])
+    assert notifications(engine)[0]["status"] == "expired"
+
+
+def test_sending_alert_trims_only_unsubscribed_incident_before_request(engine, settings, monkeypatch):
+    settings.update_monitor(enabled=True)
+    sent = []
+    m = worker(engine, settings, lambda _, __, text: sent.append(text))
+    enqueue_alert(engine, m, "report_missing", "disk_space")
+    reserve = m.reserve
+
+    def change(*args):
+        reservation = reserve(*args)
+        preview = settings.update_notify(events=["disk_space"], preview=True)
+        assert preview["sending"] == preview["trimmed"] == 1 and not preview["affected"]
+        settings.update_notify(events=["disk_space"], impact_revision=preview["impact_revision"])
+        return reservation
+
+    monkeypatch.setattr(m, "reserve", change)
+    m.deliver("serverchan", datetime.now(SH))
+    assert len(sent) == 1 and "disk_space" in sent[0] and "report_missing" not in sent[0]
+    assert notifications(engine)[0]["status"] == "accepted"
+
+
+def test_adding_report_session_during_render_does_not_cancel_original(engine, settings, monkeypatch):
+    from backend import monitoring
+    settings.update_notify(report_sessions=["post_market"])
+    sent = []
+    m = worker(engine, settings, lambda *args: sent.append(args))
+    publish(engine, report(), ORIGIN)
+    original = monitoring.render_report
+
+    def subscribe(*args):
+        rendered = original(*args)
+        settings.update_notify(report_sessions=list(SESSIONS))
+        return rendered
+
+    monkeypatch.setattr(monitoring, "render_report", subscribe)
+    m.tick()
+    assert len(sent) == 1 and notifications(engine)[0]["status"] == "accepted"
+
+
+def test_latest_diagnostics_separate_historical_result_from_current_subscriptions(engine, settings):
+    m = worker(engine, settings, lambda *_: None)
+    publish(engine, report(), ORIGIN)
+    settings.update_notify(report_sessions=list(SESSIONS))
+    publish(engine, sample("pre_market"), ORIGIN)
+    m.tick()
+    ts = int(datetime.now(SH).timestamp())
+    with engine.begin() as conn:
+        for _ in range(51):
+            m.enqueue(conn, "telegram", "test", [], "never expose", ts)
+    status = m.status()
+    assert len(status["notifications"]) == 50 and all(n["kind"] == "test" for n in status["notifications"])
+    diagnostics = status["report_diagnostics"]
+    assert diagnostics["intraday"] is None
+    assert diagnostics["post_market"]["status"] == "unsubscribed"
+    assert diagnostics["pre_market"]["status"] == "accepted"
+    assert diagnostics["pre_market"]["trade_date"] == DAY
+    assert "never expose" not in str(status) and KEY not in str(status)

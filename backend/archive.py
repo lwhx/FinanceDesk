@@ -29,18 +29,26 @@ def canonical_hash(payload):
 
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             token_id: int | None=None, token_name: str | None=None, dry_run: bool=False,
-            *, backfill: bool=False):
+            *, backfill: bool=False, require_clean: bool=False):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
     session = session_name(report.report_type)
     kind = storage_key(session, is_test)
-    quality = assess(payload)
     digest = canonical_hash(payload)
     key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        # Use the same SQLite snapshot (write lock for submissions) for the
+        # quality decision and insert, even if the client already did a dry run.
+        quality = assess(payload, conn)
+        if require_clean and (quality["warnings"] or quality["exclusions"]):
+            return {"success": False, "status": "rejected", "dry_run": True,
+                    "projected_status": None, "error_code": "quality_review_required",
+                    "retryable": False, "report_url": None, "version": None,
+                    "is_test": is_test, "report_type": session, "quality": quality, "trade_date": day}
+
         def result(status, version=None, code=None):
             if not dry_run:
                 conn.execute(insert(logs).values(saved_at=now(), trade_date=day,

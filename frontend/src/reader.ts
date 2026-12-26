@@ -11,8 +11,8 @@ md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 md.inline.ruler.before('emphasis', 'han-amount', (state, silent) => {
   const { src, pos, posMax } = state
   if (silent || !src.startsWith('**', pos) || src[pos - 1] === '*') return false
-  const match = /^\*\*([\p{Script=Han}a-zA-Z\d０-９.,，+＋−%％¥￥()（）\/／~～–—±→、·：: -]{1,96})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 101)))
-  if (!match || match[1].trim() !== match[1] || !/[\d０-９]/.test(match[1]) || /:\/\//.test(match[1])) return false
+  const match = /^\*\*([\p{Script=Han}a-zA-Zａ-ｚＡ-Ｚ\d０-９.．,，+＋−－%％¥￥()（）\/／~～–—±→、·：: -]{1,96})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 101)))
+  if (!match || match[1].trim() !== match[1] || !/[\d０-９]/.test(match[1]) || /[:：][\/／]{2}/.test(match[1])) return false
   const end = pos + match[0].length
   if (!/\p{Script=Han}/u.test(src[pos - 1] || '') && !/\p{Script=Han}/u.test(src[end] || '')) return false
   state.push('strong_open', 'strong', 1)
@@ -94,6 +94,24 @@ function plain(tokens: Token[]) {
   return tokens.map(t => t.tag === 'br' ? ' ' : t.content).join('').trim()
 }
 
+// Normalize only the classifier input. Keep the actual heading, values and
+// exported source exactly as supplied by the report author.
+function detailHeading(text: string) {
+  return /^(?:北京时间|披露时间|公告时间|发布时间|生成时间|数据截至|数据来源|今日结论|核心结论|对原判断的影响|维持原判断)\s*(?:[:|]|[0-9])/.test(text)
+}
+
+function sectionLabel(text: string) {
+  const numbered = /^(?:[一二三四五六七八九十百]{1,3}[、.]|\d{1,2}(?:、|\.(?!\d))|\([一二三四五六七八九十百\d]{1,3}\))\s*\S/.test(text)
+  if (numbered) return true
+  // A bold conclusion ("风险仍在", "明天不追高") is not a chapter.
+  // Short nominal labels may carry a subtitle after a separator.
+  const lead = text.split(/[|,]/,1)[0].replace(/[。:]$/, '').trim()
+  if (/^(?:先|只需|仍需|暂时|暂不|继续|不再|建议|维持|还有待)/.test(lead)) return false
+  const subject = lead.split(/[与和及、]/,1)[0]
+  return /^(?:你的|我的|当前|明日|今日|盘后|市场|个股)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界|附录|摘要|正文|展望|附注|涨跌停|资金面|消息面)$/.test(subject)
+    || /^[\p{Script=Han}A-Za-z]{0,12}(?:复盘|提示|跟踪|追踪|观察|回顾|要点|表现|明细|汇总|轮动|情绪|分析|总结|回测|概览|总览|计划|策略|日历|说明|附录|清单|对照|来源|变化|验证|解读)$/u.test(subject)
+}
+
 // A real document outline wins. For older reports, recognize short section
 // labels only at the start of a line outside lists, tables and quotes.
 function legacyMark(line: Token[], first: boolean, structured: boolean) {
@@ -106,14 +124,12 @@ function legacyMark(line: Token[], first: boolean, structured: boolean) {
   if (!text || label.some(t => t.type.endsWith('break'))) return
   const rest = line.slice(end + 1)
   const standalone = rest.every(t => t.type === 'text' && !t.content.trim())
-  if (/^(?:北京时间|披露时间|发布时间|生成时间|数据截至|今日结论|核心结论|对原判断的影响|维持原判断|P\d+\s*[|｜])/.test(text)) return
-  if (first && standalone && /复盘|简报|分析|日报|周报|月报/.test(text)
-    && text.length <= 80 && !/[：:。！？]/.test(text)) return { label, level: 1, rest: [] }
-  if (structured || text.length > 32) return
-  const numbered = /^(?:[一二三四五六七八九十百]{1,3}[、.．]|\d{1,2}(?:[、．]|\.(?!\d))|[（(][一二三四五六七八九十百\d]{1,3}[）)])\s*\S/.test(text)
-  const known = numbered || /^(?:你的|我的|当前|明日|今日|盘后)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界)/.test(text)
-  if (/[：:。！？；]/.test(text.slice(0, -1)) || /[\d,.]+\s*(?:%|％|元|股|份|万|亿)|披露时间|合计市值/.test(text)) return
-  if (!known && (text.length > 16 || /[。，！？：:|｜%\d]/.test(text) || !standalone)) return
+  const key = text.normalize('NFKC')
+  if (detailHeading(key) || /^(?:北京时间|披露时间|发布时间|生成时间|数据截至|今日结论|核心结论|对原判断的影响|维持原判断|P\d+\s*\|)/.test(key)) return
+  if (first && standalone && /复盘|简报|分析|日报|周报|月报/.test(key)
+    && key.length <= 80 && !/[:。!?]/.test(key)) return { label, level: 1, rest: [] }
+  if (structured || key.length > 32 || !sectionLabel(key)) return
+  if (/[:。!?;]/.test(key.slice(0, -1)) || /[\d,.]+\s*(?:%|元|股|份|万|亿)|披露时间|合计市值/.test(key)) return
   if (!standalone && !/[。:：]$/.test(text)) {
     if (rest[0]?.type !== 'text' || !/^\s*[：:]/.test(rest[0].content)) return
     rest[0].content = rest[0].content.replace(/^\s*[：:]\s*/, '')
@@ -154,7 +170,8 @@ export function parseReport(source: string, title: string, prefix: string): Repo
     const tokens = md.parse(source, {})
     if (tokens.reduce((sum, token) => sum + 1 + (token.children?.length || 0), 0) > 30_000) return fallback
     const view: ReportView = { title, chapters: [], body: [] }
-    const structured = tokens.some((t, i) => t.level === 0 && t.type === 'heading_open' && (i > 0 || t.tag !== 'h1'))
+    const structured = tokens.some((t, i) => t.level === 0 && t.type === 'heading_open'
+      && (i > 0 || t.tag !== 'h1') && !detailHeading(plain(tokens[i + 1]?.children || []).normalize('NFKC')))
     const stack: { level: number; tone: string; content: VNodeArrayChildren }[] = []
     let pending: Token[] = []
     function add(children: VNodeArrayChildren) {
@@ -189,7 +206,10 @@ export function parseReport(source: string, title: string, prefix: string): Repo
       const inline = tokens[i + 1]?.children
       if (token.level === 0 && token.type === 'heading_open' && inline && plain(inline)) {
         flush()
-        section(inline, Number(token.tag[1]), i === 0)
+        // Keep explicit timestamp and disclosure headings visible in situ.
+        // They should not split the surrounding chapter or occupy a TOC slot.
+        if (detailHeading(plain(inline).normalize('NFKC'))) add([h(token.tag, nodes(inline))])
+        else section(inline, Number(token.tag[1]), i === 0)
       } else if (token.level === 0 && token.type === 'paragraph_open' && inline
         && (!structured || !i) && inline.some(t => t.type === 'strong_open')) {
         flush()

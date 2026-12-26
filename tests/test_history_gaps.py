@@ -19,9 +19,10 @@ from test_reliable_reports import login
 
 def test_gap_list_excludes_holidays_and_reports_conflicts_separately(db):
     save(db,daily(D1, "10"))
-    save(db,daily(D3, "11"))
     ingest(db, MarketBatch(**META, prices=[quote(D2,open="11",high="13",low="10"), quote(D3)],
                           dry_run=False), "web")
+    # Simulate an existing mismatch via a later non-strict report.
+    save(db,daily(D3, "11"))
     app = create_app(engine=db, origin=ORIGIN, admin_hash=password_hash("test-password"), internal_token=TOKEN)
     url = "/api/v1/market/gaps?market=SZ&code=000001&start_date=2026-01-08&end_date=2026-01-14"
     with TestClient(app) as c:

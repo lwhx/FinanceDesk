@@ -2,6 +2,7 @@
 import { ref, watch, computed } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, type Stock } from '../api'
+import { repairTask } from '../marketRepair'
 import { beijingToday } from '../portfolio'
 
 const props=defineProps<{stock?:Stock}>()
@@ -61,6 +62,11 @@ function download(data:Coverage){
       <div class="table-tools"><strong>完整日 K {{result.complete}} / {{result.sessions}} 天</strong>
         <span v-for="x in counts" :key="x.label">{{x.label}} {{x.count}} 天</span>
       </div>
+      <details v-if="result.items.length">
+        <summary>生成 MCP 补全任务</summary>
+        <p>将下方内容复制给已连接数据源和 FinanceDesk 的客户端。查询需要 market.read、research.read，补录另需 market.sync。默认授权仅支持投递报告。</p>
+        <textarea aria-label="MCP 补全任务" readonly rows="6" :value="repairTask(result.market,result.code,result.start_date,result.end_date)" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
+      </details>
       <div v-if="result.items.length" class="table-scroll gaps">
         <table>
           <thead><tr><th>日期</th><th>待核对</th><th>建议操作</th></tr></thead>
@@ -77,6 +83,8 @@ function download(data:Coverage){
 <style scoped>
 input,select{border:1px solid var(--border);border-radius:6px;background:var(--bg);color:inherit;padding:6px;max-width:100%}
 label{max-width:100%}
+summary{cursor:pointer}details{margin:10px 0;overflow-wrap:anywhere}
+textarea{width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--border);color:inherit;padding:8px}
 .gaps{max-height:294px}
 th{position:sticky;top:0;background:var(--bg)}
 </style>

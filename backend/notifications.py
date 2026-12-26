@@ -12,6 +12,11 @@ SERVERCHAN_APP_RE = re.compile(r"sctp([0-9]{1,18})t[A-Za-z0-9]{8,200}")
 SERVERCHAN_MAX_RE = re.compile(r"scx-([0-9]{1,18})-[A-Za-z0-9]{24}")
 
 
+def alert_text(now, timezone, site, entries):
+    body = "\n".join("· " + message for _, message in entries)
+    return f"{now:%Y-%m-%d %H:%M} ({timezone}) 检测到异常\n\n{body}\n\n请登录 {site} 核查当前状态。"
+
+
 class NotificationError(Exception):
     def __init__(self,code,retryable=False,retry_after=0):
         self.retry_after=retry_after

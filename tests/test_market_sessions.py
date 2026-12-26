@@ -204,7 +204,7 @@ def test_v021_upgrade_preserves_legacy_hash_and_pending_scope(tmp_path):
     _run_alembic(path,"head")
     assert len(list(tmp_path.glob("*.pre-0011-*.bak")))==1
     with sqlite3.connect(path) as conn:
-        assert check_database(conn)=="0015_publication_center"
+        assert check_database(conn)=="0016_market_provenance"
         assert conn.execute("SELECT report_type FROM publish_logs").fetchone()[0]=="post_market"
         assert conn.execute("SELECT payload FROM report_versions").fetchone()[0]==json.dumps(raw)
     e=make_engine(path)

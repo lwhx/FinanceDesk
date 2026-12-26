@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -108,4 +108,36 @@ test('发布计划、推送订阅、缺报规则和异常渠道独立展示',()=
 test('日历预警包含首个未维护日期和实际天数',()=>{
   assert.equal(calendarWarning([]),'')
   assert.match(calendarWarning(['2026-12-30','2027-01-01']),/2 天交易日历.*2026-12-30/)
+})
+
+test('quick plan presets produce drafts, preserve inactive dates and support unrestricted history',()=>{
+  const plans={
+    pre_market:{enabled:true,start_date:'2026-12-20'},
+    intraday:{enabled:true,start_date:null},
+    post_market:{enabled:false,start_date:null},
+  }
+  const post=planPreset(plans,['post_market'],'2026-12-24')
+  assert.deepEqual(post.post_market,{enabled:true,start_date:'2026-12-24'})
+  assert.deepEqual(post.pre_market,{enabled:false,start_date:'2026-12-20'})
+  assert.equal(post.intraday.enabled,false)
+  assert.equal(plans.pre_market.enabled,true)
+  assert.equal(plans.post_market.enabled,false)
+  const all=planPreset(post,Object.keys(post),'')
+  assert.ok(Object.values(all).every(rule=>rule.enabled && rule.start_date===null))
+})
+
+test('statistics preview includes previously excluded days and respects the start date',()=>{
+  const plans={intraday:{enabled:true,start_date:'2026-12-25'},post_market:{enabled:false,start_date:null}}
+  const rows=[gap,{...gap,trade_date:'2026-12-24'},archive,{...gap,calendar:'unknown'},
+    {...gap,calendar:'closed'},{...gap,overdue:false},{...gap,overdue:false,historical_gap:true,in_plan:false,trade_date:'2026-12-26'},
+    {...gap,report_type:'post_market'}]
+  assert.deepEqual(planPreview(rows,plans),{previous:3,planned:2,historical:2})
+})
+
+test('delivery advice distinguishes absent history, disabled subscriptions and provider acceptance',()=>{
+  assert.match(deliveryAdvice('unknown'),/无法判断/)
+  assert.match(deliveryAdvice('unsubscribed'),/归档时未订阅/)
+  assert.match(deliveryAdvice('accepted'),/核对收件/)
+  assert.match(deliveryAdvice('failed'),/核对该版本能否补发/)
+  assert.match(deliveryAdvice('pending'),/额度/)
 })

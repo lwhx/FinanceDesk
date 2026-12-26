@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stamp as siteStamp } from '../time'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
@@ -267,8 +268,7 @@ async function copyText(text: string) {
 }
 
 function stamp(s: number | null) {
-  const tz = status.value?.timezone || 'Asia/Shanghai'
-  return s ? new Date(s * 1000).toLocaleString('zh-CN', { timeZone: tz, hour12: false }) : '—'
+  return siteStamp(s, status.value?.timezone)
 }
 
 function size(n: number | null) {

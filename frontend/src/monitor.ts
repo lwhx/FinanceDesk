@@ -1,4 +1,6 @@
-import {sessionTitle} from './marketSessions'
+import {sessionTitle} from './marketSessions.ts'
+import { stamp } from './time.ts'
+export { stamp }
 
 export interface Incident {
   id:number;incident_key:string;kind:string;subject:string;message:string;state:string;
@@ -70,7 +72,6 @@ export function testBlock(data:MonitorStatus|null, key:string) {
   if(channel.test_available_at) return stamp(channel.test_available_at,data.timezone)+' 后可再次测试'
   return ''
 }
-export function stamp(value:number|null,tz='Asia/Shanghai'){return value===null?'—':new Date(value*1000).toLocaleString('zh-CN',{timeZone:tz||'Asia/Shanghai',hour12:false})}
 export function bytes(value:number|undefined){if(value===undefined)return '—';return value>=1073741824?(value/1073741824).toFixed(2)+' GiB':(value/1048576).toFixed(1)+' MiB'}
 
 export function pendingLabel(r:Notice, data:MonitorStatus) {

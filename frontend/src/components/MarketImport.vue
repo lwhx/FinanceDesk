@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { onMounted,ref } from 'vue'
 import { NCard,NButton,NAlert } from 'naive-ui'
+import CalendarBatch from './CalendarBatch.vue'
+import { stamp } from '../time'
+import { quoteLabels } from '../marketRepair'
 import { api } from '../api'
 type Coverage={count:number;last_day:string|null}
 type Preview={provider:string;tool:string;acquired_at:string;prices?:Array<{market:string;code:string;trade_date:string;close:string}>;calendar?:{start_date:string;end_date:string;open_dates:string[]}}
-type Result={status:string;confirmation?:string;calendar_added:number;calendar_conflicts:string[];prices_added:number;prices_enriched:number;prices_unchanged:number}
+type Conflict={market:string;code:string;trade_date:string;fields:string[];source:'report'|'supplement'}
+type Result={price_conflict_count:number;price_conflicts:Conflict[];status:string;confirmation?:string;calendar_added:number;calendar_conflicts:string[];prices_added:number;prices_enriched:number;prices_unchanged:number}
 const emit=defineEmits<{changed:[]}>()
 const coverage=ref<{calendar:Coverage;prices:Coverage}>(),result=ref<Result>()
 const error=ref(''),busy=ref(false)
 const input=ref<Preview>()
-const messages:Record<string,string>={market_preview_changed:'行情或日历在预览后发生变化，未写入。请重新选择文件核对。',calendar_missing:'请先补全交易日历。',market_closed:'日线包含已标记休市的日期。',price_conflict:'与已有补充行情冲突，整批未写入。',validation_failed:'请核对来源、完整日历范围、采集时间与未复权价格。'}
+const messages:Record<string,string>={market_preview_changed:'行情或日历在预览后发生变化，未写入。请重新选择文件核对。',calendar_missing:'请先补全交易日历。',market_closed:'日线包含已标记休市的日期。',price_conflict:'与盘后归档或补充行情冲突，整批未写入。',validation_failed:'请核对来源、完整日历范围、采集时间与未复权价格。'}
 async function load(){try{coverage.value=await api('/market/status')}catch{error.value='无法加载同步状态'}}
 async function submit(save:boolean){
   if(!input.value||busy.value)return
@@ -46,6 +50,7 @@ onMounted(load)
       <div>补充日线 <strong>{{coverage.prices.count}}</strong> 条 · 最近日期 {{coverage.prices.last_day||'—'}}</div>
     </div>
     <p class="muted">可由获授权的 MCP 客户端调用 sync_market_data，或在此导入同格式文件。仅提交来源明确、范围完整的交易日历。已有日期不会被覆盖，校正请使用下方手工日历入口。</p>
+    <CalendarBatch @changed="load();emit('changed')"/>
     <label>预览补全文件 <input type="file" accept=".json" :disabled="busy" @change="select"></label>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <template v-if="result">
@@ -53,13 +58,20 @@ onMounted(load)
       <n-alert v-if="result.calendar_conflicts.length" type="warning">保留原日历的冲突日期 {{result.calendar_conflicts.join('、')}}</n-alert>
       <div v-if="result.status==='preview'&&input" class="preview">
         <strong>{{input.provider}} · {{input.tool}}</strong>
-        <p>采集时间 {{input.acquired_at}}。只补充日历和未复权行情，不改写报告原文、核实标记或持仓。</p>
+        <p>采集时间 {{stamp(input.acquired_at)}}（北京时间）。只补充日历和未复权行情，不改写报告原文、核实标记或持仓。</p>
         <p v-if="input.calendar">{{input.calendar.start_date}} 至 {{input.calendar.end_date}}，声明开市 {{input.calendar.open_dates.length}} 天。范围内未列入开市清单且本地未知的日期将按休市补入。</p>
         <details>
           <summary>检查本次文件全文</summary>
           <pre>{{JSON.stringify(input,null,2)}}</pre>
         </details>
-        <n-button v-if="result.confirmation" type="primary" :loading="busy" @click="submit(true)">确认补全</n-button>
+        <n-alert v-if="result.price_conflict_count" type="error">
+          {{result.price_conflict_count}} 组冲突，整批未写入。请核实日期、来源与复权方式。价格冲突会影响日 K，收盘价冲突还会影响估值。
+          <ul><li v-for="(row,i) in result.price_conflicts" :key="i">
+            {{row.trade_date}} · {{row.market}}{{row.code}} · {{row.source==='report'?'盘后归档':'补充行情'}} · {{row.fields.map(k=>quoteLabels[k]||k).join('、')}}
+          </li></ul>
+          <p v-if="result.price_conflict_count>result.price_conflicts.length">仅显示前 {{result.price_conflicts.length}} 组。</p>
+        </n-alert>
+        <n-button v-else-if="result.confirmation" type="primary" :loading="busy" @click="submit(true)">确认补全</n-button>
         <n-alert v-else type="warning">服务尚不支持锁定预览，请核对运行版本。</n-alert>
       </div>
     </template>

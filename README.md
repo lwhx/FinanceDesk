@@ -2,11 +2,11 @@
 
 个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，网页不主动采集行情。
 
-> 当前源码版本为 1.1.4。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
+> 当前源码版本为 1.1.5。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
 
 ## 架构
 
-Dot 负责采集、核实和分析。MCP 依授权提供 14 个查询工具，以及日报投递、持仓同步和行情补全。VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、加密配置中心、独立交易账本、版本化持仓快照和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单容器单端口合一部署（`/mcp` 支持独立 Bearer Token 和 OAuth 访问令牌，不读取 Web Cookie），Docker Compose。
+Dot 负责采集、核实和分析。MCP 依授权开放 20 个工具，含 15 个查询工具以及日报投递、持仓同步、行情和交易日历补全。VPS 负责归档、展示、检索和确定性统计。SQLite WAL 保留日报及版本、加密配置中心、独立交易账本、版本化持仓快照和回测记录。Vue 3 / TypeScript / Naive UI / ECharts + FastAPI / SQLAlchemy / Alembic，单容器单端口合一部署（`/mcp` 支持独立 Bearer Token 和 OAuth 访问令牌，不读取 Web Cookie），Docker Compose。
 
 ## 已实现的基础功能
 
@@ -24,6 +24,7 @@ Dot 负责采集、核实和分析。MCP 依授权提供 14 个查询工具，�
 
 - [Docker 镜像发布状态](https://github.com/lwhx/FinanceDesk/actions/workflows/release.yml)：main 最新通过发布检查的镜像为 `ghcr.io/lwhx/financedesk:latest`（须首次发布成功后方可拉取），正式版本使用 `vX.Y.Z` 标签。
 
+- [v1.1.5 行情核验、批量同步、推送诊断与升级](docs/V1_1_5.md)
 - [v1.1.4 投递预检、行情补全与上线验收](docs/V1_1_4.md)
 - [v1.1.3 历史字段兼容、统计修复与发布提醒](docs/V1_1_3.md)
 - [v1.1.2 复盘阅读、中文字段与金融数值](docs/V1_1_2.md)

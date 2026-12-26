@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import __version__
 from .db import calendar, stock_refs, trades
 from .mcp_permissions import permitted
+from .market_batches import BackfillPlan, PriceBatch, CalendarBatch, plan
 from .market_data import History, MarketBatch, history, ingest, gaps
 from .observations import verify_observations
 from .portfolio import LedgerError, portfolio
@@ -91,6 +92,9 @@ TOOLS = {
     "get_trading_calendar": (Period, "Read Beijing trading calendar. Missing dates are unknown, never infer market closures."),
     "get_market_data_gaps": (Observations, "List first blocking calendar dates, missing unadjusted closes and conflicting quotes per page of pending opinions. At most 31 origin days. Recheck after filling gaps. Resolve conflicts separately."),
     "get_price_history": (History, "Read supplemental verified unadjusted daily quotes. Most recent page in chronological order."),
+    "get_market_backfill_plan": (BackfillPlan, "Inspect up to 20 symbols over 1–366 calendar days through today (Beijing). Resolve calendar_missing first and recheck. Verify suspensions, listings and source conflicts separately. Never infer missing quotes."),
+    "sync_price_history": (PriceBatch, "Batch verified unadjusted prices by security (up to 50 groups, 2000 bars). One source per call. Use decimal strings, volume in shares or fund units. Check calendar first. Preview, review conflicts, then resubmit identical data with confirmation and dry_run=false. Never invent missing OHLC."),
+    "sync_trading_calendar": (CalendarBatch, "Supply up to 732 verified explicit trading days or holidays. Omitted dates remain unknown. Existing dates win. Preview and review conflicts before resubmitting with confirmation and dry_run=false."),
     "sync_market_data": (MarketBatch, "Fill verified complete calendar ranges and/or unadjusted daily prices. Never guess dates from partial data. Preview by default. Reuse the returned confirmation with dry_run=false to save exactly the reviewed changes. Existing manual dates win."),
     "sync_portfolio": (SyncInput, "Preview a full holdings snapshot from supplied positions, ledger or verified closing report. Show differences to the owner. Only after explicit approval repeat with dry_run=false and confirmation within 10 minutes. Never changes ledger, reports or orders."),
 }
@@ -169,7 +173,7 @@ def report(conn, q, scopes):
                 value = value[q.offset:q.offset + q.limit]
             result[name] = value
     if not isinstance(q, ReportQuery):
-        details = assess(data)
+        details = assess(data, conn=conn)
         # Closing-price diagnostics combine stock_daily and portfolio_snapshot.
         if "portfolio.read" not in scopes:
             details["statistics"].pop("closes", None)
@@ -228,6 +232,8 @@ def read(engine, conn, name, q, scopes):
                             .group_by(reports.c.report_type))
         return {"version": __version__, "database": "ok", "timezone": "Asia/Shanghai",
                 "latest_reports": {session_name(k): d for k, d in days}}
+    if name == "get_market_backfill_plan":
+        return plan(conn, q, include_portfolio="portfolio.read" in scopes)
     if name == "get_price_history":
         return history(conn, q)
     if name in ("get_pending_observations", "get_observation_results", "get_market_data_gaps", "get_research_performance"):
@@ -252,7 +258,14 @@ def execute(ctx, identity, name, arguments):
         return {"success": False, "error_code": "insufficient_scope"}
     try:
         query = TOOLS[name][0].model_validate(arguments)
-        if name == "sync_market_data":
+        if name in ("sync_price_history", "sync_trading_calendar"):
+            try:
+                normalized = query.normalized()
+            except ValueError:
+                return {"success": False, "error_code": "invalid_batch",
+                        "hint": "Check unadjusted prices, OHLC bounds, timestamps, duplicates and the 2000-bar limit."}
+            result = ingest(ctx.engine, normalized, identity["actor"])
+        elif name == "sync_market_data":
             result = ingest(ctx.engine, query, identity["actor"])
         elif name == "get_portfolio_analysis":
             result = portfolio(ctx.engine, checked_day(query.as_of))
@@ -266,6 +279,9 @@ def execute(ctx, identity, name, arguments):
             return {"success": False, "error_code": "response_too_large", "hint": "Reduce limit or specify section"}
         return {"success": True, **result}
     except ValidationError as exc:
+        if (name in ("sync_trading_calendar", "sync_price_history") and arguments.get("dry_run") is False
+                and not arguments.get("confirmation")):
+            return {"success": False, "error_code": "preview_required", "hint": "Preview with dry_run=true first."}
         return {"success": False, "error_code": "invalid_arguments",
                 "fields": [e["loc"][:3] for e in exc.errors(include_input=False)[:5]]}
     except LedgerError as exc:

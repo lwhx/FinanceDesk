@@ -14,11 +14,11 @@ from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports as reports, s
 from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
-from .notifications import CHANNELS,destinations,destinations_from_values,send_notification,NotificationError
+from .notifications import CHANNELS,alert_text,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
 from .settings import MONITOR_RULE_KEYS, default_rules
 from .oauth_activity import checks as oauth_checks
-from .report_notifications import render_report, report_ref
+from .report_notifications import latest_report_delivery, render_report, report_ref
 
 RETRY_SECONDS=900
 MAX_ATTEMPTS=3
@@ -105,11 +105,6 @@ def stamp(tz=SH):
 def disk_info(directory):
     d=shutil.disk_usage(directory)
     return {"total_bytes":d.total,"free_bytes":d.free,"used_pct":round(d.used/d.total*100,2) if d.total else None}
-
-
-def alert_text(now, timezone, site, entries):
-    body = "\n".join("· " + message for _, message in entries)
-    return f"{now:%Y-%m-%d %H:%M} ({timezone}) 检测到异常\n\n{body}\n\n请登录 {site} 核查当前状态。"
 
 
 def filter_pending_alerts(conn, now, cfg, site):
@@ -447,10 +442,20 @@ class Monitor:
                 message = row["message"]
             # A settings update can invalidate a reservation while a report is being read.
             current, routes, _, _, _ = self._runtime()
-            if routes.get(channel) != dest or (row["kind"] == "report" and (
-                    current.report_sessions != cfg.report_sessions or current.report_updates != cfg.report_updates
-                    or current.report_excerpt != cfg.report_excerpt)):
+            if routes.get(channel) != dest:
                 raise NotificationError("settings_changed")
+            if row["kind"] == "report" and cfg.report_excerpt and not current.report_excerpt:
+                title, message = render_report(self.engine, row["message"], current)
+            # Recheck this reservation, not the entire set of subscriptions. Adding
+            # other sessions must not discard it. A mixed alert can be narrowed
+            # between reserve() and the network request, including during a retry.
+            with self.engine.connect() as conn:
+                queued = conn.scalar(select(batches.c.message).where(
+                    batches.c.id == row["id"], batches.c.status == "sending"))
+            if queued is None:
+                raise NotificationError("settings_changed")
+            if row["kind"] == "alert":
+                message = queued
             self.sender(dest, site_name + " " + title, message)
             code,retryable=None,False
         except NotificationError as exc:
@@ -547,8 +552,8 @@ class Monitor:
                     "daily_limit":cfg.daily_limit,"resets_at":reset_at,
                     "test_pending":bool(last_test and last_test.status in ("pending","sending")),
                     "test_available_at":last_test.created_at+300 if last_test and last_test.created_at+300>ts else None}
-            latest = {name:conn.scalar(select(func.max(reports.c.trade_date)).where(
-                reports.c.report_type == storage_key(name))) for name in SESSIONS}
+            deliveries = {name:latest_report_delivery(conn, name) for name in SESSIONS}
+            latest = {name:entry and entry["trade_date"] for name, entry in deliveries.items()}
         for row in notification_rows:
             if row["status"] == "pending":
                 channel = channels.get(row["channel"])
@@ -565,5 +570,5 @@ class Monitor:
                 "disk_used_threshold_pct":cfg.disk_used_pct,"min_free_mib":cfg.min_free_mib,
                 "rules":dict(cfg.rules),"notify_events":list(cfg.notify_events),
                 "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest["post_market"],
-                "latest_by_session":latest,
+                "latest_by_session":latest,"report_diagnostics":deliveries,
                 "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}

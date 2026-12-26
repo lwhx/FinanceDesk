@@ -180,3 +180,46 @@ export function calendarWarning(missing:string[]) {
   if (!missing.length) return ''
   return '未来 14 天缺少 '+missing.length+' 天交易日历，最早为 '+missing[0]+'。请在投递前补全开市和休市日期。'
 }
+
+// Presets only prepare a draft. Preserve inactive start dates for manual reactivation.
+export function planPreset(original: PublicationPlans, selected: readonly MarketSession[], start: string) {
+  const proposal = {...original}
+  for (const id of Object.keys(original) as MarketSession[]) {
+    const enabled = selected.includes(id)
+    proposal[id] = { enabled, start_date: enabled ? start || null : original[id].start_date }
+  }
+  return proposal
+}
+
+export function planPreview(rows: Slot[], draft: PublicationPlans) {
+  let previous = 0, planned = 0, historical = 0
+  for (const row of rows) {
+    // The server classifies an overdue unarchived slot as one of these two
+    // states; neither the user's local clock nor a future trade day is relevant.
+    if (row.calendar !== 'open' || row.version !== null || !(row.overdue || row.historical_gap)) continue
+    if (hasGap(row)) previous++
+    const rule = draft[row.report_type]
+    if (rule.enabled && (!rule.start_date || rule.start_date <= row.trade_date)) planned++
+    else historical++
+  }
+  return {previous, planned, historical}
+}
+
+export type ReportDiagnostic = {
+  trade_date: string; version: number; status: string; attempts: number | null; last_error: string | null
+}
+
+export function deliveryAdvice(status:string) {
+  switch (status) {
+    case 'accepted': return '请在微信或 App 核对收件。若未收到，请检查平台推送日志及接收通道。'
+    case 'expired': return '此批次已停止发送，请核对通知记录中的过期原因。'
+    case 'failed': return '请先排除错误，再到自动发布中心核对该版本能否补发。'
+    case 'sending': return '正在请求平台，请勿重复发送。'
+    case 'pending': return '请检查今日剩余额度与通知记录中的重试时间。'
+    case 'disabled': return '归档时外发已关闭。'
+    case 'no_key': return '归档时缺少 Server酱 凭据。'
+    case 'unsubscribed': return '归档时未订阅该时段。'
+    case 'updates_disabled': return '归档时未订阅修订通知。'
+    default: return '没有完整的历史推送记录，无法判断当时是否发送。'
+  }
+}

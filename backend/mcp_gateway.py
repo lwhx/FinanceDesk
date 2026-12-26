@@ -12,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
 from . import oauth
-from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt, quality_block
+from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from .mcp_queries import execute
 from .mcp_permissions import bearer_value
 from .archive import publish
@@ -112,17 +112,13 @@ def build_mcp_gateway(ctx):
     @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
         _tool_invoked.set(True)
-        if require_clean:
-            blocked = quality_block(report)
-            if blocked:
-                return blocked
         meta = _current_token_meta.get() or {}
         try:
             result = await run_in_threadpool(
                 publish, ctx.engine,
                 report,
                 ctx.current_origin(),
-                source="mcp", dry_run=dry_run,
+                source="mcp", dry_run=dry_run, require_clean=require_clean,
                 token_id=meta.get("id"),
                 token_name=meta.get("name"),
             )
@@ -137,6 +133,7 @@ def build_mcp_gateway(ctx):
         # 严格输出白名单字段，绝不回传持仓或其他私密正文
         return publish_receipt(result)
 
+    ctx.mcp_diagnostics = mcp.diagnostics
     inner_app = mcp.streamable_http_app()
 
     class InProcessBearerAuth:

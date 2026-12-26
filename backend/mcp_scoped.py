@@ -4,10 +4,10 @@ import json
 from mcp import types
 from mcp.server.fastmcp import FastMCP
 
-from .mcp_permissions import permitted
+from . import __version__
+from .mcp_permissions import permitted, REQUIRES, SCOPES
 from .mcp_queries import TOOLS
-from .report_quality import assess, mcp_exclusions
-from .report_spaces import session_name, test_marker
+from .report_quality import mcp_exclusions
 
 
 PUBLISH_DESCRIPTION = """Archive a report. First call dry_run=true (no save or notification).
@@ -24,23 +24,9 @@ Example market_indices row {"market":"SH","code":"000001","pct_change":1.2}.
 Use a unique series_id or thscode e.g. 881155.TI for sector_rankings.
 Percent points, no % suffix. For partial modules each usable row must explicitly have
 verification_status=verified, matching trade_date and source_ids of declared, verified
-same-day sources. Closing prices require close and price_basis=unadjusted."""
-
-
-def quality_block(report):
-    """Check the supplied data before either gateway can initiate a write."""
-    payload = report.model_dump(mode="json")
-    quality = assess(payload)
-    if quality["warnings"] or quality["exclusions"]:
-        receipt = publish_receipt({
-            "success": False, "status": "rejected", "dry_run": True,
-            "is_test": test_marker(payload), "report_type": session_name(report.report_type),
-            "error_code": "quality_review_required", "retryable": False,
-            "trade_date": payload["trade_date"], "quality": quality,
-        })
-        return types.CallToolResult(isError=True, structuredContent=receipt,
-            content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))])
-    return None
+same-day sources. Closing prices require close and price_basis=unadjusted.
+If supplying OHLC, include the full candle. Check supplement_conflict against original
+sources before submitting. For verified backfills use sync_price_history if authorized."""
 
 
 def publish_receipt(result):
@@ -57,6 +43,9 @@ def publish_receipt(result):
                 "review_groups": len(groups),
                 "missing_groups": sum(bool(g.get("missing_count")) for g in groups)}
         receipt["quality"] = {**quality, "exclusions": groups, "preflight": plan}
+    if result.get("error_code") == "quality_review_required":
+        return types.CallToolResult(isError=True, structuredContent=receipt,
+            content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))])
     return receipt
 
 
@@ -67,8 +56,21 @@ class ScopedMCP(FastMCP):
         super().__init__(*args, **kwargs)
 
     async def list_tools(self):
-        scopes = (self.identity() or {}).get("scopes", ())
+        return await self.catalog((self.identity() or {}).get("scopes", ()))
+
+    async def diagnostics(self):
+        """Inspect registered schemas locally. No credentials, HTTP requests or tool invocations."""
+        tools = await self.catalog(SCOPES)
+        return {"version": __version__, "tools": [
+            {"name": tool.name, "scopes": sorted(REQUIRES[tool.name]),
+             "parameters": list(tool.inputSchema.get("properties", {}))}
+            for tool in tools]}
+
+    async def catalog(self, scopes):
         tools = [tool for tool in await super().list_tools() if permitted(tool.name, scopes)]
+        for tool in tools:
+            if tool.name == "publish_daily_report":
+                tool.inputSchema["additionalProperties"] = False
         for name, (model, description) in TOOLS.items():
             if permitted(name, scopes):
                 tools.append(types.Tool(name=name, description=description, inputSchema=model.model_json_schema(),
@@ -81,7 +83,12 @@ class ScopedMCP(FastMCP):
         if not permitted(name, identity.get("scopes", ())):
             result = {"success": False, "error_code": "insufficient_scope"}
         elif name == "publish_daily_report":
-            return await super().call_tool(name, arguments)
+            # Never silently publish if a client misspells a safety flag.
+            if set(arguments) - {"report", "dry_run", "require_clean"}:
+                result = {"success": False, "error_code": "unexpected_parameter",
+                          "hint": "Send report, dry_run and require_clean at the top level. Refresh tools/list."}
+            else:
+                return await super().call_tool(name, arguments)
         else:
             result = await self.dispatch(identity, name, arguments)
         return types.CallToolResult(isError=not result["success"], structuredContent=result,

@@ -1,6 +1,10 @@
 """Deterministic publication preflight. No submitted strings or values in diagnostics."""
 from collections import Counter, defaultdict
 
+from sqlalchemy import select
+
+from .db import market_daily
+
 from .period_reports import (
     TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
 )
@@ -19,6 +23,7 @@ FIELDS = {
     "wrong_day": "trade_date", "unverified_source": "source_ids",
     "unverified": "verification_status", "invalid_symbol": "market / code",
     "invalid_basis": "price_basis", "invalid_close": "close", "conflict": "close",
+    "invalid_ohlc": "open / high / low / close", "incomplete_ohlc": "open / high / low / close",
     "invalid_quantity": "quantity", "duplicate_symbol": "market / code",
     "missing_scope": "market_scope", "invalid_turnover": "turnover_cny / amount_cny",
     "invalid_net_inflow": "net_inflow_cny", "missing_method": "net_inflow_method",
@@ -29,6 +34,9 @@ REPAIR_HINTS = {
     "unverified": "核对记录和模块的原始证据。不能确认时保留未核实状态。",
     "invalid_symbol": "核对市场和六位证券代码，代码须保留前导零。",
     "invalid_basis": "请从原始来源核对未复权收盘价及其 price_basis，不要将复权价直接改标。",
+    "invalid_ohlc": "核对未复权价格。开盘价和收盘价须在最低价与最高价之间，价格须为正且至多四位小数。同一证券的重复报价须一致。",
+    "incomplete_ohlc": "开盘、最高、最低价须同时提供。只有收盘依据时只填收盘价，请勿推算其他价格。",
+    "supplement_conflict": "与当日已补录的行情冲突。请核对来源、交易日及复权口径。冲突收盘价不参与估值。",
     "invalid_close": "补充当日有效收盘价，须大于零且至多四位小数。",
     "conflict": "核对个股行情与持仓快照中同一证券的收盘价和报价口径。",
     "invalid_quantity": "核对该日持仓数量，须为非负整数。",
@@ -109,7 +117,7 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload):
+def assess(payload, conn=None):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
@@ -185,7 +193,15 @@ def assess(payload):
     # Early reports can carry quotes and reference prices. They never supply an EOD close.
     stats["closes"] = {"total": 0, "usable": 0}
     if session == "post_market":
-        prices = closes(payload, day, explain=explain)
+        supplements = {}
+        if conn is not None and not test_marker(payload) and (payload["stock_daily"] or payload["portfolio_snapshot"]):
+            c = market_daily.c
+            stmt = select(c.market, c.code, c.open, c.high, c.low, c.close).where(c.trade_date == day)
+            supplements = {(row.market, row.code): row._mapping for row in conn.execute(stmt)}
+        prices = closes(payload, day, explain=explain, supplements=supplements)
+        for reason in ("incomplete_ohlc", "invalid_ohlc", "supplement_conflict"):
+            if any(r == reason for _, r, _ in excluded):
+                problems.append("closes." + reason)
         stocks = {(r["market"], r["code"]) for name in ("stock_daily", "portfolio_snapshot")
                   for r in payload[name]}
         usable = sum(len(values) == 1 for values in prices.values())

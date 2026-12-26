@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {quoteLabels, sourceLabel, type FieldSource} from '../marketRepair'
 import FinanceValue from './FinanceValue.vue'
 import {ref,computed,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {NCard,NButton,NAlert} from 'naive-ui'
@@ -10,7 +11,7 @@ import {api,type Stock,type StockEntry} from '../api'
 import {quoteContext} from '../financeFormat'
 import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
-interface Bar {open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
+interface Bar {field_sources?:Record<string,FieldSource>;open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
 interface Row {trade_date:string;bar:Bar|null}
 const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
@@ -80,14 +81,18 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <div v-if="!error&&!available.length" class="empty">{{busy?'正在读取日线…':'所选时段暂无已核实收盘价'}}</div>
     <p class="muted small">已录入 {{rows.length}} 个交易日 · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
     <details v-if="available.length"><summary>查看日线明细</summary>
-      <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th></tr></thead>
+      <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th><th>行情来源</th></tr></thead>
         <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td>
           <td v-for="field in (['open','high','low','close'] as const)" :key="field"><FinanceValue :field="field" :row="instrument" :value="r.bar?.[field]"/></td>
-          <td><FinanceValue field="volume" :value="r.bar?.volume"/></td></tr></tbody>
+          <td><FinanceValue field="volume" :value="r.bar?.volume"/></td>
+          <td><details v-if="r.bar?.field_sources"><summary>按字段核对</summary>
+            <div class="source" v-for="(source,key) in r.bar.field_sources" :key="key">{{quoteLabels[key]||key}} · {{sourceLabel(source)}}</div>
+          </details><span v-else>—</span></td></tr></tbody>
       </table></div></details>
   </n-card>
 </template>
 <style scoped>
+.source{width:260px;white-space:normal;overflow-wrap:anywhere}
 .controls,.reading{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .reading{font-variant-numeric:tabular-nums;background:var(--bg);border-radius:8px;padding:10px;margin-top:12px}
 .controls input{padding:5px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:6px}

@@ -106,7 +106,7 @@ def recheck_reports(
                 if (payload["trade_date"] != day or test_marker(payload)
                         or storage_key(payload.get("report_type", "daily_market")) != kind):
                     continue
-                quality = assess(payload)
+                quality = assess(payload, conn)
                 results[day, kind, version] = _summary(payload, quality) if summary else quality
             except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
                 # An unreadable old row must not block its neighbours or echo its content.

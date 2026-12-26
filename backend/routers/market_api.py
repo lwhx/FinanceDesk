@@ -1,12 +1,13 @@
 """Authenticated Web access to the same data used for MCP verification."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pydantic import Field
 from ..schemas import SH
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func
 
 from ..db import calendar_sources, market_daily
+from ..market_batches import CalendarBatch, calendar_gaps
 from ..market_data import Symbol, chart, coverage_gaps, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -16,6 +17,23 @@ router = APIRouter(prefix="/api/v1/market", dependencies=[Depends(require_sessio
 @router.post("/sync", dependencies=[Depends(browser_write)])
 def upload(batch: MarketBatch, ctx: AppContext = Depends(get_ctx)):
     return ingest(ctx.engine, batch, "web")
+
+
+@router.post("/calendar/sync", dependencies=[Depends(browser_write)])
+def upload_calendar(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
+    try:
+        normalized = batch.normalized()
+    except ValueError:
+        raise HTTPException(422, "validation_failed") from None
+    return ingest(ctx.engine, normalized, "web")
+
+
+@router.get("/calendar/gaps")
+def upcoming(days: int = Query(90, ge=1, le=366), ctx: AppContext = Depends(get_ctx)):
+    start = datetime.now(SH).date() + timedelta(days=1)
+    end = start + timedelta(days=days - 1)
+    with ctx.engine.connect() as conn:
+        return {"start_date": start, "end_date": end, "missing": calendar_gaps(conn, start, end)}
 
 
 @router.get("/status")

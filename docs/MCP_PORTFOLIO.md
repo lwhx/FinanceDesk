@@ -7,7 +7,7 @@
 ## 从 v0.3.0 或 v0.4.0 升级
 
 1. 按[升级指南](RELEASE.md)备份数据库、主密钥和原镜像。保持原 Compose 配置、挂载和 `FINANCEDESK_MASTER_KEY`。没有新增必填环境变量。
-2. 使用默认 `latest` 镜像时，在部署目录运行 `docker compose pull app` 和 `docker compose up -d app`。如已固定镜像，先核对是否指向包含本次更新的版本。启动时升级至 `0014_asset_types`。0011 原库创建 `.pre-0012-*.bak`，0012 原库创建 `.pre-0013-*.bak`。回退需配套恢复旧镜像和升级前数据库。
+2. 使用默认 `latest` 镜像时，在部署目录运行 `docker compose pull app` 和 `docker compose up -d app`。如已固定镜像，先核对是否指向包含本次更新的版本。启动时升级至 `0016_market_provenance`。0011 原库创建 `.pre-0012-*.bak`，0012 原库创建 `.pre-0013-*.bak`。回退需配套恢复旧镜像和升级前数据库。
 3. v0.3.0 的投递授权仍只可投递，v0.4.0 的 Bearer、OAuth 和刷新令牌保留原范围。只需原有功能时，到这里即可。独立 MCP 服务与后端应一起升级，静态 Bearer 模式仍限投递。
 4. 需要新工具时，进入「系统管理 → MCP 服务」。ChatGPT Pro 用户在已启用的 OAuth 面板勾选权限，输入管理员密码并点击「保存默认权限」。保留原 Client ID 和密钥，在 ChatGPT 重新授权并刷新工具列表。**不要点「保存并重置密钥」**，该操作会撤销所有 OAuth 授权。新连接实际请求的范围以授权页为准，如范围不符请取消。已授权范围可在「OAuth 续期记录」核对、单独撤销。参见 [OAuth 指南](CHATGPT_OAUTH.md)。
 5. Bearer 客户端可按需创建新令牌，在核对客户端连接后吊销不再使用的旧令牌。默认网关和独立动态网关均按每次请求校验工具列表及调用权限，Web Cookie 不授予 MCP 权限。
@@ -29,6 +29,9 @@
 | `market.read` | `get_price_history` | 查询补充日线 |
 | `market.read` + `research.read` | `get_market_data_gaps` | 查询观点验证需要的交易日历、收盘价缺口 |
 | `market.sync` | `sync_market_data` | 预览或保存[已核实日历与未复权日线](V1.md) |
+| `market.read` + `research.read` | `get_market_backfill_plan` | 多证券逐日缺口、冲突与下一步 |
+| `market.sync` | `sync_price_history` | 分组预览并确认未复权行情 |
+| `market.sync` | `sync_trading_calendar` | 仅补入明确列出的开休市日，见[示例](V1_1_5.md) |
 | `portfolio.read` + `trades.read` | `get_portfolio_analysis` | 账本盈亏、行业权重、做 T 与仓位集中度 |
 | `trades.read` | `get_trade_history` | 有效交易，不包含备注、作废记录与客户端 ID |
 | `portfolio.read` | `get_portfolio` | 账本、已确认快照或指定日期的已核实盘后持仓 |

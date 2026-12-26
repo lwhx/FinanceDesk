@@ -1,4 +1,5 @@
 import { sessions } from './marketSessions.ts'
+import { archiveStamp } from './time.ts'
 import { directionLabels, timingLabels, scoreLabels } from './observations.ts'
 import { submitLabels, rejectionHints } from './publications.ts'
 
@@ -178,7 +179,9 @@ export function fieldValue(key:string, value:unknown):string | undefined {
     if (key === 'is_open') return value ? '开市' : '休市'
     if (key === 'is_test') return value ? '测试' : '正式'
   }
-  if (typeof value !== 'string' || !Object.hasOwn(enumLabels, key)) return undefined
+  if (typeof value !== 'string') return undefined
+  if (/^(?:published|generated|saved|created|updated|acquired|confirmed|discovered|observed)_at$/.test(key)) return archiveStamp(value)
+  if (!Object.hasOwn(enumLabels, key)) return undefined
   const values = enumLabels[key]
   return Object.hasOwn(values, value) ? values[value] : undefined
 }

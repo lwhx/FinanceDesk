@@ -21,12 +21,13 @@ from .db import (
     admin_users,
     app_settings,
     mcp_tokens,
+    monitor_incidents,
     notification_attempts,
     notification_batches,
     sessions,
 )
 from .security import password_hash, token_hash
-from .notifications import SERVERCHAN_TURBO_RE, SERVERCHAN_APP_RE, SERVERCHAN_MAX_RE
+from .notifications import alert_text, SERVERCHAN_TURBO_RE, SERVERCHAN_APP_RE, SERVERCHAN_MAX_RE
 from .report_spaces import SESSIONS
 
 MONITOR_RULE_KEYS = (
@@ -884,23 +885,42 @@ class SettingsStore:
         if (disabled or current.telegram_bot_token != proposed.telegram_bot_token
                 or current.telegram_chat_id != proposed.telegram_chat_id):
             changed.add("telegram")
-        events_changed = set(current.events) != set(proposed.events)
+        dropped_events = set(current.events) - set(proposed.events)
         removed = (not set(current.report_sessions).issubset(proposed.report_sessions)
                    or (current.report_updates and not proposed.report_updates))
-        if not changed and not events_changed and not removed:
-            return []
+        if not changed and not dropped_events and not removed:
+            return [], {}
         c = notification_batches.c
-        affected = []
-        for row in conn.execute(select(c.id, c.status, c.kind, c.channel, c.message)
+        affected, trimmed = [], {}
+        if dropped_events:
+            inc = monitor_incidents.c
+            active = {r.id: r.message for r in conn.execute(
+                select(inc.id, inc.message).where(inc.state == "active", inc.kind.not_in(dropped_events)))}
+        for row in conn.execute(select(c.id, c.status, c.kind, c.channel, c.message,
+                                       c.incident_ids, c.created_at, c.attempts)
                                 .where(c.status.in_(("pending", "sending"))).order_by(c.id)):
-            cancel = row.channel in changed or (row.kind == "alert" and events_changed)
+            cancel = row.channel in changed
             if removed and row.kind == "report":
                 ref = report_ref(row.message)
                 cancel = (cancel or ref.get("report_type") not in proposed.report_sessions
                           or (ref["version"] > 1 and not proposed.report_updates))
-            if cancel:
-                affected.append((row.id, row.status, row.kind))
-        return affected
+            if dropped_events and not cancel and row.kind == "alert":
+                # One batch may contain several independent incident types. Keep
+                # the same queue item, retry window and attempt count for survivors.
+                try:
+                    ids = json.loads(row.incident_ids)
+                    if not isinstance(ids, list) or any(type(i) is not int for i in ids):
+                        ids = []
+                except ValueError:
+                    ids = []
+                retained = [(i, active[i]) for i in ids if i in active]
+                if not retained:
+                    cancel = True
+                elif len(retained) != len(ids):
+                    trimmed[row.id] = (row.created_at, retained)
+            if cancel or row.id in trimmed:
+                affected.append((row.id, row.status, row.kind, row.incident_ids, row.attempts))
+        return affected, trimmed
 
     def update_notify(self, *, revision: str | None = None, impact_revision: str | None = None,
                       preview: bool = False, **changes) -> dict[str, Any]:
@@ -912,13 +932,15 @@ class SettingsStore:
             if revision is not None and revision != current.revision:
                 raise SettingsError("notification_settings_changed", status=409)
             proposed = self._resolve_notify(current, **changes)
-            affected = self._affected_batches(conn, current, proposed)
-            # Guard the exact queue observed, including pending -> sending transitions.
-            marker = hashlib.sha256(json.dumps(affected).encode()).hexdigest()
+            affected, trimmed = self._affected_batches(conn, current, proposed)
+            # Include the exact survivor list, not just counts. A choice of a different
+            # event to remove from the same batch must invalidate the old preview.
+            marker = hashlib.sha256(json.dumps([affected, trimmed]).encode()).hexdigest()
             if preview:
-                return {"impact_revision": marker, "affected": len(affected),
-                        "reports": sum(kind == "report" for _, _, kind in affected),
-                        "sending": sum(status == "sending" for _, status, _ in affected)}
+                return {"impact_revision": marker, "affected": len(affected) - len(trimmed),
+                        "trimmed": len(trimmed),
+                        "reports": sum(row[2] == "report" for row in affected),
+                        "sending": sum(row[1] == "sending" for row in affected)}
             if impact_revision is not None and impact_revision != marker:
                 raise SettingsError("notification_queue_changed", status=409)
             if current == proposed:
@@ -926,8 +948,16 @@ class SettingsStore:
             updated = replace(proposed, revision=secrets.token_hex(16))
             self._upsert_entries(conn, {"notify." + k: v for k, v in vars(updated).items()})
             now = int(datetime.now(timezone.utc).timestamp())
-            for start in range(0, len(affected), 500):
-                ids = [item[0] for item in affected[start:start + 500]]
+            if trimmed:
+                site = self.snapshot().general
+                for identity, (created_at, retained) in trimmed.items():
+                    detected = datetime.fromtimestamp(created_at, ZoneInfo(site.timezone))
+                    conn.execute(update(notification_batches).where(notification_batches.c.id == identity)
+                                 .values(incident_ids=json.dumps([i for i, _ in retained]),
+                                         message=alert_text(detected, site.timezone, site.site_name, retained)))
+            expired = [item[0] for item in affected if item[0] not in trimmed]
+            for start in range(0, len(expired), 500):
+                ids = expired[start:start + 500]
                 conn.execute(update(notification_attempts).where(
                     notification_attempts.c.batch_id.in_(ids), notification_attempts.c.status == "sending"
                 ).values(status="unknown", error_code="settings_changed"))

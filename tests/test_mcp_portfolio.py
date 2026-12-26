@@ -276,7 +276,7 @@ def test_upgrade_preserves_old_credentials_and_backup(tmp_path):
     _run_alembic(path, "head")
     assert len(list(tmp_path.glob("*.pre-0012-*.bak"))) == 1
     with sqlite3.connect(path) as conn:
-        assert check_database(conn) == "0015_publication_center"
+        assert check_database(conn) == "0016_market_provenance"
         assert conn.execute("SELECT scopes FROM mcp_tokens").fetchone() == ("reports.write",)
         assert conn.execute("SELECT default_scope FROM oauth_clients").fetchone() == ("reports.write",)
         assert conn.execute("SELECT digest,scope FROM oauth_credentials").fetchall() == [("old-digest", "reports.write")]

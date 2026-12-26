@@ -7,13 +7,30 @@ from datetime import date
 from decimal import Decimal
 from urllib.parse import urlencode
 
-from sqlalchemy import insert, select
+from sqlalchemy import and_, insert, select
 
 from .db import app_settings, notification_batches as batches, publication_deliveries as links
 from .notifications import NotificationError
 from .period_reports import daily_flow
 from .report_values import series_readings
-from .report_spaces import SESSION_NAMES, SESSIONS, formal_versions, storage_key
+from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports, formal_versions, storage_key
+
+
+def latest_report_delivery(conn, session):
+    """Last formal day and exact version, even if the last 50 messages were alerts."""
+    r, d, b = formal_reports.c, links.c, batches.c
+    row = conn.execute(select(r.trade_date, r.latest_version, d.decision, d.batch_id,
+                              b.status, b.last_error, b.attempts)
+        .select_from(formal_reports.outerjoin(links, and_(d.trade_date == r.trade_date,
+                     d.report_type == session, d.version == r.latest_version))
+                     .outerjoin(batches, b.id == d.batch_id))
+        .where(r.report_type == storage_key(session))
+        .order_by(r.trade_date.desc(), d.id.desc()).limit(1)).first()
+    if not row:
+        return None
+    return dict(trade_date=row.trade_date, version=row.latest_version,
+                status=row.status or ("unknown" if row.batch_id else row.decision or "unknown"),
+                attempts=row.attempts, last_error=row.last_error)
 
 
 def queue_report(conn, day, session, version, origin, *, retry=False):
