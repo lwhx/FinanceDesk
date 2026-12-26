@@ -315,3 +315,27 @@ def test_alert_channels_and_subscriptions_are_independent_of_plan(engine):
     assert status["future_missing"] == refresh["future_missing"] == ["2026-01-13"]
     store.update_notify(enabled=False)
     assert publications(engine, store.snapshot(), days=1, now=NOW)["alert_channels"] == []
+
+
+def test_cross_year_calendar_uses_site_date_and_known_closures(engine):
+    from test_serverchan_reports import worker
+    store = SettingsStore(engine, ConfigCrypto.from_raw(generate_master_key()), default_origin=ORIGIN)
+    m = worker(engine, store, lambda *_: None)
+    now = datetime(2026, 12, 1, 1, tzinfo=SH)
+    assert m.status(now.replace(month=9))["year_boundary"] is None
+    with engine.begin() as conn:
+        conn.execute(insert(calendar), [
+            {"trade_date": (now.date()+timedelta(days=i)).isoformat(), "is_open": i % 2}
+            for i in range(1, 15)])
+        conn.execute(insert(calendar), [
+            {"trade_date": f"2027-01-{i:02d}", "is_open": i % 2}
+            for i in range(1, 32) if i not in (1, 31)])
+    view = publications(engine, store.snapshot(), end_date=NOW.date(), days=1, now=now)
+    assert view["future_missing"] == []
+    assert view["year_boundary"] == m.status(now)["year_boundary"] == dict(
+        year=2027, start_date="2027-01-01", end_date="2027-01-31", missing=["2027-01-01", "2027-01-31"])
+    jan = datetime(2027, 1, 2, 0, 1, tzinfo=SH)
+    assert m.status(jan)["year_boundary"]["missing"] == ["2027-01-31"]
+    with engine.begin() as conn:
+        conn.execute(insert(calendar).values(trade_date="2027-01-31", is_open=0))
+    assert m.status(jan)["year_boundary"]["missing"] == []

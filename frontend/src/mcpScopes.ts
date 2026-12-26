@@ -22,3 +22,26 @@ const oauthErrors:Record<string,string> = {
 export function oauthErrorLabel(code:string) {
   return Object.hasOwn(oauthErrors, code) ? oauthErrors[code] : '其他授权错误'
 }
+
+export interface McpTool { name:string; scopes:string[]; parameters:string[] }
+
+// The catalog is authoritative for compound requirements. Never combine grants,
+// use the defaults for a missing scope list, or treat an unknown tool as public.
+export function compareGrant(tools:McpTool[], scopes?:string[]) {
+  if (!tools.length || !scopes?.length || tools.some(tool=>!tool.scopes?.length)) return
+  const granted = new Set(scopes)
+  const matched:string[] = []
+  const gaps = new Map<string, { missing:string[]; tools:string[] }>()
+  for (const tool of tools) {
+    const missing = tool.scopes.filter(s=>!granted.has(s)).sort()
+    if (!missing.length) {
+      matched.push(tool.name)
+      continue
+    }
+    const key = missing.join(' ')
+    const group = gaps.get(key) ?? { missing, tools:[] }
+    group.tools.push(tool.name)
+    gaps.set(key,group)
+  }
+  return { matched, gaps:[...gaps.values()] }
+}

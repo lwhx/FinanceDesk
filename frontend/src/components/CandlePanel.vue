@@ -12,10 +12,11 @@ import {quoteContext} from '../financeFormat'
 import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 interface Bar {field_sources?:Record<string,FieldSource>;open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
-interface Row {trade_date:string;bar:Bar|null}
+interface Row {trade_date:string;bar:Bar|null;volume_sources?:FieldSource[]}
 const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
+const volumeConflicts=ref<string[]>([])
 const el=ref<HTMLDivElement>(),active=ref<number|null>(null)
 let instance:echarts.ECharts|undefined,observer:ResizeObserver|undefined,seq=0
 const available=computed(()=>rows.value.filter(x=>x.bar))
@@ -39,12 +40,12 @@ function paint(){
 }
 async function load(){
   const id=++seq
-  rows.value=[];active.value=null;error.value='';conflicts.value=[];busy.value=true
+  rows.value=[];active.value=null;error.value='';conflicts.value=[];volumeConflicts.value=[];busy.value=true
   try{
     const query=new URLSearchParams({market:props.stock.market,code:props.stock.code,limit:String(size.value),end_date:end.value})
-    const data=await api<{items:Row[];conflicts:string[]}>('/market/chart?'+query)
+    const data=await api<{items:Row[];conflicts:string[];volume_conflicts?:string[]}>('/market/chart?'+query)
     if(id!==seq)return
-    rows.value=data.items;conflicts.value=data.conflicts
+    rows.value=data.items;conflicts.value=data.conflicts;volumeConflicts.value=data.volume_conflicts??[]
   }catch{if(id===seq)error.value='日线加载失败，请检查日期。'}
   finally{if(id===seq){busy.value=false;await nextTick();paint()}}
 }
@@ -71,10 +72,12 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     </div>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <n-alert v-if="conflicts.length" type="warning">价格冲突已留空 {{conflicts.join('、')}}</n-alert>
+    <n-alert v-if="volumeConflicts.length" type="warning">成交量冲突已留空 {{volumeConflicts.join('、')}}。价格另行核对。</n-alert>
     <div v-if="selected" class="reading">
       <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :row="instrument" :value="selected.bar?.open"/></span>
       <span>高 <FinanceValue field="high" :row="instrument" :value="selected.bar?.high"/></span><span>低 <FinanceValue field="low" :row="instrument" :value="selected.bar?.low"/></span>
       <span>收 <FinanceValue field="close" :row="instrument" :value="selected.bar?.close"/></span>
+      <span>成交量 <FinanceValue field="volume" :value="selected.bar?.volume"/>{{ selected.bar?.volume!=null ? ' 股或份' : '' }}</span>
       <small>{{!selected.bar?'未取得':selected.bar.source==='report'?'盘后 V'+selected.bar.version:'补充日线'}}</small>
     </div>
     <div v-show="available.length" ref="el" class="candle" role="img" :aria-label="stock.code+' 日线图，详细价格可展开查看'"></div>
@@ -86,7 +89,10 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
           <td v-for="field in (['open','high','low','close'] as const)" :key="field"><FinanceValue :field="field" :row="instrument" :value="r.bar?.[field]"/></td>
           <td><FinanceValue field="volume" :value="r.bar?.volume"/></td>
           <td><details v-if="r.bar?.field_sources"><summary>按字段核对</summary>
-            <div class="source" v-for="(source,key) in r.bar.field_sources" :key="key">{{quoteLabels[key]||key}} · {{sourceLabel(source)}}</div>
+            <template v-for="(source,key) in r.bar.field_sources" :key="key">
+              <div v-if="key!=='volume'||!r.volume_sources" class="source">{{quoteLabels[key]||key}} · {{sourceLabel(source)}}</div>
+            </template>
+            <div v-for="(source,i) in r.volume_sources" :key="'volume'+i" class="source">成交量{{volumeConflicts.includes(r.trade_date)?'（冲突）':''}} · {{sourceLabel(source)}}</div>
           </details><span v-else>—</span></td></tr></tbody>
       </table></div></details>
   </n-card>

@@ -213,3 +213,21 @@ def test_expired_unclaimed_job_does_not_adopt_an_unrelated_publication(engine, w
     assert tasks.ScheduleWorker(web.app.state.ctx).tick(DUE+86400)
     assert row(engine).last_error == "schedule_expired" and row(engine).payload is None
     assert count(engine, versions) == count(engine, logs) == 1
+
+
+def test_schedule_targets_are_bound_to_confirmation_and_rechecked(engine, web, monkeypatch):
+    login(web)
+    args = {**draft(), "min_completeness": 100}
+    blocked = web.post(PATH+"/preview", json=args, headers=HEAD).json()
+    assert blocked["error_code"] == "quality_target_missed" and "confirmation" not in blocked
+    assert not count(engine, jobs)
+    accepted = preview(web, {**draft(), "min_verified": 1})
+    assert web.post(PATH, json={**accepted,"min_verified":0}, headers=HEAD).status_code == 409
+    assert web.post(PATH, json=accepted, headers=HEAD).is_success
+    seen = []
+    def record(*args, **kwargs):
+        seen.append(kwargs["targets"].min_verified)
+        return publish(*args, **kwargs)
+    monkeypatch.setattr(tasks,"publish",record)
+    tasks.ScheduleWorker(web.app.state.ctx).tick(DUE)
+    assert row(engine).status == "completed" and seen == [1]

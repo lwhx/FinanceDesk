@@ -11,7 +11,7 @@ md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 md.inline.ruler.before('emphasis', 'han-amount', (state, silent) => {
   const { src, pos, posMax } = state
   if (silent || !src.startsWith('**', pos) || src[pos - 1] === '*') return false
-  const match = /^\*\*([\p{Script=Han}a-zA-Zａ-ｚＡ-Ｚ\d０-９.．,，+＋−－%％¥￥()（）\/／~～–—±→、·：: -]{1,96})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 101)))
+  const match = /^\*\*([\p{Script=Han}a-zA-Zａ-ｚＡ-Ｚ\d０-９.．,，+＋−－%％¥￥()（）\/／~～–—±→、·：:|｜ -]{1,96})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 101)))
   if (!match || match[1].trim() !== match[1] || !/[\d０-９]/.test(match[1]) || /[:：][\/／]{2}/.test(match[1])) return false
   const end = pos + match[0].length
   if (!/\p{Script=Han}/u.test(src[pos - 1] || '') && !/\p{Script=Han}/u.test(src[end] || '')) return false
@@ -108,7 +108,7 @@ function sectionLabel(text: string) {
   const lead = text.split(/[|,]/,1)[0].replace(/[。:]$/, '').trim()
   if (/^(?:先|只需|仍需|暂时|暂不|继续|不再|建议|维持|还有待)/.test(lead)) return false
   const subject = lead.split(/[与和及、]/,1)[0]
-  return /^(?:你的|我的|当前|明日|今日|盘后|市场|个股)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界|附录|摘要|正文|展望|附注|涨跌停|资金面|消息面)$/.test(subject)
+  return /^(?:你的|我的|当前|明日|今日|盘后|市场|个股)?(?:持仓|仓位|风险|风险提醒|市场温度|市场概况|核心观点|重要公告|大盘|龙虎榜|资金流向|北向资金|南向资金|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界|附录|摘要|正文|展望|附注|涨跌停|资金面|消息面)$/.test(subject)
     || /^[\p{Script=Han}A-Za-z]{0,12}(?:复盘|提示|跟踪|追踪|观察|回顾|要点|表现|明细|汇总|轮动|情绪|分析|总结|回测|概览|总览|计划|策略|日历|说明|附录|清单|对照|来源|变化|验证|解读)$/u.test(subject)
 }
 

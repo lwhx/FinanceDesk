@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
-import { api, type Receipt } from '../api'
+import { api, type Receipt, validTargets } from '../api'
+import QualityTargets from './QualityTargets.vue'
 import { rejectionHints } from '../publications'
 import { fieldValue } from '../sections'
 import ReportQuality from './ReportQuality.vue'
@@ -9,6 +10,12 @@ import { sessionTitle, type MarketSession } from '../marketSessions'
 
 const props = defineProps<{ target?: {day:string;session:MarketSession} }>()
 
+const goals = ref({min_completeness:0, min_verified:0})
+function submit(action:'preview'|'import',report:unknown) {
+  const targeted=!!(goals.value.min_completeness || goals.value.min_verified)
+  return api<Receipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
+    targeted?{...goals.value,report}:report)
+}
 function targetQuery() {
   const t=props.target
   return t?'?'+new URLSearchParams({backfill:t.day+'/'+t.session}):''
@@ -24,6 +31,7 @@ function statusText(code:string) {
 }
 const problems: Record<string,string> = {
   ...rejectionHints,
+  quality_target_missed:'报告未达到本次投递目标，请核实缺少的内容与来源。',
   backfill_target_mismatch:'文件的交易日期或报告时段与所选目标不一致。',
   backfill_requires_first_version:'仅能补录首份正式报告，请核对最新归档状态。',
   schedule_slot_busy: '该时段已有待执行或运行中的预约。请等待完成，或先撤销未到期预约再补录。',
@@ -44,7 +52,7 @@ async function preflight(event:Event) {
   busy.value=true
   try {
     const report=JSON.parse(await file.text())
-    const result=await api<Receipt>('/reports/preview'+targetQuery(),report)
+    const result=await submit('preview',report)
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
       error.value='只能补入选定日期与时段的首份正式报告。请检查文件和当前归档状态。'
@@ -62,7 +70,7 @@ async function save() {
   if(!pending.value || busy.value) return
   busy.value=true
   try{
-    const result=await api<Receipt>('/reports/import'+targetQuery(),pending.value)
+    const result=await submit('import',pending.value)
     pending.value=undefined
     receipt.value=result
     if(result.success) emit('saved',result)
@@ -72,7 +80,9 @@ async function save() {
 }
 </script>
 <template>
-  <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy" @change="preflight"></label></div>
+  <QualityTargets v-model="goals" :busy="busy" @changed="reset"/>
+  <p v-if="!validTargets(goals)" role="alert">请将两项目标填写为 0 至 100 的整数。</p>
+  <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || !validTargets(goals)" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>
   <template v-if="receipt">
     <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}} · {{sessionTitle(receipt.report_type)}}</strong>

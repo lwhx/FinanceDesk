@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {activeIncidentGroups,errorLabel} from '../src/monitor.ts'
+import {publicationChecks,yearBoundaryWarning,planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -140,4 +141,46 @@ test('delivery advice distinguishes absent history, disabled subscriptions and p
   assert.match(deliveryAdvice('accepted'),/核对收件/)
   assert.match(deliveryAdvice('failed'),/核对该版本能否补发/)
   assert.match(deliveryAdvice('pending'),/额度/)
+})
+
+test('三时段自检区分当前计划、历史记录、告警和推送配置',()=>{
+  const ids=['pre_market','intraday','post_market']
+  const data={
+    today:'2026-12-25',
+    plans:Object.fromEntries(ids.map(id=>[id,{enabled:true,start_date:null}])),
+    rows:ids.map(report_type=>({...gap,trade_date:'2025-01-05',report_type,monitor_enabled:true,
+      planned:'09:00',deadline:'09:15',in_plan:false})),
+    report_sessions:ids,report_updates:true,serverchan_state:'configured',
+    alert_sessions:ids,alert_channels:['serverchan'],monitor_enabled:true,worker_running:true,
+    attempts_today:0,daily_limit:5,
+  }
+  assert.ok(publicationChecks(data).every(s=>s.planned && !s.issues.length))
+  data.plans.pre_market.start_date='2026-12-26'
+  data.report_sessions=['pre_market','post_market']
+  data.rows[1].monitor_enabled=false
+  data.rows[2].deadline='09:00'
+  data.alert_sessions=['pre_market']
+  const [pre,intraday,post]=publicationChecks(data)
+  assert.deepEqual(pre.issues,['计划外仍在检查缺报','计划外仍订阅报告'])
+  assert.deepEqual(intraday.issues,['计划内未订阅报告','未启用缺报检查'])
+  assert.match(post.issues.join('，'),/截止时间.*仅站内/)
+  data.alert_channels=[]
+  data.attempts_today=5
+  data.worker_running=false
+  assert.match(publicationChecks(data)[0].issues.join('，'),/额度.*无可用通道.*后台服务/)
+  assert.equal(data.plans.pre_market.enabled,true)
+})
+
+test('跨年提醒只列实际缺失日，完整或非窗口期不报警',()=>{
+  assert.equal(yearBoundaryWarning(null),'')
+  assert.equal(yearBoundaryWarning({year:2027,missing:[]}),'')
+  assert.match(yearBoundaryWarning({year:2027,missing:['2027-01-03','2027-01-10']}),/2027.*2 天.*2027-01-03/)
+})
+
+test('告警分类使用全部未恢复统计，旧版接口只统计可见的未恢复记录',()=>{
+  const incidents=[{state:'active',kind:'pre_market_missing'},{state:'resolved',kind:'calendar_missing'}]
+  const groups=activeIncidentGroups({incidents,active_by_kind:{report_missing:105,mcp_publish:1,other:1,calendar_missing:2}})
+  assert.deepEqual(groups.map(g=>[g.action,g.count]),[['publications',106],['calendar',2],['',1]])
+  assert.deepEqual(activeIncidentGroups({incidents}).map(g=>[g.action,g.count]),[['publications',1]])
+  assert.match(errorLabel('report_superseded'),/已受理.*旧版已停止重试/)
 })

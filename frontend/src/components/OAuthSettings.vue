@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NInput, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
 import McpScopePicker from './McpScopePicker.vue'
+import type { McpTool } from '../mcpScopes'
 import OAuthActivity from './OAuthActivity.vue'
 const revision = ref(0)
 
@@ -14,7 +15,7 @@ interface Registration {
   scope: string
   redirect_uri: string
 }
-const props = defineProps<{ enabled: boolean }>()
+const props = defineProps<{ enabled: boolean; tools:McpTool[] }>()
 const endpoint = '/settings/mcp/oauth'
 const config = ref<Registration>()
 const scopes = ref<string[]>([])
@@ -138,7 +139,7 @@ onMounted(load)
       </template>
     </div>
   </n-card>
-  <OAuthActivity :key="revision"/>
+  <OAuthActivity :key="revision" :tools="tools" :active="config?.active"/>
 </template>
 
 <style scoped>

@@ -2,7 +2,8 @@
 import { stamp as siteStamp } from '../time'
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
-import { api, ApiError, type Receipt } from '../api'
+import QualityTargets from './QualityTargets.vue'
+import { api, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
 import { sessionTitle, type MarketSession } from '../marketSessions'
 import ReportQuality from './ReportQuality.vue'
 
@@ -12,13 +13,14 @@ interface Job {
   last_error:string|null; version:number|null
 }
 type List = { timezone:string; items:Job[]; more:boolean; now:number }
-type Draft = { timezone:string; report:unknown; run_at:string }
+type Draft = PublicationTargets & { timezone:string; report:unknown; run_at:string }
 type Preview = Receipt & { run_at:number; confirmation:string; timezone:string }
 const emit = defineEmits<{ changed:[] }>()
 const path = '/scheduled-reports'
 const result = shallowRef<List>()
 const page = ref(0)
 const busy = ref(false)
+const goals = ref({min_completeness:0,min_verified:0})
 const loading = ref(false)
 const file = shallowRef<File>()
 const runAt = ref('')
@@ -31,6 +33,7 @@ const labels:Record<string,string> = {
   duplicate:'内容已存在，沿用原版本', created:'新建', updated:'修订',
 }
 const errors:Record<string,string> = {
+  quality_target_missed:'未达到已设定的质量目标，请核对模块和来源。',
   invalid_schedule_time:'时间不存在或有时区歧义，请另选时间。',
   schedule_out_of_range:'请使用站点时区，选择未来 7 天内的时间。',
   schedule_before_generation:'不能在报告生成时间之前发布。',
@@ -102,14 +105,15 @@ async function preview() {
   invalidate()
   busy.value=true
   try {
-    const draft:Draft={timezone:result.value.timezone,run_at:runAt.value,report:JSON.parse(await file.value.text())}
+    const draft:Draft={...goals.value,timezone:result.value.timezone,run_at:runAt.value,report:JSON.parse(await file.value.text())}
     const receipt=await api<Preview>(path+'/preview',draft)
+    if (!receipt.success) error.value=errors[receipt.error_code||''] || '预约预检未通过'
     review.value={draft,receipt}
   } catch(e) { error.value=message(e) }
   finally { busy.value=false }
 }
 async function schedule() {
-  if(!review.value || busy.value) return
+  if(!review.value?.receipt.success || busy.value) return
   busy.value=true
   error.value=''
   try {
@@ -142,6 +146,8 @@ async function cancel(job:Job) {
     <p class="muted small">仅发布你确认的单份正式报告。稿件交易日不得晚于北京时间今天。系统不会采集行情或生成报告。服务重启后仅在预约当天补跑，归档通知沿用现有订阅。</p>
     <n-alert v-if="listError" type="error">{{ listError }}</n-alert>
     <template v-if="result">
+      <QualityTargets v-model="goals" :busy="busy" @changed="invalidate"/>
+      <p v-if="!validTargets(goals)" role="alert">请将两项目标填写为 0 至 100 的整数。</p>
       <div class="line">
         <label>发布时间（{{ result.timezone }}，未来 7 天内）
           <input v-model="runAt" type="datetime-local" :disabled="busy" @input="invalidate">
@@ -149,17 +155,17 @@ async function cancel(job:Job) {
         <label>正式报告 JSON
           <input type="file" accept=".json,application/json" :disabled="busy" @change="pick">
         </label>
-        <n-button size="small" :disabled="busy || !runAt || !file" @click="preview">预检预约</n-button>
+        <n-button size="small" :disabled="busy || !runAt || !file || !validTargets(goals)" @click="preview">预检预约</n-button>
       </div>
       <p v-if="file" class="small">{{file.name}}</p>
       <n-alert v-if="error" type="error">{{error}}</n-alert>
       <n-alert v-if="notice" type="success">{{notice}}</n-alert>
       <section v-if="review" class="review">
-        <strong>{{review.receipt.trade_date}} · {{sessionTitle(review.receipt.report_type)}} · 预计{{labels[review.receipt.projected_status || '']}} V{{review.receipt.version}}</strong>
-        <p>将于 {{stamp(review.receipt.run_at,review.receipt.timezone)}}（{{review.receipt.timezone}}）尝试正式归档。到时重新检查交易日和版本，冲突时停止。</p>
+        <strong v-if="review.receipt.success">{{review.receipt.trade_date}} · {{sessionTitle(review.receipt.report_type)}} · 预计{{labels[review.receipt.projected_status || '']}} V{{review.receipt.version}}</strong>
+        <p v-if="review.receipt.success">将于 {{stamp(review.receipt.run_at,review.receipt.timezone)}}（{{review.receipt.timezone}}）尝试正式归档。到时重新检查交易日和版本，冲突时停止。</p>
         <ReportQuality :quality="review.receipt.quality"/>
         <div class="line">
-          <n-button size="small" type="primary" :loading="busy" @click="schedule">确认定时发布</n-button>
+          <n-button v-if="review.receipt.success" size="small" type="primary" :loading="busy" @click="schedule">确认定时发布</n-button>
           <n-button size="small" :disabled="busy" @click="invalidate">取消预检</n-button>
         </div>
       </section>

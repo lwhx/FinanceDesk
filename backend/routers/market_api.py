@@ -1,13 +1,15 @@
 """Authenticated Web access to the same data used for MCP verification."""
 from datetime import date, datetime, timedelta
-from pydantic import Field
-from ..schemas import SH
+from pydantic import Field, StrictBool
+from ..schemas import SH, StrictModel
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from typing import Annotated
 from sqlalchemy import select, func
 
-from ..db import calendar_sources, market_daily
-from ..market_batches import CalendarBatch, calendar_gaps
+from ..db import calendar_sources, market_daily, market_tasks
+from ..market_tasks import describe, progress, save_scope
+from ..market_batches import BackfillPlan, CalendarBatch, calendar_gaps
 from ..market_data import Symbol, chart, coverage_gaps, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -79,3 +81,43 @@ def gap_list(q: GapQuery = Query(), ctx: AppContext = Depends(get_ctx)):
         conn.exec_driver_sql("BEGIN")
         return coverage_gaps(conn, Symbol(market=q.market, code=q.code),
                              q.start_date, q.end_date, datetime.now(SH))
+
+
+@router.post("/tasks", dependencies=[Depends(browser_write)])
+def add_task(scope: BackfillPlan, ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        return save_scope(conn, scope)
+
+
+@router.get("/tasks")
+def tasks(archived: bool = False, offset: int = Query(0, ge=0, le=2147483647),
+          ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        rows = conn.execute(select(market_tasks).where(market_tasks.c.archived == int(archived))
+                            .order_by(market_tasks.c.id.desc()).offset(offset).limit(11)).all()
+        return {"items": [describe(r) for r in rows[:10]], "more": len(rows) > 10}
+
+
+TaskId = Annotated[int, Path(ge=1, le=9223372036854775807)]
+
+
+@router.get("/tasks/{task_id}")
+def task_status(task_id: TaskId, ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return progress(conn, task_id)
+
+
+class TaskState(StrictModel):
+    archived: StrictBool
+
+
+@router.put("/tasks/{task_id}", dependencies=[Depends(browser_write)])
+def set_task_status(task_id: TaskId, state: TaskState, ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.begin() as conn:
+        result = conn.execute(market_tasks.update().where(
+            market_tasks.c.id == task_id).values(archived=int(state.archived)))
+        if not result.rowcount:
+            raise HTTPException(404, "task_missing")
+        return {"id": task_id, "archived": state.archived}

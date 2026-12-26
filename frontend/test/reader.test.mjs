@@ -215,3 +215,26 @@ test('显式披露时间和结论不拆分章节，保留原有标题与连续�
   assert.ok(html.includes('<h3>披露时间：12 月 24 日 16:00</h3>'))
   assert.ok(html.includes('<h4>今日结论｜等待确认</h4>'))
 })
+
+test('旧版复盘短标题完整进目录，披露行和加粗结论保留在正文', async () => {
+  const titles = ['市场概况','核心观点','资金追踪','重要公告','风险提醒','北向资金']
+  const prose = ['市场概况良好','核心观点未变','继续追踪','披露时间｜18:20','风险仍在','北向资金回流']
+  const source = titles.map((name,i) => '**'+name+'**\n**'+prose[i]+'**').join('\n')
+  const view = parseReport(source,'复盘','legacy')
+  assert.deepEqual(view.chapters.map(c=>c.text), titles)
+  assert.equal(view.chapters[4].tone,'risk')
+  const html = await render(view.body)
+  for (const text of prose) assert.ok(html.includes('<strong>'+text+'</strong>'))
+})
+
+test('全角和半角竖线连接的涨跌幅按原字形加粗，保护代码和表格', async () => {
+  const samples = ['－2.68%｜－3.21%','－２．６８％ | ＋１％']
+  const source = samples.map(v=>'收盘**'+v+'**后').join('，')
+  for (const html of [await render(inlineText(source)),await render(parseReport(source,'复盘','m').body)]) {
+    for (const v of samples) assert.ok(html.includes('收盘<strong>'+v+'</strong>后'))
+  }
+  assert.ok((await render(inlineText('`'+source+'`'))).includes('<code>'+source+'</code>'))
+  const html = await render(parseReport('|市场|变动|\n|---|---|\n|沪|收盘**－2.68%｜－3.21%**后|','复盘','t').body)
+  assert.equal(html.match(/<td>/g)?.length,2)
+  assert.match(html, /收盘<strong>－2.68%｜－3.21%<\/strong>后/)
+})

@@ -101,18 +101,18 @@ def calendar_gaps(conn, start, end):
             if (key := (start + timedelta(days=i)).isoformat()) not in known]
 
 
-def plan(conn, q, *, include_portfolio):
-    now = datetime.now(SH)
+def plan(conn, q, *, include_portfolio, now=None):
+    now = now or datetime.now(SH)
     missing = calendar_gaps(conn, q.start_date, q.end_date)
     symbols = []
     for s in q.symbols:
         row = coverage_gaps(conn, s, q.start_date, q.end_date, now, include_portfolio=include_portfolio)
         items = row.pop("items")
-        for reason in ("close_missing", "ohlc_missing", "price_conflict"):
+        for reason in ("close_missing", "ohlc_missing", "price_conflict", "volume_conflict"):
             row[reason] = [item["trade_date"] for item in items if item["reason"] == reason]
         symbols.append(row)
     needed = sum(len(r["close_missing"]) + len(r["ohlc_missing"]) for r in symbols)
-    conflicts = sum(len(r["price_conflict"]) for r in symbols)
+    conflicts = sum(len(set(r["price_conflict"]).union(r["volume_conflict"])) for r in symbols)
     return {"calendar_missing": missing, "symbols": symbols, "quotes_needed": needed,
             "conflicts": conflicts, "max_bars_per_batch": 2000,
             "next_step": "sync_trading_calendar" if missing else "sync_price_history" if needed

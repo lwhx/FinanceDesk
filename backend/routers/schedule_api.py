@@ -6,14 +6,15 @@ from sqlalchemy import select, update
 from .. import scheduled_reports as scheduler
 from ..db import scheduled_reports as jobs
 from ..portfolio import LedgerError
-from ..schemas import DailyReport, StrictModel
+from ..schemas import DailyReport
+from ..quality_targets import Targets
 from .deps import AppContext, browser_write, get_ctx, require_session
 
 router = APIRouter(prefix="/api/v1/scheduled-reports", dependencies=[Depends(require_session)])
 writes = [Depends(browser_write)]
 
 
-class SchedulePreview(StrictModel):
+class SchedulePreview(Targets):
     report: DailyReport
     run_at: str = Field(min_length=16, max_length=25)
     timezone: str = Field(min_length=1, max_length=64)

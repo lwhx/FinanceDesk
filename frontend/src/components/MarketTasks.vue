@@ -1,0 +1,217 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { NAlert, NButton, NCard } from 'naive-ui'
+import { api, apiPut } from '../api'
+import { beijingToday } from '../portfolio'
+import { stamp } from '../time'
+import {
+  repairTask, taskIssues, taskReasons, taskScope, taskStep,
+  type SavedTask, type TaskProgress, type TaskScope,
+} from '../marketRepair'
+
+const emit=defineEmits<{import:[]}>()
+const path='/market/tasks'
+const today=beijingToday()
+const start=ref(new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10))
+const end=ref(today), input=ref('')
+const busy=ref(false), error=ref(''), notice=ref(''), copyNotice=ref('')
+const archived=ref(false), page=ref(0), more=ref(false), tasks=ref<SavedTask[]>([])
+const selected=ref(0), detail=shallowRef<TaskProgress>()
+const symbol=ref(''), day=ref(''), reason=ref<keyof typeof taskReasons|''>('')
+const issuePage=ref(0), limit=20
+const issues=computed(()=>detail.value?taskIssues(detail.value):[])
+const dates=computed(()=>[...new Set(issues.value.map(x=>x.day))])
+const filtered=computed(()=>issues.value.filter(x=>
+  (!symbol.value||!x.symbol||symbol.value===x.symbol)
+  &&(!day.value||x.day===day.value)&&(!reason.value||x.reasons.includes(reason.value))))
+const visible=computed(()=>filtered.value.slice(issuePage.value*limit,(issuePage.value+1)*limit))
+const prompt=computed(()=>detail.value?repairTask(detail.value):'')
+watch([symbol,day,reason],()=>{issuePage.value=0})
+function resetFilters(){
+  symbol.value='';day.value='';reason.value='';issuePage.value=0
+}
+
+async function run(action:()=>Promise<void>){
+  if(busy.value)return
+  busy.value=true;error.value='';notice.value='';copyNotice.value=''
+  try{await action()}
+  catch(e){
+    const code=e instanceof Error?e.message:''
+    error.value=code==='task_missing'?'任务已不存在，请刷新列表。'
+      :['invalid_range','validation_failed'].includes(code)?'请核对日期和证券代码。'
+      :'任务操作失败，请刷新后核对结果。重复提交同一范围不会新建任务。'
+  }finally{busy.value=false}
+}
+
+async function readList(state:boolean,index:number){
+  archived.value=state;page.value=index;more.value=false;tasks.value=[]
+  const data=await api<{items:SavedTask[];more:boolean}>(path+'?archived='+state+'&offset='+index*10)
+  tasks.value=data.items;more.value=data.more
+}
+
+function browse(state:boolean,index:number){
+  return run(async()=>{
+    detail.value=undefined;selected.value=0
+    await readList(state,index)
+  })
+}
+
+async function readProgress(id:number,relist=false){
+  selected.value=id;detail.value=undefined;resetFilters()
+  const result=await api<TaskProgress>(path+'/'+id)
+  detail.value=result
+  if(relist||result.archived!==archived.value)await readList(result.archived,0)
+}
+
+function create(){
+  let scope:TaskScope
+  try{scope=taskScope(input.value,start.value,end.value,today)}
+  catch(e){error.value=(e as Error).message;notice.value='';return}
+  return run(async()=>{
+    const saved=await api<{id:number;existing:boolean}>(path,scope)
+    notice.value=saved.existing?'相同范围已保存，沿用任务 #'+saved.id+'。':'已创建任务 #'+saved.id+'。'
+    await readProgress(saved.id,true)
+  })
+}
+
+function archive(task:TaskProgress){
+  return run(async()=>{
+    const saved=await apiPut<{id:number;archived:boolean}>(path+'/'+task.id,{archived:!task.archived})
+    notice.value='任务 #'+saved.id+(saved.archived?' 已归档，可随时恢复。':' 已恢复跟踪。')
+    await readProgress(saved.id,true)
+  })
+}
+
+async function copy(){
+  const current=detail.value
+  try{
+    await navigator.clipboard.writeText(prompt.value)
+    if(current===detail.value)copyNotice.value='已复制任务指引。'
+  }catch{
+    if(current===detail.value)copyNotice.value='无法访问剪贴板，请选中下方指引手动复制。'
+  }
+}
+onMounted(()=>void browse(false,0))
+</script>
+
+<template>
+  <n-card size="small" class="panel" title="历史行情补全任务">
+    <p class="muted small">保存查询范围，刷新进度时按本地归档重算。每个任务可跟踪 1 至 20 只证券、最多 366 个自然日，不会自动下载或写入行情。</p>
+    <form class="row" @submit.prevent="create">
+      <label class="codes">证券代码
+        <input v-model="input" placeholder="SH588710 SZ000823" :disabled="busy" maxlength="500" required>
+      </label>
+      <label>起始日 <input v-model="start" type="date" min="1990-01-01" :max="today" :disabled="busy" required></label>
+      <label>截止日 <input v-model="end" type="date" min="1990-01-01" :max="today" :disabled="busy" required></label>
+      <n-button size="small" type="primary" attr-type="submit" :disabled="busy">创建补全任务</n-button>
+    </form>
+    <div class="row list">
+      <select aria-label="任务状态" :value="String(archived)" :disabled="busy"
+        @change="browse(($event.target as HTMLSelectElement).value==='true',0)">
+        <option value="false">跟踪中</option><option value="true">已归档</option>
+      </select>
+      <select class="codes" aria-label="查看补全任务" :value="selected" :disabled="busy||!tasks.length"
+        @change="run(()=>readProgress(Number(($event.target as HTMLSelectElement).value)))">
+        <option value="0" disabled>{{tasks.length?'选择任务查看进度':busy?'正在读取任务':'本页暂无任务'}}</option>
+        <option v-if="selected&&!tasks.some(t=>t.id===selected)" :value="selected" disabled>当前查看 #{{selected}} · 不在本页</option>
+        <option v-for="t in tasks" :key="t.id" :value="t.id">#{{t.id}} · {{t.start_date}} 至 {{t.end_date}} · {{t.symbols.map(s=>s.market+s.code).join('、')}}</option>
+      </select>
+      <n-button size="tiny" :disabled="busy||!page" @click="browse(archived,page-1)">上一页</n-button>
+      <span class="small">第 {{page+1}} 页</span>
+      <n-button size="tiny" :disabled="busy||!more" @click="browse(archived,page+1)">下一页</n-button>
+      <n-button size="tiny" :disabled="busy" @click="browse(archived,page)">刷新列表</n-button>
+    </div>
+    <p v-if="notice" role="status">{{notice}}</p>
+    <n-alert v-if="error" type="error">{{error}}</n-alert>
+    <div v-if="selected" class="row">
+      <strong>任务 #{{selected}}</strong>
+      <template v-if="detail">
+        <span>{{detail.start_date}} 至 {{detail.end_date}} · {{detail.archived?'已归档':'跟踪中'}}</span>
+        <span class="small muted">{{stamp(detail.created_at)}} 创建（北京时间）</span>
+      </template>
+      <n-button size="small" :loading="busy" @click="run(()=>readProgress(selected))">刷新进度</n-button>
+      <n-button v-if="detail" size="small" :disabled="busy" @click="archive(detail)">{{detail.archived?'恢复跟踪':'归档任务'}}</n-button>
+    </div>
+    <template v-if="detail">
+      <div class="row summary" aria-live="polite">
+        <strong>{{taskStep(detail)}}</strong>
+        <span>未知日历 {{detail.calendar_missing.length}} 天</span>
+        <span>开高低收齐全 {{detail.complete}} / {{detail.total}} 条</span>
+        <span>待补 {{detail.quotes_needed}} 条</span>
+        <span>量价冲突 {{detail.conflicts}} 条</span>
+      </div>
+      <p class="muted small">每只证券每个已收盘交易日计一条。成交量冲突可能与价格缺口重叠，开高低收齐全时仍需复核冲突。<strong v-if="detail.waiting">今日尚未收盘，收盘后请刷新。</strong></p>
+      <div class="row symbols" aria-label="按证券筛选开高低收缺口和冲突">
+        <button :aria-pressed="!symbol" @click="symbol=''">全部证券</button>
+        <button v-for="s in detail.symbols" :key="s.market+s.code" :aria-pressed="symbol===s.market+s.code"
+          @click="symbol=s.market+s.code">{{s.market}}{{s.code}} · {{s.complete}} / {{s.sessions}}</button>
+      </div>
+      <template v-if="issues.length">
+        <div class="row">
+          <select v-model="day" aria-label="缺口或冲突日期">
+            <option value="">全部日期</option><option v-for="d in dates" :key="d">{{d}}</option>
+          </select>
+          <select v-model="reason" aria-label="缺口或冲突类别">
+            <option value="">全部类别</option><option v-for="(name,key) in taskReasons" :key="key" :value="key">{{name}}</option>
+          </select>
+          <span class="small">共 {{filtered.length}} 行 · 未知日历对全部证券生效</span>
+          <n-button size="tiny" @click="resetFilters">重置筛选</n-button>
+        </div>
+        <div v-if="visible.length" class="table-scroll issues">
+          <table>
+            <thead><tr><th>日期</th><th>证券</th><th>待核对</th></tr></thead>
+            <tbody><tr v-for="item in visible" :key="item.day+item.symbol">
+              <td><button class="text-link" @click="day=item.day">{{item.day}}</button></td>
+              <td><button v-if="item.symbol" class="text-link" @click="symbol=item.symbol">{{item.symbol}}</button><span v-else>全部证券</span></td>
+              <td>{{item.reasons.map(r=>taskReasons[r]).join('、')}}</td>
+            </tr></tbody>
+          </table>
+        </div>
+        <p v-else class="muted">当前筛选下没有待核对项。</p>
+        <div v-if="filtered.length>limit" class="row">
+          <n-button size="tiny" :disabled="!issuePage" @click="issuePage--">上一组</n-button>
+          <span>第 {{issuePage+1}} / {{Math.ceil(filtered.length/limit)}} 组</span>
+          <n-button size="tiny" :disabled="(issuePage+1)*limit>=filtered.length" @click="issuePage++">下一组</n-button>
+        </div>
+        <p class="muted small">先核对日历、上市和停牌状态。价格冲突请对照归档与补充行情，成交量冲突请核对股、份、手的换算。保留无法核实的缺口，不补零或覆盖原值。</p>
+        <details>
+          <summary>复制 MCP 补全任务指引</summary>
+          <p>指引包含整个任务的日期和证券代码，不受上方筛选影响。请发给已连接 FinanceDesk 和行情数据源的客户端。查询需要 market.read 和 research.read，补录还需 market.sync，保存前逐批确认。</p>
+          <textarea aria-label="多证券 MCP 补全任务" readonly rows="5" :value="prompt" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
+          <div class="row">
+            <n-button size="small" @click="copy">复制指引</n-button><span role="status">{{copyNotice}}</span>
+          </div>
+        </details>
+        <n-button size="small" @click="emit('import')">预览补全文件</n-button>
+      </template>
+    </template>
+  </n-card>
+</template>
+
+<style scoped>
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0;min-width:0}
+.codes{flex:1 1 210px;min-width:0}
+label{display:flex;align-items:center;gap:6px;max-width:100%;white-space:nowrap}
+.codes input{flex:1;min-width:0}
+input,select,textarea,.symbols button{min-width:0;max-width:100%;padding:5px 7px;border:1px solid var(--border);border-radius:6px;color:inherit;background:var(--bg);font:inherit}
+.list{border-top:1px solid var(--border);padding-top:10px}
+.summary{background:var(--bg);padding:10px;border-radius:6px;gap:6px 18px}
+.summary strong{color:var(--accent)}
+.symbols button{font-size:13px;line-height:1.45}
+.symbols button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
+.issues{max-height:270px}
+th,td{padding:7px 8px}
+th{position:sticky;top:0;background:var(--bg)}
+td:first-child,td:nth-child(2){width:115px;white-space:nowrap}
+summary{cursor:pointer;color:var(--accent)}
+details,p{overflow-wrap:anywhere;margin:8px 0}
+textarea{width:100%;resize:vertical;font-size:13px}
+@media(max-width:620px){
+  .codes{flex-basis:100%}
+  label{flex-wrap:wrap;gap:3px}
+  .row{gap:7px}
+  th,td{padding:6px 4px;min-width:58px}
+  td:first-child,td:nth-child(2){width:auto}
+  .symbols button{min-height:34px}
+}
+</style>

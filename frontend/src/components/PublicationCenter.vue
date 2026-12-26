@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, ApiError } from '../api'
+import CalendarWarnings from './CalendarWarnings.vue'
 import PublicationPlans from './PublicationPlans.vue'
 import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, gapSummary, deliveryAdvice, subscriptionWarning, calendarWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
+  groupDays, gapSummary, deliveryAdvice, subscriptionWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
   retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
@@ -15,7 +16,7 @@ const emit = defineEmits<{
   open: [day:string, version:number, session:MarketSession]
   backfill: [day:string, session:MarketSession]
   notifications: []
-  calendar: []
+  calendar: [year?:number]
   monitor: []
   migration: []
 }>()
@@ -187,13 +188,7 @@ async function retry(row:Slot) {
           <p v-if="data.attempts_today>=data.daily_limit" class="warn">本地额度已用完，重置后才可继续请求。</p>
         </section>
       </div>
-      <n-alert v-if="data.future_missing.length" type="warning" class="calendar">
-        <div class="line">
-          <strong>{{calendarWarning(data.future_missing)}}</strong>
-          <n-button size="small" @click="emit('calendar')">前往日历维护</n-button>
-        </div>
-        <details><summary>查看缺少的日期</summary><p>{{data.future_missing.join('、')}}</p></details>
-      </n-alert>
+      <CalendarWarnings :future="data.future_missing" :boundary="data.year_boundary" @calendar="year=>emit('calendar',year)" />
       <p class="muted small">选择时段查看预约、提交、入库和各版本通知。超期未归档的交易日时段按当前计划范围分为计划内缺报与历史空档。告警开关不改变统计，时间表不代表外部任务已执行。</p>
       <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的计划内缺报。':'当前范围内暂无记录。'}}</div>
       <div v-else class="calendar-grid">
@@ -304,10 +299,7 @@ async function retry(row:Slot) {
 .numbers strong{display:block;font-size:21px}
 .summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:12px}
 .summary section{border-left:3px solid var(--accent);padding-left:12px}
-.calendar{margin-bottom:10px}
-.calendar details{margin-top:6px}
-.calendar summary,.warn{color:#a44826}
-.calendar summary{cursor:pointer}
+.warn{color:#a44826}
 .grid{grid-template-columns:minmax(112px,0.75fr) repeat(3,minmax(0,1fr));margin:6px 0}
 .columns{text-align:center;padding:8px 0;color:var(--muted)}
 .columns span{text-align:left}
@@ -320,7 +312,7 @@ async function retry(row:Slot) {
 .slot.issue,.slot.overdue{background:color-mix(in srgb,#eb8735 10%,var(--panel));color:#945116}
 .slot.overdue{color:#ad352c}
 .dark .slot.overdue,.dark .warn{color:#ffa598}
-.dark .calendar summary,.dark .slot.issue{color:#ffc285}
+.dark .slot.issue{color:#ffc285}
 .slot:hover,.slot[aria-expanded=true]{border-color:var(--accent)}
 .slot[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--accent)}
 .trace{padding:14px;border:1px solid var(--border);border-radius:8px;margin-bottom:12px}

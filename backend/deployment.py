@@ -5,10 +5,11 @@ from pathlib import Path
 import re
 import time
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 
 from . import __version__
-from .db import backup_runs, legacy_tests
+from .db import backup_runs, legacy_tests, market_tasks, monitor_incidents
+from .webdav_backup import SCHEMA_REVISIONS
 
 STALE_AFTER_DAYS = 7
 
@@ -37,6 +38,14 @@ def maintenance(ctx, now=None):
     stamp = int(time.time()) if now is None else now
     enabled, cfg, _ = ctx.backup_manager.snapshot_runtime()
     with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        db = inspect(conn)
+        schema = conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all() if db.has_table("alembic_version") else []
+        expected = SCHEMA_REVISIONS[-1][0]
+        tasks = conn.scalar(select(func.count()).select_from(market_tasks).where(
+            market_tasks.c.archived == 0)) if db.has_table("market_tasks") else None
+        active = dict(conn.execute(select(monitor_incidents.c.kind, func.count()).where(
+            monitor_incidents.c.state == "active").group_by(monitor_incidents.c.kind)).all())
         last = conn.scalar(select(func.max(backup_runs.c.finished_at)).where(
             backup_runs.c.status == "success"))
         days, records, first = conn.execute(select(
@@ -44,6 +53,9 @@ def maintenance(ctx, now=None):
             func.min(legacy_tests.c.trade_date))).one()
     age = (stamp - last) // 86400 if last is not None else None
     return {
+        "acceptance": {"checked_at": stamp, "schema_expected": expected,
+                       "schema_current": schema == [expected] and tasks is not None,
+                       "active_by_kind": active, "open_tasks": tasks},
         "pending_tests": {"days": days, "versions": records, "first": first},
         "backup": {"enabled": enabled, "configured": cfg is not None, "last_success": last,
                    "age_days": age, "stale_after_days": STALE_AFTER_DAYS,

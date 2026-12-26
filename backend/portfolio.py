@@ -17,7 +17,7 @@ from sqlalchemy import and_, insert, select, update
 from .db import trades, calendar, market_daily
 from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
-from .report_values import RowEvidence
+from .report_values import RowEvidence, closing_sources, report_volume
 
 CENT = Decimal("0.01")
 PRICE = Decimal("0.0001")
@@ -293,12 +293,15 @@ def candle_problem(row):
 
 def report_quotes(payload, day, explain=None):
     """Yield only eligible rows, shared by the chart, preflight and valuation."""
+    if payload.get("report_type", "daily_market") not in ("post_market", "daily_market"):
+        return
+    close_ids = closing_sources(payload, day)
     for section in ("stock_daily", "portfolio_snapshot"):
         evidence = RowEvidence(payload, section, day)
         if explain is None and evidence.status not in ("verified", "partial"):
             continue
         for index, row in enumerate(payload.get(section, [])):
-            problems = evidence.problems(row)
+            problems = evidence.problems(row, close_ids=close_ids)
             if not valid_symbol(row):
                 problems.append("invalid_symbol")
             if row.get("price_basis") != "unadjusted":
@@ -317,6 +320,12 @@ def report_quotes(payload, day, explain=None):
             values = {"close": format(price, ".4f")}
             if section == "stock_daily" and row.get("open") is not None:
                 values.update({k: format(Decimal(str(row[k])), ".4f") for k in PRICE_FIELDS[:3]})
+            if section == "stock_daily":
+                volume, issue = report_volume(row)
+                if issue and explain:
+                    explain(section, index, *issue)
+                if volume is not None:
+                    values["volume"] = volume
             yield section, index, (row["market"], row["code"]), values
 
 
@@ -327,7 +336,7 @@ def closes(payload, day, *, explain=None, supplements=None):
         return prices
     accepted = []
     supplement_clashes = set()
-    candle_values = {}
+    candle_values, volumes = {}, {}
     for section, index, key, values in report_quotes(payload, day, explain):
         prices.setdefault(key, set()).add(Decimal(values["close"]))
         if explain:
@@ -336,10 +345,14 @@ def closes(payload, day, *, explain=None, supplements=None):
                 candles = candle_values.setdefault(key, {k: set() for k in PRICE_FIELDS[:3]})
                 for k in candles:
                     candles[k].add(values[k])
+            if "volume" in values:
+                volumes.setdefault(key, set()).add(values["volume"])
             extra = supplements.get(key) if supplements else None
             if extra:
-                fields = [k for k in values if extra[k] is not None and values[k] != extra[k]]
+                fields = [k for k in values if extra.get(k) is not None and values[k] != extra[k]]
                 if fields:
+                    if "volume" in fields and payload[section][index].get("volume") is None:
+                        fields[fields.index("volume")] = "volume_shares"
                     explain(section, index, "supplement_conflict", " / ".join(fields))
                     if "close" in fields:
                         supplement_clashes.add(key)
@@ -347,6 +360,9 @@ def closes(payload, day, *, explain=None, supplements=None):
     for section, index, key, values in accepted:
         if len(prices[key]) > 1:
             explain(section, index, "conflict")
+        if "volume" in values and len(volumes[key]) > 1:
+            field = "volume" if payload[section][index].get("volume") is not None else "volume_shares"
+            explain(section, index, "volume_conflict", field)
         if "open" in values:
             conflicts = [k for k, readings in candle_values[key].items() if len(readings) > 1]
             if conflicts:

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { scopeLabel, oauthErrorLabel } from '../mcpScopes'
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { scopeLabel, oauthErrorLabel, compareGrant, type McpTool } from '../mcpScopes'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { stamp } from '../monitor'
@@ -16,12 +16,14 @@ interface Activity {
   server_time:number; refresh_count:number; failure_count:number
   consecutive_failures:number; expired:boolean; expiring:boolean; expiring_count:number
 }
+const props=defineProps<{tools:McpTool[];active?:boolean}>()
 const url='/settings/mcp/oauth'
 const data=ref<Activity>()
 const now=ref(0)
 const busy=ref(false)
 const error=ref('')
-let timer:number, sync:number
+const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, comparison:compareGrant(props.tools,g.scopes)}))??[])
+let timer:number, sync:number, clockOffset=0
 const names:Record<string,string>={
   configured:'生成密钥',disabled:'停用',issued:'授权发放',refreshed:'刷新成功',
   refresh_failed:'刷新失败',revoked:'已撤销',expired:'刷新过期',access:'最近访问',
@@ -40,8 +42,9 @@ async function load(){
   try{
     data.value=await api<Activity>(url+'/activity')
     now.value=data.value.server_time
+    clockOffset=now.value-Math.floor(Date.now()/1000)
     error.value=''
-  }catch {error.value='读取授权记录失败，请刷新。'}
+  }catch {data.value=undefined;error.value='读取授权记录失败，请刷新。'}
   finally{busy.value=false}
 }
 async function revoke(ref:string){
@@ -52,11 +55,11 @@ async function revoke(ref:string){
   finally{busy.value=false}
   await load()
 }
-onMounted(()=>{ void load();timer=window.setInterval(()=>now.value++,1000);sync=window.setInterval(load,60000) })
+onMounted(()=>{ void load();timer=window.setInterval(()=>{now.value=Math.floor(Date.now()/1000)+clockOffset},1000);sync=window.setInterval(load,60000) })
 onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
 </script>
 <template>
-  <n-card class="panel" title="OAuth 续期记录">
+  <n-card id="oauth-tools" class="panel" title="OAuth 续期记录">
     <template #header-extra><n-button size="small" :loading="busy" @click="load">刷新状态</n-button></template>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <template v-if="data">
@@ -73,6 +76,33 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
         </tr></tbody>
       </table></div>
       <p v-else class="muted">暂无可用授权。首次连接后显示令牌有效期。</p>
+      <section v-if="coverage.length" class="coverage">
+        <h3>OAuth 实际授权与工具目录</h3>
+        <p class="muted">逐项按已授权范围核对，不合并多个连接。匹配数是授权上限，单次访问令牌可能请求更少权限，客户端缓存也可能尚未更新。</p>
+        <n-alert v-if="active===false" type="warning">OAuth 当前未启用，以下范围仅供核对。</n-alert>
+        <p v-if="!tools.length">暂未取得工具目录，请在上方重读服务端目录。</p>
+        <template v-else v-for="{grant:g,comparison:c} in coverage" :key="g.ref">
+          <details v-if="c">
+            <summary>授权 {{g.ref.slice(0,8)}} · 匹配 {{c.matched.length}} / {{tools.length}} 个工具
+              <span v-if="!g.refresh_expires||g.refresh_expires<=now"> · 无有效刷新令牌，请重新授权</span>
+              <span v-else-if="!g.access_expires||g.access_expires<=now"> · 访问令牌待续期</span>
+              <span v-if="c.gaps.length"> · 查看缺少的权限</span>
+            </summary>
+            <p>已匹配工具 · <code>{{c.matched.join('、')||'无'}}</code></p>
+            <template v-if="c.gaps.length">
+              <p>只补所需工具对应的权限。保留仍需的原权限，在上方保存新连接默认权限后，到 ChatGPT 重新授权并核对授权页。保存默认值或自动续期都不会扩大现有授权。</p>
+              <div class="table-scroll"><table>
+                <thead><tr><th>尚未匹配的工具</th><th>最少还需的权限（同一行须全部具备）</th></tr></thead>
+                <tbody><tr v-for="gap in c.gaps" :key="gap.missing.join(' ')">
+                  <td><code>{{gap.tools.join('、')}}</code></td>
+                  <td><div v-for="s in gap.missing" :key="s">{{scopeLabel(s)}} <code>{{s}}</code></div></td>
+                </tr></tbody>
+              </table></div>
+            </template>
+          </details>
+          <p v-else>授权 {{g.ref.slice(0,8)}} · 权限信息不完整，暂无法核对。</p>
+        </template>
+      </section>
       <p class="muted small">北京时间 · 最近访问每分钟最多更新一次 · 计数取当前密钥在最近 2,000 条事件中的记录。升级前未记录的时间显示为「—」。</p>
       <details v-if="data.events.length"><summary>最近 {{data.events.length}} 条授权事件</summary>
         <div class="table-scroll"><table><thead><tr><th>时间</th><th>事件</th><th>授权标识</th><th>错误详情</th></tr></thead>
@@ -87,3 +117,10 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
     </template>
   </n-card>
 </template>
+
+<style scoped>
+#oauth-tools{scroll-margin-top:72px}
+.coverage summary{cursor:pointer;padding:8px 0}
+.coverage td{white-space:normal;overflow-wrap:anywhere;max-width:480px}
+.coverage code{overflow-wrap:anywhere}
+</style>

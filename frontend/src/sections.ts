@@ -147,7 +147,7 @@ const enumLabels: Record<string, Record<string, string>> = {
     'a-share':'A 股',
   },
   scope:{ THS_881_SAMPLE:'同花顺 881 样本' },
-  volume_unit:{ shares:'股', lots:'手' },
+  volume_unit:{ shares:'股', units:'份', lots:'手' },
   cost_basis:{ broker_reported_diluted_cost:'券商摊薄成本' },
   source:{ mcp:'MCP 投递', manual:'网页导入', scheduled:'站内定时', unknown:'未知来源', ledger:'交易账本', report:'日报快照', synced:'同步快照', provided:'外部提供' },
   field:{ close:'收盘价' }, op:{ gte:'大于或等于', lte:'小于或等于' }, side:{ opening:'期初', buy:'买入', sell:'卖出' },

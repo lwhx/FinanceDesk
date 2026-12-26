@@ -1,6 +1,7 @@
 """独立分权 MCP 服务：支持由 app 配置中心动态鉴权与吊销，同时兼容旧静态 Bearer 测试模式。"""
 import contextvars
 from pydantic import StrictBool
+from backend.quality_targets import Percent
 import hashlib
 import os
 import secrets
@@ -72,7 +73,8 @@ def create_mcp_app(
     )
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
-    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False,
+                                   min_completeness: Percent = 0, min_verified: Percent = 0) -> dict:
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -90,9 +92,16 @@ def create_mcp_app(
                 # A dedicated route fails closed with an older backend that cannot
                 # check supplemental quotes under the archive transaction lock.
                 path = "/internal/v1/reports/" + ("preview" if dry_run else "publish")
+                body = report.model_dump(mode="json")
+                if min_completeness or min_verified:
+                    path += "/targets"
+                    body = {"report": body, "require_clean": require_clean,
+                            "min_completeness": min_completeness, "min_verified": min_verified}
+                elif require_clean:
+                    path += "/strict"
                 res = await client.post(
-                    backend + path + ("/strict" if require_clean else ""),
-                    json=report.model_dump(mode="json"),
+                    backend + path,
+                    json=body,
                     headers=req_headers,
                 )
             if res.status_code == 200:

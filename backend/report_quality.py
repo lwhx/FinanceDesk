@@ -11,6 +11,7 @@ from .period_reports import (
 from .report_values import PERCENT_FIELDS, UNIT_FIELDS, identifier, market_scope, percent, series_readings
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
+from .quality_targets import Targets, coverage_targets
 from .report_spaces import session_name, test_marker
 
 
@@ -20,6 +21,7 @@ GUIDANCE = {
     "closes": "核对当日未复权收盘价 close 和 price_basis=unadjusted。同一证券的多个报价须一致。",
 }
 FIELDS = {
+    "invalid_close_time": "data_sources.acquired_at",
     "wrong_day": "trade_date", "unverified_source": "source_ids",
     "unverified": "verification_status", "invalid_symbol": "market / code",
     "invalid_basis": "price_basis", "invalid_close": "close", "conflict": "close",
@@ -29,6 +31,10 @@ FIELDS = {
     "invalid_net_inflow": "net_inflow_cny", "missing_method": "net_inflow_method",
 }
 REPAIR_HINTS = {
+    "invalid_close_time": "核对该行引用来源的取得时间和时区。须在交易日北京时间 15:00 起至报告生成时取得，不得使用未来数据。",
+    "invalid_volume_unit": "按原始来源注明成交量单位。支持股、份、手（每手 100 股或份）、万股、万份。未知单位请保留原始记录并核实。",
+    "invalid_volume": "核对成交量，换算为股或份后须为非负整数且不超过 10 的 15 次方。成交量不影响独立核实的价格。",
+    "volume_conflict": "核对同一证券的成交量和单位。不同记录或同义字段换算为股或份后须一致，冲突时不采纳成交量。",
     "wrong_day": "核对来源日期，只使用报告交易日的数据。不同日期的记录须另行归档。",
     "unverified_source": "核对 source_ids。每个来源须在本模块声明，已核实、同日且不重复。",
     "unverified": "核对记录和模块的原始证据。不能确认时保留未核实状态。",
@@ -36,7 +42,7 @@ REPAIR_HINTS = {
     "invalid_basis": "请从原始来源核对未复权收盘价及其 price_basis，不要将复权价直接改标。",
     "invalid_ohlc": "核对未复权价格。开盘价和收盘价须在最低价与最高价之间，价格须为正且至多四位小数。同一证券的重复报价须一致。",
     "incomplete_ohlc": "开盘、最高、最低价须同时提供。只有收盘依据时只填收盘价，请勿推算其他价格。",
-    "supplement_conflict": "与当日已补录的行情冲突。请核对来源、交易日及复权口径。冲突收盘价不参与估值。",
+    "supplement_conflict": "与当日已补录的行情冲突。请核对来源、交易日、复权口径和成交量单位。收盘价冲突影响估值，成交量冲突仅排除争议成交量。",
     "invalid_close": "补充当日有效收盘价，须大于零且至多四位小数。",
     "conflict": "核对个股行情与持仓快照中同一证券的收盘价和报价口径。",
     "invalid_quantity": "核对该日持仓数量，须为非负整数。",
@@ -62,7 +68,7 @@ def missing_input(row, reason, field):
         value = row.get(key)
         return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
-    if field.startswith("data_quality."):
+    if field.startswith(("data_quality.", "data_sources.")):
         return False  # A declared module status cannot be repaired by filling row fields.
     if reason == "missing_id":
         alternative_missing = blank("thscode") if "thscode" in field else blank("market") or blank("code")
@@ -117,7 +123,7 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload, conn=None):
+def assess(payload, conn=None, *, targets=None):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
@@ -196,10 +202,11 @@ def assess(payload, conn=None):
         supplements = {}
         if conn is not None and not test_marker(payload) and (payload["stock_daily"] or payload["portfolio_snapshot"]):
             c = market_daily.c
-            stmt = select(c.market, c.code, c.open, c.high, c.low, c.close).where(c.trade_date == day)
+            stmt = select(c.market, c.code, c.open, c.high, c.low, c.close, c.volume).where(c.trade_date == day)
             supplements = {(row.market, row.code): row._mapping for row in conn.execute(stmt)}
         prices = closes(payload, day, explain=explain, supplements=supplements)
-        for reason in ("incomplete_ohlc", "invalid_ohlc", "supplement_conflict"):
+        for reason in ("incomplete_ohlc", "invalid_ohlc", "invalid_close_time", "invalid_volume_unit",
+                       "invalid_volume", "volume_conflict", "supplement_conflict"):
             if any(r == reason for _, r, _ in excluded):
                 problems.append("closes." + reason)
         stocks = {(r["market"], r["code"]) for name in ("stock_daily", "portfolio_snapshot")
@@ -223,6 +230,7 @@ def assess(payload, conn=None):
                     explain("portfolio_snapshot", index, "duplicate_symbol")
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
             "preflight": preflight(stats),
+            "targets": coverage_targets(payload, modules, targets or Targets()),
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
             "exclusions": [exclusion(payload, section, reason, field, indices)

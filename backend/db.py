@@ -37,6 +37,11 @@ Index("ix_stock_symbol", stock_refs.c.market, stock_refs.c.code, stock_refs.c.tr
 calendar = Table("trading_calendar", metadata,
     Column("trade_date", String(10), primary_key=True),
     Column("is_open", Integer, nullable=False))
+market_tasks = Table("market_tasks", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("scope", Text, nullable=False, unique=True),
+    Column("created_at", String(40), nullable=False),
+    Column("archived", Integer, nullable=False, server_default="0"))
 sessions = Table("sessions", metadata,
     Column("token_hash", String(64), primary_key=True),
     Column("expires_at", Integer, nullable=False))

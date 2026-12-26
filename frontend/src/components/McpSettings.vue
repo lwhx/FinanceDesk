@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { stamp } from '../time'
-import { scopeLabel } from '../mcpScopes'
+import { scopeLabel, type McpTool } from '../mcpScopes'
 import { fieldValue } from '../sections'
 import McpCatalog from './McpCatalog.vue'
 import McpScopePicker from './McpScopePicker.vue'
@@ -43,6 +43,7 @@ interface PublishLog {
 
 const config = ref<McpConfig>({ enabled: true, public_url: '' })
 const tokens = ref<TokenMeta[]>([])
+const tools = ref<McpTool[]>([])
 const logs = ref<PublishLog[]>([])
 const scopes = ref(['reports.write'])
 const newTokenName = ref('')
@@ -233,8 +234,8 @@ onMounted(() => void load())
     </form>
   </n-card>
 
-  <McpCatalog :tokens="tokens"/>
-  <OAuthSettings :enabled="config.enabled" />
+  <McpCatalog :tokens="tokens" @catalog="tools=$event"/>
+  <OAuthSettings :enabled="config.enabled" :tools="tools" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
     <p class="muted">令牌时间按 {{ timezone }} 显示。只为新令牌选择需要的权限。已有令牌保持原权限，调整时请新建令牌并在客户端切换后吊销旧令牌。</p>

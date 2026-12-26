@@ -7,6 +7,8 @@ export interface Runtime extends Build {
   static?: Build|null
   pending_tests?: {days:number; versions:number; first:string|null}
   backup?: BackupSummary
+  acceptance?: {checked_at:number;schema_expected:string;schema_current:boolean;
+                active_by_kind:Record<string,number>;open_tasks:number|null}
 }
 
 export function shortCommit(sha?:string|null) {

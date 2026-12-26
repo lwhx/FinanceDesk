@@ -1,4 +1,6 @@
-import type { MarketSession } from './marketSessions'
+import { sessions, type MarketSession } from './marketSessions.ts'
+
+export type YearBoundary = { year:number; start_date:string; end_date:string; missing:string[] }
 
 export type Submission = {
   at: number | null
@@ -52,6 +54,8 @@ export type PublicationData = {
   latest_mcp_archive_at: number | null
   latest_mcp_submission: (Submission & {trade_date:string; report_type:string}) | null
   future_missing: string[]
+  year_boundary?: YearBoundary | null
+  worker_running?: boolean
   rows: Slot[]
   plans: PublicationPlans
   plans_revision: string
@@ -176,6 +180,39 @@ export function sessionSettings(data:PublicationData, session:MarketSession) {
     unsubscribed: planned && !subscribed}
 }
 
+// All three sessions are checked against the current site date even when browsing history.
+// An enabled plan is a local expectation, never evidence that an external job is running.
+export function publicationChecks(data:PublicationData) {
+  return sessions.map(session=>{
+    const id = session.id
+    const settings = sessionSettings(data,id)
+    const row = data.rows.find(slot=>slot.report_type===id)
+    const plan = data.plans[id]
+    const planned = plan.enabled && (!plan.start_date || plan.start_date<=data.today)
+    const subscribed = data.report_sessions.includes(id)
+    const issues:string[] = []
+    if (settings.outside) issues.push('计划外仍在检查缺报')
+    if (!planned && subscribed) issues.push('计划外仍订阅报告')
+    if (settings.unsubscribed) issues.push('计划内未订阅报告')
+    if (subscribed && data.serverchan_state!=='configured') issues.push('Server酱 通道不可用')
+    if (subscribed && data.serverchan_state==='configured' && data.attempts_today>=data.daily_limit)
+      issues.push('今日 Server酱 请求额度已用完')
+    if (planned && !row?.monitor_enabled) issues.push('未启用缺报检查')
+    if (row?.monitor_enabled) {
+      if (row.deadline<=row.planned) issues.push('缺报截止时间未晚于计划投递时间')
+      if (!data.alert_sessions?.includes(id)) issues.push('缺报告警仅站内记录')
+      else if (!data.alert_channels?.length) issues.push('缺报告警无可用通道')
+    }
+    if (data.worker_running===false && (subscribed || row?.monitor_enabled)) issues.push('后台服务未运行')
+    return {...session,...settings,planned,issues}
+  })
+}
+
+export function yearBoundaryWarning(range?:YearBoundary|null) {
+  if (!range?.missing.length) return ''
+  return '跨年日历提醒 · '+range.year+' 年 1 月尚缺 '+range.missing.length+' 天开休市记录，最早为 '+range.missing[0]+'。请按交易所日历核对，缺失日期不能判为休市。'
+}
+
 export function calendarWarning(missing:string[]) {
   if (!missing.length) return ''
   return '未来 14 天缺少 '+missing.length+' 天交易日历，最早为 '+missing[0]+'。请在投递前补全开市和休市日期。'
@@ -206,7 +243,7 @@ export function planPreview(rows: Slot[], draft: PublicationPlans) {
 }
 
 export type ReportDiagnostic = {
-  trade_date: string; version: number; status: string; attempts: number | null; last_error: string | null
+  trade_date: string; version: number; status: string; attempts: number | null; last_error: string | null; superseded_count?:number
 }
 
 export function deliveryAdvice(status:string) {
