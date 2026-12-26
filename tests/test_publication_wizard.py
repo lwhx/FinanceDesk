@@ -150,3 +150,63 @@ def test_disabling_check_trims_mixed_alert_without_modifying_subscriptions(engin
     report_item, alert = state(engine)[1]
     assert report_item.status == alert.status == "pending"
     assert "alert-disk_space" in alert.message and "alert-report_missing" not in alert.message
+
+
+def unchanged_draft(view):
+    return dict(revision=view["plans_revision"], settings_revision=view["settings_revision"],
+                plans=view["plans"], monitor_sessions=view["monitor_sessions"],
+                alert_sessions=view["alert_sessions"], report_sessions=view["report_sessions"])
+
+
+def test_unchanged_plans_and_subscription_only_edits_keep_inferred_start(engine, prepared):
+    client, _, _ = prepared
+    # A previous client has no confirm_all_dates flag. Submitting its untouched
+    # form cannot turn unconfirmed dates into missed publication alerts.
+    view = client.get(BASE, params={"end_date": DAY, "days": 1}).json()
+    draft = unchanged_draft(view)
+    assert [s["gap_kind"] for s in view["rows"]] == ["unconfirmed", "unconfirmed", None]
+    before = state(engine)
+    plain = dict(plans=draft["plans"], revision="initial")
+    assert client.post(BASE + "/plans", headers=HEAD, json=plain).json()["plans_revision"] == "initial"
+    preview = client.post(PREVIEW, json=draft, headers=HEAD).json()
+    assert not preview["changed"] and not preview["plans_changed"]
+    assert client.post(SAVE, headers=HEAD, json={**draft, "confirmation": preview["confirmation"]}).is_success
+    assert state(engine) == before
+
+    for section in ("report_sessions", "alert_sessions", "monitor_sessions"):
+        view = client.get(BASE).json()
+        draft = unchanged_draft(view)
+        draft[section] = [s for s in view[section] if s != "post_market"]
+        preview = client.post(PREVIEW, headers=HEAD, json=draft).json()
+        assert preview["changed"] and not preview["plans_changed"]
+        assert client.post(SAVE, headers=HEAD, json={**draft, "confirmation": preview["confirmation"]}).is_success
+        new = client.get(BASE, params={"end_date": DAY, "days": 1}).json()
+        assert new[section] == draft[section]
+        assert new["plans_revision"] == "initial" and new["settings_revision"] != view["settings_revision"]
+        assert [s["gap_kind"] for s in new["rows"]] == ["unconfirmed", "unconfirmed", None]
+
+
+@pytest.mark.parametrize("via_wizard", [True, False])
+def test_opt_in_to_all_dates_is_explicit_and_bound_to_preview(engine, prepared, via_wizard):
+    client, _, _ = prepared
+    draft = unchanged_draft(client.get(BASE).json())
+    before = state(engine)
+    if via_wizard:
+        preview = client.post(PREVIEW, headers=HEAD, json=draft).json()
+        draft["confirm_all_dates"] = True
+        assert client.post(SAVE, headers=HEAD, json={**draft, "confirmation": preview["confirmation"]}).status_code == 409
+        preview = client.post(PREVIEW, headers=HEAD, json=draft).json()
+        assert preview["changed"] and preview["plans_changed"] and state(engine) == before
+        saved = client.post(SAVE, headers=HEAD, json={**draft, "confirmation": preview["confirmation"]})
+    else:
+        path = BASE + "/plans"
+        body = dict(revision="initial", plans=draft["plans"], confirm_all_dates=True)
+        assert client.post(path, headers=HEAD, json={**body, "confirm_all_dates": 1}).status_code == 422
+        saved = client.post(path, headers=HEAD, json=body)
+    view = client.get(BASE, params={"end_date": DAY, "days": 1}).json()
+    assert saved.json()["plans_revision"] == view["plans_revision"] != "initial"
+    assert [row["gap_kind"] for row in view["rows"]] == ["missing", "missing", None]
+    assert view["settings_revision"] == draft["settings_revision"]
+    # Saving a configured plan without changes should not invalidate other tabs.
+    repeat = dict(revision=view["plans_revision"], plans=view["plans"])
+    assert client.post(BASE + "/plans", headers=HEAD, json=repeat).json()["plans_revision"] == repeat["revision"]

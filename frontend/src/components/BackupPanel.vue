@@ -29,6 +29,7 @@ interface Status {
   timezone: string
   keep: number | null
   queued: boolean
+  waiting_for_lock?: boolean
   manual_cancelled_at?: number | null
   running: boolean
   runs: Run[]
@@ -146,7 +147,7 @@ async function refresh() {
         previous.runs[0]?.id !== data.runs[0]?.id || previous.runs[0]?.finished_at !== data.runs[0]?.finished_at)) {
         emit('changed')
       }
-      if (!data.queued && notice.value === queuedNotice) notice.value = ''
+      if ((!data.queued || data.waiting_for_lock) && notice.value === queuedNotice) notice.value = ''
       status.value = data
       queued.value = false
     }
@@ -328,7 +329,10 @@ onBeforeUnmount(() => {
     </div>
   </n-alert>
 
-  <n-alert v-if="status?.queued && notice !== queuedNotice" type="info">{{ queuedNotice }}</n-alert>
+  <n-alert v-if="status?.waiting_for_lock" type="info">
+    其他进程正在备份。手动任务已保留，将按原配置自动重试，无需重复提交。排队期间请勿重启服务。
+  </n-alert>
+  <n-alert v-else-if="status?.queued && notice !== queuedNotice" type="info">{{ queuedNotice }}</n-alert>
   <n-alert v-if="status?.manual_cancelled_at" type="warning">
     {{stamp(status.manual_cancelled_at)}} 因配置已变更，排队中的手动备份已取消。请核对当前目标，按需重新发起备份。
   </n-alert>
@@ -381,7 +385,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="small muted">立即备份使用已保存的配置。再次保存会取消排队中的手动备份，进行中的备份仍按原目标完成。更换目录、账号、密码或加密密钥后，需重新验证备份。若已过今天的计划时间，调度器将再次执行。旧记录保留，自动清理仅处理当前配置下验证的文件。请保留解密旧文件所需的密钥。</p>
+      <p class="small muted">立即备份使用已保存的配置。再次保存会取消排队中的手动备份，进行中的备份仍按原目标完成。更换目录、账号、密码或加密密钥后，需重新验证备份。若已过今天的计划时间，调度器会尝试补做新目标的备份，逾期检查从启用或切换时刻起留出一小时。当前目标当天自动备份已成功时，仅调整计划时间不会重复执行或触发逾期告警。旧记录保留，自动清理仅处理当前配置下验证的文件。请保留解密旧文件所需的密钥。</p>
       <div class="three-col">
         <div class="field">
           <label>自动备份时间（{{ status?.timezone || 'Asia/Shanghai' }}）</label>

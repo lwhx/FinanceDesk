@@ -11,7 +11,7 @@ export function priceConflict(fields?:string[]) {
   const labels = fields?.filter(key=>key!=='volume' && Object.hasOwn(quoteLabels,key))
   if(!labels?.length)return '同日价格冲突，已留空'
   const action = labels.includes('close') ? '收盘价及 K 线已留空' : '保留一致的收盘价，开高低已留空'
-  return labels.map(key=>quoteLabels[key]+'价').join('、')+'冲突，'+action
+  return '同一证券多条有效报价的'+labels.map(key=>quoteLabels[key]+'价').join('、')+'冲突，'+action
 }
 
 export function exclusionNotice(rejected:QuoteExclusion|null, lastDay?:string) {

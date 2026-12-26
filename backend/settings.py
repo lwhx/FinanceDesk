@@ -346,15 +346,15 @@ def backup_target_after(conn):
 
 
 def backup_schedule_start(conn, tz):
-    # The target cutoff exists on v1.1.7 installations. Preserve its timestamp
-    # across edits to retention, timeout and other unrelated preferences.
+    # Keep the instant (not just the day) for catch-up runs enabled after the
+    # scheduled time. Older installations can use the target cutoff timestamp.
     activated = conn.scalar(select(func.max(app_settings.c.updated_at)).where(
         app_settings.c.key.in_(("backup.target_after_id", "backup.activated"))))
     if activated:
         try:
             start = datetime.fromisoformat(activated)
             if start.tzinfo:
-                return start.astimezone(tz).date()
+                return start.astimezone(tz)
         except (TypeError, ValueError, OverflowError):
             pass
     return None
@@ -792,7 +792,9 @@ class SettingsStore:
             if (new_url.rstrip("/"), new_user, new_password, new_key) != previous:
                 last_run = conn.scalar(select(func.max(backup_runs.c.id))) or 0
                 self._upsert_entries(conn, {"backup.target_after_id": last_run})
-            if new_enabled and not current.enabled:
+            if new_enabled and (not current.enabled or new_time != current.schedule_time):
+                # A newly earlier schedule may already be due. Do not reset its
+                # grace period for unrelated edits such as retention or timeout.
                 self._upsert_entries(conn, {"backup.activated": True})
             self._upsert_entries(
                 conn,

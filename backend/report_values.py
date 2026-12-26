@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 
-from .schemas import SH
+from .schemas import SH, valid_symbol
 
 
 def closing_time(day):
@@ -22,7 +22,7 @@ def aware_timestamp(value):
 
 
 def timely_sources(payload, day, *, saved_at=None, check_now=True, earliest=None):
-    """All observations require an upper time bound. Only closes need a 15:00 floor."""
+    """Check instants, including equivalent UTC offsets and later backfills."""
     generated = aware_timestamp(payload.get("generated_at"))
     # A version can never acquire evidence after it was written. A later
     # recheck must apply both that immutable bound and the current time.
@@ -47,15 +47,35 @@ TIMED_SECTIONS = ("market_indices", "sector_rankings", "market_funds", "market_s
 class RowEvidence:
     """A partial section never vouches for an individual row or a complete snapshot."""
 
-    def __init__(self, payload, section, day, *, saved_at=None, check_now=True):
+    def __init__(self, payload, section, day, *, saved_at=None, check_now=True, legacy_times=False):
         self.day = day
-        self.timely_ids = timely_sources(payload, day, saved_at=saved_at, check_now=check_now)
+        # Today's observations cannot predate the trading day in China. Holdings
+        # may have been confirmed earlier. The close has its own 15:00 floor.
+        earliest = None if legacy_times or section == "portfolio_snapshot" else (
+            datetime.combine(date.fromisoformat(day), time.min, SH))
+        self.timely_ids = timely_sources(payload, day, saved_at=saved_at, check_now=check_now,
+                                         earliest=earliest)
         quality = payload.get("data_quality", {}).get(section, {})
         self.status = quality.get("status")
         allowed = set(quality.get("source_ids", []))
+        self.allowed = allowed
+        # A source with a mismatched data date is also ineligible for a
+        # same-day quote. A wrong date must not hide a future timestamp.
+        self.invalid_times = {s["id"] for s in payload.get("data_sources", [])
+                              if s["id"] not in self.timely_ids} if section == "stock_daily" else set()
         self.verified_ids = {s["id"] for s in payload.get("data_sources", [])
                              if s["id"] in allowed and s.get("status") == "verified" and s.get("data_date") == day}
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
+
+    def early_quote_time_invalid(self, row):
+        # Early reports may include reference prices. Check acquisition time
+        # even on a partially verified row, without imposing any EOD rules.
+        if not self.invalid_times:
+            return False
+        refs = row.get("source_ids")
+        if not isinstance(refs, list) or not refs:
+            return not self.invalid_times.isdisjoint(self.allowed)
+        return any(isinstance(ref, str) and ref in self.invalid_times for ref in refs)
 
     def problems(self, row, *, require_section=False, close_ids=None):
         problems = []
@@ -81,6 +101,22 @@ class RowEvidence:
         if not problems and not eligible.issuperset(row.get("source_ids", self.verified_ids)):
             problems.append("invalid_source_time" if close_ids is None else "invalid_close_time")
         return problems
+
+
+def dragon_issues(payload, day, *, saved_at=None):
+    """Only a whole, verified daily list (including verified zero) establishes coverage."""
+    rows = payload.get("dragon_tiger_list", [])
+    evidence = RowEvidence(payload, "dragon_tiger_list", day, saved_at=saved_at)
+    if not rows and evidence.status == "verified":
+        for reason in evidence.problems({}):
+            yield None, reason
+    for index, row in enumerate(rows):
+        if evidence.status == "partial":
+            yield index, "partial_list"
+        if not valid_symbol(row):
+            yield index, "invalid_symbol"
+        for reason in evidence.problems(row):
+            yield index, reason
 
 
 def number(value, minimum, maximum, scale=4):

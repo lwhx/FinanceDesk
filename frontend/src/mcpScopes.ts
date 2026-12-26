@@ -1,3 +1,4 @@
+import expectedTypes from './publicationTypes.json' with { type:'json' }
 import expectedTools from './mcpContract.json' with { type:'json' }
 
 export const mcpScopeOptions = [
@@ -85,12 +86,30 @@ export function compareParameters(parameters:string[], input:string) {
     extra:[...supplied].filter(name=>!parameters.includes(name))} as const
 }
 
-export interface PublicationSchema {fields:string[]; report_types:string[]; test_flag:boolean}
+export interface PublicationSchema {fields:string[]; report_types:string[]; test_flag:boolean; types?:Record<string,string>}
+
+export const publicationFields=Object.keys(expectedTypes)
+  .filter(path=>/^report\.[a-z_]+$/.test(path)).map(path=>path.slice(7))
+const reportTypes=['daily_market','pre_market','intraday','post_market']
+
+export function publicationIssues(schema?:PublicationSchema) {
+  if (!schema || !names(schema.fields) || !names(schema.report_types))return ['缺少日报字段定义']
+  const issues:string[]=[]
+  if (!sameNames(schema.fields,publicationFields))issues.push('报告子字段不匹配')
+  if (!sameNames(schema.report_types,reportTypes))issues.push('报告时段枚举不匹配')
+  if (schema.test_flag!==true)issues.push('缺少布尔测试标记')
+  const actual=schema.types
+  if(!actual || typeof actual!=='object' || Array.isArray(actual))issues.push('缺少投递参数及嵌套类型定义')
+  else {
+    const mismatch=Object.entries(expectedTypes).filter(([path,type])=>actual[path]!==type).map(([path])=>path)
+    if (mismatch.length)issues.push('类型、格式或必填标记不匹配 · '+mismatch.slice(0,6).join('、'))
+    if (Object.keys(actual).some(k=>!Object.hasOwn(expectedTypes,k)))issues.push('存在本版未定义的字段')
+  }
+  return issues
+}
 
 export function validPublicationSchema(schema?:PublicationSchema):schema is PublicationSchema {
-  return !!schema && names(schema.fields) && names(schema.report_types) && schema.test_flag===true &&
-    ['report_type','is_test','base_version','trade_date','generated_at'].every(k=>schema.fields.includes(k)) &&
-    ['daily_market','pre_market','intraday','post_market'].every(k=>schema.report_types.includes(k))
+  return !publicationIssues(schema).length
 }
 
 export function comparePublication(schema:PublicationSchema|undefined, fields:string, types:string) {

@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, tuple_
 
+from ..market_revision import market_revision
 from ..db import calendar
 from ..report_quality import assess
 from ..report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
@@ -39,7 +40,7 @@ def _inventory(conn, scope, offset, limit):
     corrections and quarantines must invalidate an in-progress scan, even when
     they leave the count unchanged.
     """
-    digest = hashlib.sha256()
+    digest = hashlib.sha256(market_revision(conn).encode())
     keys = []
     total = 0
     # A manual calendar change alters historical eligibility without a new version.

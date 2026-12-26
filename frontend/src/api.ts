@@ -1,3 +1,4 @@
+import { parseArchiveJson } from './archiveJson.ts'
 import type { MarketSession } from './marketSessions'
 export interface Quality {status:string; source_ids:string[]; note:string}
 export interface Report {
@@ -31,7 +32,8 @@ async function request<T>(path:string,method:'GET'|'POST'|'PUT',body?:string,dow
     if(!response.headers.get('content-disposition')?.startsWith('attachment;'))throw new Error('请核对服务版本后重新下载。')
     return await response.blob() as T
   }
-  const json=await response.json().catch(()=>({detail:'服务返回异常'}))
+  const archive=response.ok && method==='GET' && /^\/(reports|stocks|test-migrations)\//.test(path)
+  const json=archive ? parseArchiveJson(await response.text()) : await response.json().catch(()=>({detail:'服务返回异常'}))
   if(response.status===401&&generation===sessionGeneration&&!['/login','/session','/setup/status','/setup'].includes(path)){
     window.dispatchEvent(new Event('financedesk:unauthorized'))
   }

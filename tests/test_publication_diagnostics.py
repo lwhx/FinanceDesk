@@ -138,3 +138,41 @@ def test_late_mcp_backfill_does_not_change_assumed_start_or_latest_trade_date(en
     data = view["diagnostics"]["post_market"]
     assert data["mcp"]["first_day"] == data["latest"]["trade_date"] == DAY
     assert data["mcp"]["trade_date"] == prior
+
+
+def test_latest_gives_bounded_actionable_diagnostics_without_report_values(engine):
+    from test_row_targets import example
+
+    draft = example()["report"]
+    draft["is_test"] = False
+    index = draft["market_indices"][0]
+    draft["market_indices"] = [
+        dict(index, code=f"{n:06d}", source_ids=[], name="PRIVATE") for n in range(1, 26)]
+    draft["sector_rankings"][0].pop("verification_status")
+    for key in ("portfolio_snapshot", "stock_daily"):
+        draft[key][0].pop("price_basis")
+    assert publish(engine, report(**draft), ORIGIN, source="mcp")["success"]
+    result = publications(engine, SettingsSnapshot(), days=1, now=NOW, diagnostics=True)
+    assert "PRIVATE" not in json.dumps(result)
+    check = result["diagnostics"]["post_market"]["latest"]["quality"]
+    assert check["zero_usable"] == ["market_indices", "sector_rankings", "closes"]
+    assert sorted(check["guidance"]) == sorted(check["zero_usable"])
+    assert not check["met"] and len(check["details"]) == check["exclusions"]
+    groups = {row["field"]:row for row in check["details"]}
+    assert groups["source_ids"]["count"] == groups["source_ids"]["missing_count"] == 25
+    assert groups["source_ids"]["indices"] == groups["source_ids"]["missing_indices"] == list(range(20))
+    assert groups["verification_status"]["missing_indices"] == [0]
+    assert groups["price_basis"]["hint"] and groups["price_basis"]["reason"] == "invalid_basis"
+
+
+def test_latest_distinguishes_missing_samples_and_not_applicable_from_zero_usable(engine):
+    payload = report().model_dump(mode="json")
+    payload["data_quality"]["market_indices"] = {"status": "not_applicable"}
+    assert publish(engine, report(**payload), ORIGIN, source="mcp")["success"]
+    view = publications(engine, SettingsSnapshot(), days=1, now=NOW, diagnostics=True)
+    check = view["diagnostics"]["post_market"]["latest"]["quality"]
+    assert check["zero_usable"] == []
+    assert check["rows"]["market_indices"]["reason"] == "not_applicable"
+    assert check["rows"]["sector_rankings"]["reason"] == "no_data"
+    assert "不适用" in check["guidance"]["market_indices"]
+    assert "没有可核对" in check["guidance"]["sector_rankings"]

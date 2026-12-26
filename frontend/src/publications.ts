@@ -1,3 +1,4 @@
+import type { ReportQuality } from './api'
 import { sessions, type MarketSession } from './marketSessions.ts'
 
 export type YearBoundary = { year:number; start_date:string; end_date:string; missing:string[] }
@@ -28,10 +29,14 @@ export type Appointment = {id:number;run_at:number;status:'pending'|'running';at
 export type GapKind = 'missing' | 'unconfirmed' | 'outside' | 'historical'
 export type GapFilter = GapKind | 'planned' | ''
 type ArchiveEvidence = { trade_date:string; version:number; at:number|null }
-type Coverage = { total:number; usable:number; minimum:number; met:boolean }
-type ArchiveCheck = {
+type Coverage = { total:number; usable:number; minimum:number; met:boolean; reason?:string|null }
+export type ArchiveMetric = 'market_indices'|'sector_rankings'|'closes'
+export type ArchiveCheck = {
   met:boolean; warnings:number; exclusions:number; empty:number
-  rows:Record<'market_indices'|'sector_rankings'|'closes',Coverage>
+  rows:Record<ArchiveMetric,Coverage>
+  details?:ReportQuality['exclusions']
+  zero_usable?:ArchiveMetric[]
+  guidance?:Partial<Record<ArchiveMetric,string>>
 }
 export type PublicationDiagnostic = {
   mcp: (ArchiveEvidence & {first_day:string}) | null
@@ -136,9 +141,36 @@ export function gapBreakdown(rows:Slot[]) {
   return totals
 }
 
+const archiveLabels = {market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+
+// The list of report exclusions is not limited to prices. Keep every diagnostic
+// in exactly one group, and distinguish missing samples from rejected ones.
+export function archiveGroups(check:ArchiveCheck) {
+  const details = check.details ?? []
+  const metricOf = (section:string) => {
+    if (section==='market_indices' || section==='sector_rankings') return section
+    if (section==='stock_daily' || section==='portfolio_snapshot') return 'closes'
+  }
+  const groups = (Object.keys(archiveLabels) as ArchiveMetric[]).flatMap(key=>{
+    const stat = check.rows[key]
+    const items = details.filter(item=>metricOf(item.section)===key)
+    const zero = check.zero_usable?.includes(key)
+    const guidance = check.guidance?.[key]
+    if (!items.length && !zero && !guidance && stat.met) return []
+    const status = stat.reason==='not_applicable' ? '模块不适用' :
+      zero ? '有记录但全部不可用' :
+      !stat.total ? (stat.minimum ? '无样本' : '相关记录需核对') :
+      stat.met ? '请核对排除项' : '未达目标'
+    const label = key==='closes' && !stat.total && !stat.minimum ? '个股行情与持仓' : archiveLabels[key]
+    return [{key,title:label+' · '+status,items,guidance}]
+  })
+  const other = details.filter(item=>!metricOf(item.section))
+  return other.length ? [...groups,{key:'other',title:'其他模块',items:other,guidance:undefined}] : groups
+}
+
 export function archiveQuality(check:ArchiveCheck|null) {
   if (!check) return '无法复核，请检查归档格式'
-  const labels = {market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+  const labels = archiveLabels
   const metrics = (Object.keys(labels) as Array<keyof typeof labels>).flatMap(key=>{
     const metric = check.rows[key]
     if (!metric.minimum) return []
@@ -231,7 +263,7 @@ export function sessionSettings(data:PublicationData, session:MarketSession) {
   const row = data.rows.find(slot=>slot.report_type===session)
   const plan = data.plans[session]
   const planned = plan.enabled && (!plan.start_date || plan.start_date<=data.today)
-  const scope = !plan.enabled?'未纳入':plan.start_date?plan.start_date+' 起':'全部日期'
+  const scope = planScope(plan, data.plans_revision==='initial')
   const subscribed = data.report_sessions.includes(session)
   const report = !subscribed ? '未订阅'
     : data.serverchan_state!=='configured' ? '已订阅，通道不可用'
@@ -325,10 +357,22 @@ export function planPreview(rows: Slot[], draft: PublicationPlans) {
   return {previous, planned, historical}
 }
 
-// Saving an explicit plan resolves every previously unconfirmed default.
-export function planChanges(rows:Slot[], draft:PublicationPlans) {
-  const next = planPreview(rows, draft)
+export function planScope(plan:PublicationPlans[MarketSession],inferred:boolean) {
+  if (inferred) return '按入库与当日记录推断'
+  return !plan.enabled ? '未纳入' : plan.start_date ? plan.start_date+' 起' : '全部日期'
+}
+
+export function plansDiffer(current:PublicationPlans, draft:PublicationPlans) {
+  return sessions.some(({id})=>current[id].enabled!==draft[id].enabled ||
+    (current[id].start_date||null)!==(draft[id].start_date||null))
+}
+
+// Explicit choices resolve unconfirmed slots. A settings-only edit leaves them intact.
+export function planChanges(rows:Slot[], draft:PublicationPlans, writePlans=true) {
   const previous = gapBreakdown(rows)
+  if (!writePlans) return {previous:previous.missing, unconfirmed:previous.unconfirmed, planned:previous.missing,
+    outside:previous.outside, historical:previous.historical}
+  const next = planPreview(rows, draft)
   const outside = rows.filter(row=>gapKind(row) && !draft[row.report_type].enabled).length
   return {previous:previous.missing, unconfirmed:previous.unconfirmed, planned:next.planned,
     outside, historical:next.historical-outside}
@@ -384,8 +428,8 @@ export function linkPlans(draft:PublicationDraft, data:PublicationData):Publicat
   }
 }
 
-export function wizardChecks(draft:PublicationDraft, data:PublicationData) {
+export function wizardChecks(draft:PublicationDraft, data:PublicationData, writePlans=plansDiffer(data.plans,draft.plans)) {
   const rows = data.rows.map(r=>({...r,
     monitor_enabled:!!data.monitor_enabled && draft.monitor_sessions.includes(r.report_type)}))
-  return publicationChecks({...data,...draft,rows})
+  return publicationChecks({...data,...draft,rows,plans_revision:writePlans?'draft':data.plans_revision})
 }

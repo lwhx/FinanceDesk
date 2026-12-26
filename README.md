@@ -2,7 +2,7 @@
 
 个人 AI 投研工作台，面向 A 股每日复盘、研究记录、持仓管理与历史验证。采用私有化部署，网页不主动采集行情。
 
-> 当前源码版本为 1.1.8。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
+> 当前源码版本为 1.1.9。镜像发布由 main 更新、版本标签或 Actions 手动触发，实际 Dot 定时投递仍需验证。默认单容器 Compose 使用宿主机相对目录 `./data`、`./backups` 持久化数据，Web 界面与 `/mcp` 共用同一端口与域名；管理员、MCP、备份、通知及监控均在网页配置中心动态管理。
 
 ## 架构
 
@@ -24,6 +24,7 @@ Dot 负责采集、核实和分析。MCP 依授权开放 20 个工具，含 15 �
 
 - [Docker 镜像发布状态](https://github.com/lwhx/FinanceDesk/actions/workflows/release.yml)：main 最新通过发布检查的镜像为 `ghcr.io/lwhx/financedesk:latest`（须首次发布成功后方可拉取），正式版本使用 `vX.Y.Z` 标签。
 
+- [v1.1.9 行情证据、发布诊断、备份调度与三项健康状态](docs/V1_1_9.md)
 - [v1.1.8 行情时间核验、任务与归档对照、备份及历史修订](docs/V1_1_8.md)
 - [v1.1.7 行情逐行核验、发布向导、历史修订及升级验收](docs/V1_1_7.md)
 - [Dot 三时段模板与可预检的完整 JSON](docs/DOT_PUBLICATION.md)

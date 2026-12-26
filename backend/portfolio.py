@@ -375,7 +375,7 @@ def closes(payload, day, *, explain=None, supplements=None, saved_at=None):
         if "open" in values:
             conflicts = [k for k, readings in candle_values[key].items() if len(readings) > 1]
             if conflicts:
-                explain(section, index, "invalid_ohlc", " / ".join(conflicts))
+                explain(section, index, "ohlc_conflict", " / ".join(conflicts))
     for key in supplement_clashes:
         prices[key].add(Decimal(supplements[key]["close"]))
     return prices

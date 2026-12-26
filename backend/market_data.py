@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, field_validator, model_validator
 from sqlalchemy import and_, bindparam, insert, select, tuple_, update
 
+from .market_revision import mark_market_changed
 from .db import calendar, calendar_sources, market_daily as daily
 from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decimal, report_quotes
 from .report_spaces import live_reports as reports, live_versions as versions
@@ -225,6 +226,8 @@ def ingest(engine, batch, actor):
                 stmt = update(daily).where(daily.c.market == bindparam("k_market"),
                     daily.c.code == bindparam("k_code"), daily.c.trade_date == bindparam("k_date"))
                 conn.execute(stmt, upgrades)
+            if additions or bars or upgrades:
+                mark_market_changed(conn)
     changed = additions or bars or upgrades
     preview = {"confirmation": confirmation} if batch.dry_run and not blocked else {}
     return {**preview, "status": "preview" if batch.dry_run else "saved" if changed else "duplicate",

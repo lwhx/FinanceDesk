@@ -1,3 +1,5 @@
+import types from '../src/publicationTypes.json' with { type:'json' }
+import { publicationFields, validPublicationSchema } from '../src/mcpScopes.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { compareGrant } from '../src/mcpScopes.ts'
@@ -53,11 +55,11 @@ test('客户端参数只在本地按名字对比，忽略次序和重复，不�
 
 import { comparePublication } from '../src/mcpScopes.ts'
 test('比较嵌套字段、布尔标记和时段，不把未提供或非法输入判为兼容',()=>{
-  const schema={fields:['report_type','trade_date','generated_at','base_version','is_test'],
+  const schema={fields:publicationFields,types,
     report_types:['daily_market','pre_market','intraday','post_market'],test_flag:true}
   assert.equal(comparePublication(undefined,'',''),undefined)
   const legacy=comparePublication(schema,'report_type、trade_date, generated_at','daily_market')
-  assert.deepEqual(legacy.nested.missing,['base_version','is_test'])
+  assert.deepEqual(legacy.nested.missing,publicationFields.filter(k=>!['report_type','trade_date','generated_at'].includes(k)))
   assert.equal(legacy.missingFlag,true)
   assert.equal(legacy.legacyOnly,true)
   assert.equal(comparePublication(schema,'','').sessions,undefined)
@@ -66,4 +68,16 @@ test('比较嵌套字段、布尔标记和时段，不把未提供或非法输�
   assert.equal(modern.missingFlag,false)
   assert.equal(modern.legacyOnly,false)
   assert.deepEqual(modern.sessions.missing,[])
+})
+
+test('MCP requires all report fields, nested source and quality types and exact flags',()=>{
+  const valid={types,fields:publicationFields,report_types:['daily_market','post_market','intraday','pre_market'],test_flag:true}
+  assert.equal(publicationFields.length,24)
+  assert.equal(validPublicationSchema(valid),true)
+  for(const field of publicationFields)assert.equal(validPublicationSchema({...valid,fields:publicationFields.filter(k=>k!==field)}),false)
+  for(const name of Object.keys(types))assert.equal(validPublicationSchema({...valid,types:{...types,[name]:'bad'}}),false)
+  for(const diff of [{types:null},{types:[]},{fields:[]},{test_flag:false},{report_types:['daily_market']},
+    {fields:['report_type','trade_date','generated_at','base_version','is_test']},
+    {types:{...types,'report.data_sources[].id':'string'}},{types:{...types,dry_run:'string'}}])
+    assert.equal(validPublicationSchema({...valid,...diff}),false)
 })

@@ -171,7 +171,7 @@ async function retry(row:Slot) {
           <span v-for="s in sessions" :key="s.id"> · {{s.title}} {{gaps.bySession[s.id]}} 份</span>
         </p>
         <p v-if="gaps.outsidePlan.length">所选期间内存在计划外空档且当前仍启用缺报检查的时段包括 {{gaps.outsidePlan.map(sessionTitle).join('、')}}。</p>
-        <p v-if="data.plans_revision==='initial'">尚未设置计划。默认从各时段首次 MCP 正式入库的报告日期起统计缺报。此前或从未入库的时段，仅当日有未取消的站内预约或正式 MCP 提交记录才计入，其余待核对。可在「快速设置计划」中填写实际起始日并选择投递时段。</p>
+        <p v-if="data.plans_revision==='initial' && totals.unconfirmed">当前按入库与当日记录推断，待核对时段不计入缺报。可在「快速设置计划」填写实际起始日并选择投递时段。</p>
       </section>
       <n-alert v-if="gaps.migrationDays.length" type="warning" class="migration" title="历史测试稿阻止对应日期的盘后正式稿入库">
         {{gaps.migrationDays.join('、')}} · 请先备份并核对版本。迁移后请核对保留的正式版本。缺报时可补录，已有正式稿需修订时请基于最新版本提交。

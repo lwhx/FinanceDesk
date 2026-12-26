@@ -93,3 +93,30 @@ test('行情快筛区别零可用、无样本、不适用和无法解析，按�
   assert.equal(matches('empty'),false)
   assert.equal(matches('zero'),false)
 })
+
+import { metricText } from '../src/recheck.ts'
+test('不适用与无样本分离，汇总、逐份对照与快筛同口径',()=>{
+  const a=row('2026-12-25')
+  Object.assign(a.quality.modules,{sector_rankings:'not_applicable',portfolio_snapshot:'not_applicable',stock_daily:'not_applicable'})
+  a.quality.statistics.closes={usable:0,total:0}
+  assert.equal(metricText(a,'closes'),'不适用')
+  assert.equal(matchesCoverage(a,'coverage:empty',80),false)
+  a.quality.statistics.closes.total=1
+  assert.equal(matchesCoverage(a,'coverage:zero',80),false)
+  assert.equal(summarize([finding(a,1)]).data.closes.total,0)
+  a.quality.modules.stock_daily='pending'
+  a.quality.statistics.closes.total=0
+  assert.equal(metricText(a,'closes'),'无样本')
+  assert.equal(matchesCoverage(a,'coverage:empty',80),true)
+  a.report_type='intraday'
+  assert.equal(metricText(a,'closes'),'不适用')
+})
+test('快筛整数边界不会显示为已达标，微小正值不会变为零',()=>{
+  const a=row('2026-12-25')
+  for (const [usable,total,threshold,display,low] of [[3999,5000,80,'<80%',true],[2999,3000,100,'<100%',true],
+      [4,5,80,'80%',false],[1,1,100,'100%',false],[1,5000,1,'<0.1%',true],[0,1000,1,'0%',true]]) {
+    const stat=a.quality.statistics.closes={usable,total}
+    assert.equal(percentage(stat),display)
+    assert.equal(matchesCoverage(a,'coverage:closes',threshold),low)
+  }
+})

@@ -2,6 +2,10 @@
 
 在「自动发布中心 → 已备稿定时发布 → Dot 自动发布模板与完整测试示例」选择时段，再复制模板到已有授权的 Dot 任务。此操作只复制文本，不会创建任务、连接行情源或发送通知。下方的 JSON 使用虚构数据，只供测试预检。网页手动导入和预约只接收其中的 `report` 对象，质量目标在页面上单独填写。预约只接受正式稿。
 
+## v1.1.9 预检要求
+
+先以 `dry_run=true` 和正式任务相同的质量目标预检。检查 `success`、`projected_status`、`quality.targets.rows`、`quality.preflight.zero_usable`、`quality.warnings` 和 `quality.exclusions`。若回执不全、预检失败、未达标、有警告或排除项，模板要求停止投递，结合 `quality.preflight.guidance` 列出缺失字段与原始行号。接口行号从 0 开始，页面从 1 开始。仅凭原始证据修正后重新预检，保留原有质量目标。已有外部任务不会被升级自动替换。
+
 ## 三时段设置
 
 按北京时间和已核实的交易日执行。先在客户端刷新工具目录，检查 `publish_daily_report` 的参数及 `reports.write` 权限。若目录仍只有旧版参数，应先核对网关版本并重新连接，禁止删除目标参数后重试。

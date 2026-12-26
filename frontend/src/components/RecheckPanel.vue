@@ -6,7 +6,7 @@ import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { beijingToday } from '../portfolio'
 import { fieldLabel } from '../sections'
 import { reasonLabels } from '../qualityHints'
-import { metrics, metricCoverage, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
+import { metrics, metricCoverage, metricText, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
@@ -100,7 +100,7 @@ async function load(target = 0, reset = false) {
     if (id !== sequence) return
     if (index.value && index.value.snapshot !== data.snapshot) {
       clearResults()
-      error.value = '归档已更新，旧结果已清除，请重新复检。'
+      error.value = '归档、日历或行情已更新，旧结果已清除，请重新复检。'
     }
     if (target && !data.items.length) return load(0)
     if (target !== page.value) detail.value = undefined
@@ -119,7 +119,7 @@ function failure(e:unknown, text:string) {
   if (e instanceof ApiError && e.status === 409) {
     clearResults()
     index.value = undefined
-    error.value = '复检期间正式归档发生变化。请点击「筛选」刷新目录后重新复检。'
+    error.value = '复检期间正式归档、交易日历或行情发生变化。请点击「筛选」刷新目录后重新复检。'
   } else error.value = text
 }
 async function run(all:boolean, resume=false) {
@@ -246,7 +246,7 @@ onActivated(() => {
         <div class="trend">
           <div v-for="[day,c] in stats.days.slice(-14)" :key="day" :title="day+' · '+c.usable+' / '+c.total+' 个适用模块有内容'">
             <strong>{{ percentage(c) }}</strong>
-            <div class="track"><div :style="{height:c.total?percentage(c):'0'}"></div></div>
+            <div class="track"><div :style="{height:c.total?(100*c.usable/c.total)+'%':'0'}"></div></div>
             <time :datetime="day">{{day.slice(5)}}</time>
           </div>
         </div>
@@ -272,7 +272,7 @@ onActivated(() => {
                   <progress :aria-label="metricName[key]+'可用率'" :max="stat.total" :value="stat.usable"></progress>
                   <span :class="{missing:!stat.usable}">{{percentage(stat)}} · {{stat.usable}} / {{stat.total}}</span>
                 </template>
-                <span v-else>{{stat?'无样本':'—'}}</span>
+                <span v-else>{{metricText(row,key)}}</span>
               </td>
             </tr></tbody>
           </table></div>
@@ -285,7 +285,7 @@ onActivated(() => {
             <option v-for="n in [100,90,80,70,60,50,25,10,1]" :key="n" :value="n">{{n}}%</option>
           </select></label>
         </div>
-        <p class="muted small">只筛选已复检报告，不改变投递要求。有样本但全部不可用才计为 0%。无样本单独列出，不适用的指标和无法解析的报告不计入。</p>
+        <p class="muted small">只筛选已复检报告，不改变投递要求。有样本但全部不可用才计为 0%。无样本单独列出，不适用的指标和无法解析的报告不计入。按原始条数判断，接近整数门槛且未达到时用「小于」标识。</p>
         <div class="line shortcuts">
           <button v-for="q in quick" :key="q.id" class="reason" :disabled="!!busy" :aria-pressed="filter===q.id" @click="filter=filter===q.id?'':q.id">{{q.name}} · {{q.count}} 份</button>
         </div>
@@ -330,8 +330,8 @@ onActivated(() => {
                 <td>{{result?.quality ? percentage(moduleCoverage(result.quality)) : '—'}}</td>
                 <td>{{result?.quality ? percentage(verificationCoverage(result.quality)) : '—'}}</td>
                 <td><template v-if="result?.quality">
-                  <span class="fraction" :class="{missing: result.quality.statistics[k].total && !result.quality.statistics[k].usable}" v-for="k in metrics" :key="k" v-show="k!=='closes' || key.report_type==='post_market'">
-                    {{metricName[k]}} {{result.quality.statistics[k].total ? result.quality.statistics[k].usable+' / '+result.quality.statistics[k].total+' · '+percentage(result.quality.statistics[k]) : '—'}}
+                  <span class="fraction" :class="{missing: metricCoverage(result,k)?.total && !result.quality.statistics[k].usable}" v-for="k in metrics" :key="k">
+                    {{metricName[k]}} {{metricText(result,k)}}
                   </span>
                 </template><template v-else>{{result?'无法解析':'未复检'}}</template></td>
                 <td>{{result?result.issues.length+' 项':'—'}}</td>

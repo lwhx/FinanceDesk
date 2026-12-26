@@ -34,6 +34,12 @@ class Plans(StrictModel):
 class PlansUpdate(StrictModel):
     revision: str = Field(min_length=1, max_length=40)
     plans: Plans
+    confirm_all_dates: StrictBool = False
+
+    def changes_plans(self, existing):
+        # Inferred schedules serialize as three unrestricted rules for older clients.
+        # Saving those same rules must not opt into counting all historical slots.
+        return self.plans.model_dump() != existing or (self.revision == "initial" and self.confirm_all_dates)
 
 
 def read_plans(conn):
@@ -53,9 +59,11 @@ def in_plan(plans, session, day):
 def update_plans(engine, body):
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        _, revision = read_plans(conn)
+        existing, revision = read_plans(conn)
         if revision != body.revision:
             raise LedgerError("publication_plans_changed")
+        if not body.changes_plans(existing):
+            return {"plans": existing, "plans_revision": revision}
         values = dict(value=body.plans.model_dump_json(), updated_at=datetime.now(timezone.utc).isoformat())
         conn.execute(insert(app_settings).values(key=KEY, is_secret=0, **values)
                      .on_conflict_do_update(index_elements=[app_settings.c.key], set_=values))

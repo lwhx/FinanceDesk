@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { sessions, type MarketSession } from '../marketSessions'
-import { linkPlans, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
+import { linkPlans, planScope, plansDiffer, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
 
-type Impact = { confirmation:string; expired:number; reports:number; trimmed:number; sending:number }
+type Impact = { changed:boolean; plans_changed:boolean; confirmation:string; expired:number; reports:number; trimmed:number; sending:number }
 const props = defineProps<{data:PublicationData; disabled:boolean}>()
 const emit = defineEmits<{cancel:[]; saved:[revision:string]}>()
 const original = wizardDraft(props.data)
@@ -18,8 +18,14 @@ const confirmed = ref(false)
 const stale = computed(()=>original.revision!==props.data.plans_revision ||
   original.settings_revision!==props.data.settings_revision)
 const blocked = computed(()=>busy.value || props.disabled || stale.value)
-const estimate = computed(()=>planChanges(props.data.rows,draft.value.plans))
-const summaries = computed(()=>wizardChecks(draft.value,props.data))
+const allDates = ref(false)
+const different = computed(()=>plansDiffer(original.plans,draft.value.plans))
+watch(different, value=>{ if (value) allDates.value=false })
+const inferred = original.revision==='initial'
+const confirmAll = computed(()=>inferred && !different.value && allDates.value)
+const writePlans = computed(()=>different.value || confirmAll.value)
+const estimate = computed(()=>planChanges(props.data.rows,draft.value.plans,writePlans.value))
+const summaries = computed(()=>wizardChecks(draft.value,props.data,writePlans.value))
 const channels = computed(()=>props.data.alert_channels?.map(x=>x==='telegram'?'Telegram':'Server酱').join('、'))
 const choices = [
   {key:'monitor_sessions', label:'缺报检查'},
@@ -32,10 +38,6 @@ function preset(selected?:MarketSession[]) {
   draft.value = linkPlans(draft.value,props.data)
 }
 
-function scope(plan:{enabled:boolean;start_date:string|null}) {
-  return !plan.enabled ? '计划外' : plan.start_date ? plan.start_date+' 起' : '全部日期'
-}
-
 function back() {
   confirmed.value=false
   preview.value=undefined
@@ -43,16 +45,22 @@ function back() {
 }
 
 async function next() {
-  if (blocked.value || (preview.value && !confirmed.value)) return
+  if (blocked.value || (preview.value && (!preview.value.changed || !confirmed.value))) return
   busy.value=true
   issue.value=''
   try {
+    for (const {id} of sessions) draft.value.plans[id].start_date ||= null
+    const body={...draft.value,confirm_all_dates:confirmAll.value}
     if (!preview.value) {
-      for (const {id} of sessions) draft.value.plans[id].start_date ||= null
-      preview.value=await api<Impact>('/publications/wizard/preview',draft.value)
+      const impact=await api<Impact>('/publications/wizard/preview',body)
+      if (impact.plans_changed!==writePlans.value || typeof impact.changed!=='boolean') {
+        issue.value='服务端计划与当前预览不符，请刷新并核对部署版本。'
+        return
+      }
+      preview.value=impact
     } else {
       const result=await api<{plans_revision:string}>('/publications/wizard',
-        {...draft.value,confirmation:preview.value.confirmation})
+        {...body,confirmation:preview.value.confirmation})
       emit('saved',result.plans_revision)
     }
   } catch(e) {
@@ -81,7 +89,8 @@ async function next() {
         <n-button size="small" :disabled="blocked" @click="preset(sessions.map(s=>s.id))">全部时段联动</n-button>
         <n-button size="small" :disabled="blocked" @click="preset()">按勾选计划联动</n-button>
       </div>
-      <p class="small muted">联动会按计划勾选可用的检查和通知，取消计划外时段的对应选择。未启用的服务保留原设置。可逐项调整，起始日留空表示不限日期。</p>
+      <p class="small muted">联动会按计划勾选可用的检查和通知，取消计划外时段的对应选择。未启用的服务保留原设置。修改计划后，起始日留空表示覆盖全部日期。</p>
+      <label v-if="inferred && !different" class="small"><input type="checkbox" v-model="allDates" /> 停止推断，明确将三个时段的全部历史交易日纳入计划</label>
       <div class="grid">
         <section v-for="s in sessions" :key="s.id">
           <b>{{s.title}} · {{s.time}}（北京）</b>
@@ -99,11 +108,14 @@ async function next() {
       </div>
     </fieldset>
     <div v-else aria-live="polite">
-      <p>{{data.start_date}} 至 {{data.end_date}} 当前缺报 {{estimate.previous}} 个时段，待核对 {{estimate.unconfirmed}} 个。保存后缺报 {{estimate.planned}} 个，计划外空档 {{estimate.outside}} 个，起始日前空档 {{estimate.historical}} 个。</p>
+      <p v-if="!preview.changed">设置未修改，无需保存。</p>
+      <n-alert v-if="inferred && writePlans" type="warning">首次保存明确计划将停止推断。纳入计划且未填起始日的时段将统计全部历史交易日。</n-alert>
+      <p v-if="!writePlans">计划未修改。{{data.start_date}} 至 {{data.end_date}} 仍为缺报 {{estimate.previous}} 个时段，待核对 {{estimate.unconfirmed}} 个。</p>
+      <p v-else>{{data.start_date}} 至 {{data.end_date}} 当前缺报 {{estimate.previous}} 个时段，待核对 {{estimate.unconfirmed}} 个。保存后缺报 {{estimate.planned}} 个，计划外空档 {{estimate.outside}} 个，起始日前空档 {{estimate.historical}} 个。</p>
       <div class="grid">
         <section v-for="s in summaries" :key="s.id">
           <b>{{s.title}}</b>
-          <div>统计范围 · {{scope(original.plans[s.id])}} → {{scope(draft.plans[s.id])}}</div>
+          <div>统计范围 · {{planScope(original.plans[s.id],inferred)}} → {{planScope(draft.plans[s.id],inferred && !writePlans)}}</div>
           <div v-for="item in choices" :key="item.key">
             {{item.label}} · {{original[item.key].includes(s.id)?'开':'关'}} → {{draft[item.key].includes(s.id)?'开':'关'}}
           </div>
@@ -113,11 +125,11 @@ async function next() {
       </div>
       <p>将停止 {{preview.expired}} 条通知的后续发送，其中报告 {{preview.reports}} 条。另有 {{preview.trimmed}} 条合并告警将移除退订内容。</p>
       <n-alert type="warning" v-if="preview.sending">涉及 {{preview.sending}} 条发送中的通知，已发出的请求无法撤回。</n-alert>
-      <label><input type="checkbox" v-model="confirmed" :disabled="blocked" /> 我已核对计划、检查、外发订阅和队列影响，确认应用上述变更</label>
+      <label v-if="preview.changed"><input type="checkbox" v-model="confirmed" :disabled="blocked" /> 我已核对计划、检查、外发订阅和队列影响，确认应用上述变更</label>
     </div>
     <n-alert v-if="stale || issue" type="warning">{{stale?'配置已更新，请取消后重新打开向导。':issue}}</n-alert>
     <div class="actions">
-      <n-button size="small" type="primary" attr-type="submit" :disabled="blocked || (!!preview && !confirmed)" :loading="busy">
+      <n-button size="small" type="primary" attr-type="submit" :disabled="blocked || (!!preview && (!preview.changed || !confirmed))" :loading="busy">
         {{preview?'确认保存联动设置':'预览联动变更'}}
       </n-button>
       <n-button v-if="preview" size="small" :disabled="busy" @click="back">返回修改</n-button>

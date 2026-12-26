@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
+from ..market_revision import mark_market_changed
 from ..quality_targets import Targets
 from sqlalchemy import delete, and_, case, func, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -509,8 +510,10 @@ def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
         for i in range(0, len(dates), 900):
             conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date.in_(dates[i:i + 900])))
         stmt = sqlite_insert(calendar)
-        conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
-            set_={"is_open": stmt.excluded.is_open}), rows)
+        updated = conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
+            set_={"is_open": stmt.excluded.is_open}, where=calendar.c.is_open != stmt.excluded.is_open), rows)
+        if updated.rowcount:
+            mark_market_changed(conn)
     return {"success": True, "count": len(days)}
 
 

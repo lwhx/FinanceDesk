@@ -90,7 +90,7 @@ export function rawFieldUnit(row: Record<string, unknown>, key: string) {
 
 // JSON numbers may be serialized in exponential notation. A supplied string
 // must still match the original decimal-only contract.
-export function decimalText(value: number | string) {
+export function decimalText(value: number | bigint | string) {
   const raw = String(value)
   const scientific = typeof value === 'number' && raw.match(/^(-?)(\d)\.?(\d*)e-(\d+)$/)
   return scientific
@@ -149,7 +149,7 @@ function volumeSuffix(field:string,row:Record<string, unknown>) {
 }
 
 export function formatFinance(key: string, value: unknown, row?: Record<string, unknown>): FinanceDisplay | undefined {
-  if (typeof value !== 'string' && typeof value !== 'number') return
+  if (typeof value !== 'string' && typeof value !== 'bigint' && typeof value !== 'number') return
   const raw = String(value)
   // Never strip a supplied unit, parse an identifier or coerce arbitrary prose to a number.
   const decimal = decimalText(value)

@@ -37,7 +37,9 @@ def test_catalog_matches_scopes_without_leaking_identity(web, engine):
         k: list(v["inputSchema"]["properties"]) for k, v in full.items()}
     from backend.schemas import DailyReport
     expected = DailyReport.model_json_schema()["properties"]
-    assert catalog.json()["publication_schema"] == {
+    types = json.loads((Path(__file__).parents[1] / "frontend/src/publicationTypes.json").read_text())
+    assert {p[7:] for p in types if p.startswith("report.") and "." not in p[7:] and "[" not in p} == set(expected)
+    assert catalog.json()["publication_schema"] == {"types": types,
         "fields": list(expected), "report_types": expected["report_type"]["enum"], "test_flag": True}
     contract = json.loads((Path(__file__).parents[1] / "frontend/src/mcpContract.json").read_text())
     assert len(contract) == len(full) == 20

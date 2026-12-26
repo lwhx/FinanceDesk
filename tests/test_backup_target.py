@@ -1,12 +1,15 @@
 """Verified backups, retention, health and retry budget follow the current DAV settings."""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
+from filelock import FileLock
 
 from backend.backup_scheduler import BackupManager
 from backend.crypto import ConfigCrypto, generate_master_key
+from backend.db import backup_runs
 from backend.deployment import maintenance
 from backend.main import create_app
 from backend.monitoring import MonitorConfig, make_checks
@@ -81,7 +84,10 @@ def test_in_flight_switch_and_return_to_older_destination(engine, setup, monkeyp
     restarted = BackupManager(engine, settings_store=store)
     assert restarted.due() and not restarted.status()["target_verified"]
     with engine.connect() as conn:
-        checks = make_checks(conn, datetime.now(SH).replace(hour=12), MonitorConfig(enabled=True), restarted,
+        # Returning to a previous destination starts a fresh one-hour grace period.
+        now = datetime.now(SH)
+        assert make_checks(conn, now, MonitorConfig(enabled=True), restarted, None, [])["backup_overdue"][2] == "resolved"
+        checks = make_checks(conn, now + timedelta(hours=1), MonitorConfig(enabled=True), restarted,
                              None, [])
     assert checks["backup_overdue"][2] == "active"
     assert checks["backup_retention"][2] == "resolved"
@@ -135,11 +141,12 @@ def test_manual_queue_rechecks_target_after_dequeue(setup, monkeypatch):
     assert status["manual_cancelled_at"] and not status["running"] and not status["runs"]
 
 
-def test_first_plan_and_grace_across_midnight(engine, setup):
+def test_first_plan_and_grace_across_midnight(engine, setup, monkeypatch):
     store, _, _ = setup
+    first = datetime(2030, 1, 1, 23, 59, tzinfo=SH)
+    freeze_settings(monkeypatch, first - timedelta(hours=2))
     store.update_backup(webdav_url="https://dav.example.invalid/new", schedule_time="23:59")
     manager = BackupManager(engine, settings_store=store)
-    first = datetime.now(SH).replace(hour=23, minute=59, second=0, microsecond=0)
 
     def overdue(now):
         with engine.connect() as conn:
@@ -169,3 +176,116 @@ def test_backup_run_rejects_stale_form_and_keeps_legacy_post(engine):
     stale = client.post(path, headers=HEAD, json={"revision": previous})
     assert stale.status_code == 409 and stale.json()["detail"] == "backup_settings_changed"
     assert client.post(path, headers=HEAD).json()["status"] == "queued"
+
+
+def freeze_settings(monkeypatch, now):
+    monkeypatch.setattr("backend.settings._utc_now", lambda: now.astimezone(timezone.utc).isoformat())
+
+
+def overdue(manager, now):
+    with manager.engine.connect() as conn:
+        return make_checks(conn, now, MonitorConfig(enabled=True), manager, None, [])["backup_overdue"][2]
+
+
+@pytest.mark.parametrize("change", ["enable", "switch", "earlier"])
+@pytest.mark.parametrize("hour", [12, 23])
+def test_late_schedule_grace_uses_activation_instant(engine, setup, monkeypatch, change, hour):
+    store, manager, _ = setup
+    activated = datetime(2030, 1, 1, hour, 52, 39, tzinfo=SH)
+    freeze_settings(monkeypatch, activated - timedelta(days=2))
+    store.update_backup(enabled=change != "enable", schedule_time="23:59" if change == "earlier" else "03:00")
+    freeze_settings(monkeypatch, activated)
+    store.update_backup(**{"switch": {"generate_key": True}, "enable": {"enabled": True},
+                           "earlier": {"schedule_time": "03:00"}}[change])
+    assert manager.due(activated)
+    assert overdue(manager, activated + timedelta(seconds=1)) == "resolved"
+    # Restarts and unrelated edits must not extend the grace window.
+    freeze_settings(monkeypatch, activated + timedelta(minutes=15))
+    store.update_backup(timeout=90)
+    restarted = BackupManager(engine, settings_store=store)
+    assert overdue(restarted, activated + timedelta(seconds=3599)) == "resolved"
+    assert overdue(restarted, activated + timedelta(hours=1)) == "active"
+    assert overdue(restarted, activated + timedelta(hours=2)) == "active"
+
+
+def test_later_schedule_retains_same_day_automatic_success(engine, setup, monkeypatch):
+    store, manager, _ = setup
+    day = datetime(2030, 1, 1, 12, tzinfo=SH)
+    freeze_settings(monkeypatch, day)
+    store.update_backup(schedule_time="03:00")
+    assert manager.due(day)
+    with engine.begin() as conn:
+        conn.execute(backup_runs.insert().values(backup_day=day.date().isoformat(), trigger="scheduled",
+                     started_at=int(day.timestamp()), finished_at=int(day.timestamp())+60, status="success"))
+    freeze_settings(monkeypatch, day + timedelta(minutes=10))
+    store.update_backup(schedule_time="14:00")
+    check = day + timedelta(hours=3)
+    assert not manager.due(check)
+    assert overdue(manager, check) == "resolved"
+    # At the next deadline the old success no longer covers the new day.
+    assert manager.due(check + timedelta(days=1))
+    assert overdue(manager, check + timedelta(days=1)) == "active"
+    # A changed destination on the same day must be verified independently.
+    freeze_settings(monkeypatch, check)
+    store.update_backup(generate_key=True)
+    assert manager.due(check)
+    assert overdue(manager, check) == "resolved"
+    assert overdue(manager, check + timedelta(hours=1)) == "active"
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_file_lock_keeps_manual_request_pinned_until_claim_or_cancellation(setup, switch):
+    store, manager, uploads = setup
+    manager.thread = SimpleNamespace(is_alive=lambda: True)
+    with FileLock(manager.file_lock.lock_file, timeout=0):
+        assert manager.request(manager.config.revision)[0]
+        for _ in range(2):
+            assert manager._run_queued()
+            status = manager.status()
+            assert status["queued"] and status["waiting_for_lock"] and not status["running"]
+            assert not status["runs"] and not uploads
+            assert manager.request() == (False, "backup_busy")
+        if switch:
+            store.update_backup(webdav_url="https://dav.example.invalid/new")
+    assert manager._run_queued() is (not switch)
+    status = manager.status()
+    assert not status["waiting_for_lock"] and not status["queued"] and not status["running"]
+    assert not manager._run_queued()
+    if switch:
+        assert status["manual_cancelled_at"] and not uploads and not status["runs"]
+    else:
+        assert not status["manual_cancelled_at"] and uploads == [set()]
+        assert [(r["trigger"], r["status"]) for r in status["runs"]] == [("manual", "success")]
+
+
+def test_repeated_dst_hour_counts_real_grace_time(setup, monkeypatch):
+    store, manager, _ = setup
+    tz = ZoneInfo("America/New_York")
+    store.update_general(timezone_name=tz.key)
+    enabled = datetime(2030, 11, 3, 1, 30, tzinfo=tz, fold=0)
+    freeze_settings(monkeypatch, enabled)
+    store.update_backup(generate_key=True, schedule_time="01:00")
+    twice = enabled.replace(fold=1)
+    assert twice.timestamp() - enabled.timestamp() == 3600
+    assert manager.due(enabled)
+    assert overdue(manager, datetime.fromtimestamp(twice.timestamp()-1, tz)) == "resolved"
+    assert overdue(manager, twice) == "active"
+
+
+def test_switch_during_file_lock_contention_cancels_instead_of_rebinding(setup, monkeypatch):
+    store, manager, uploads = setup
+    manager.thread = SimpleNamespace(is_alive=lambda: True)
+    original = manager.run_once
+
+    def switch_before_requeue(*args, **kwargs):
+        result = original(*args, **kwargs)
+        assert result["status"] == "busy"
+        store.update_backup(generate_key=True)
+        return result
+
+    monkeypatch.setattr(manager, "run_once", switch_before_requeue)
+    with FileLock(manager.file_lock.lock_file, timeout=0):
+        assert manager.request()[0] and manager._run_queued()
+    status = manager.status()
+    assert not status["waiting_for_lock"] and not status["queued"] and not status["running"]
+    assert status["manual_cancelled_at"] and not manager._run_queued() and not uploads

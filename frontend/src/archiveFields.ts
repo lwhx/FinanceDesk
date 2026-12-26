@@ -23,7 +23,7 @@ const aliases: Record<string, Family[]> = {
 function comparable(row: Row, key: string, kind: Family['kind']) {
   const value = row[key]
   if (kind === 'name') return typeof value === 'string' ? value.trim() : undefined
-  if (typeof value !== 'number' && typeof value !== 'string') return
+  if (typeof value !== 'number' && typeof value !== 'bigint' && typeof value !== 'string') return
   if ((kind==='cash' || kind==='percent') && !financeUnitCompatible(row,key)) return
   if (kind === 'count' && !/^\d+$/.test(String(value))) return
   const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(decimalText(value))
