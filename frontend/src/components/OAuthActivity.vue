@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { scopeLabel, oauthErrorLabel } from '../mcpScopes'
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
@@ -66,7 +67,7 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <div v-if="data.grants.length" class="table-scroll"><table>
         <thead><tr><th>授权标识</th><th>已授权范围</th><th>首次授权</th><th>最近访问</th><th>最近刷新</th><th>访问令牌剩余</th><th>刷新令牌剩余</th><th>操作</th></tr></thead>
         <tbody><tr v-for="g in data.grants" :key="g.ref">
-          <td>{{g.ref.slice(0,8)}}</td><td><div v-for="s in g.scopes" :key="s"><code>{{s}}</code></div></td><td>{{stamp(g.issued)}}</td><td>{{stamp(g.access)}}</td><td>{{stamp(g.refreshed)}}</td>
+          <td>{{g.ref.slice(0,8)}}</td><td><div v-for="s in g.scopes" :key="s">{{scopeLabel(s)}} <code class="muted small">{{s}}</code></div></td><td>{{stamp(g.issued)}}</td><td>{{stamp(g.access)}}</td><td>{{stamp(g.refreshed)}}</td>
           <td>{{remaining(g.access_expires)}}</td><td><strong v-if="g.refresh_expires&&g.refresh_expires>now&&g.refresh_expires-now<=604800">即将到期 · </strong>{{remaining(g.refresh_expires)}}</td>
           <td><n-button size="tiny" type="error" :disabled="busy" @click="revoke(g.ref)">撤销授权</n-button></td>
         </tr></tbody>
@@ -74,8 +75,13 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <p v-else class="muted">暂无可用授权。首次连接后显示令牌有效期。</p>
       <p class="muted small">北京时间 · 最近访问每分钟最多更新一次 · 计数取当前密钥在最近 2,000 条事件中的记录。升级前未记录的时间显示为「—」。</p>
       <details v-if="data.events.length"><summary>最近 {{data.events.length}} 条授权事件</summary>
-        <div class="table-scroll"><table><thead><tr><th>时间</th><th>事件</th><th>授权标识</th><th>错误码</th></tr></thead>
-          <tbody><tr v-for="e in data.events" :key="e.id"><td>{{stamp(e.occurred_at)}}</td><td>{{names[e.event]||e.event}}</td><td>{{e.grant_ref?.slice(0,8)||'—'}}</td><td>{{e.error_code||'—'}}</td></tr></tbody>
+        <div class="table-scroll"><table><thead><tr><th>时间</th><th>事件</th><th>授权标识</th><th>错误详情</th></tr></thead>
+          <tbody><tr v-for="e in data.events" :key="e.id">
+            <td>{{stamp(e.occurred_at)}}</td><td :title="e.event">{{names[e.event]||e.event}}</td>
+            <td>{{e.grant_ref?.slice(0,8)||'—'}}</td>
+            <td v-if="e.error_code">{{oauthErrorLabel(e.error_code)}} <code class="small muted">{{e.error_code}}</code></td>
+            <td v-else>—</td>
+          </tr></tbody>
         </table></div>
       </details>
     </template>

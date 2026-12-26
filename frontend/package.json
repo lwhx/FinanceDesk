@@ -1,7 +1,7 @@
 {
   "name": "financedesk-web",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "markdown-it": "15.2.1",
     "vue": "^3.5.13",
     "naive-ui": "^2.41.0",
     "echarts": "^5.6.0"

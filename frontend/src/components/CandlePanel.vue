@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FinanceValue from './FinanceValue.vue'
 import {ref,computed,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {NCard,NButton,NAlert} from 'naive-ui'
 import * as echarts from 'echarts/core'
@@ -6,7 +7,7 @@ import {CandlestickChart,LineChart} from 'echarts/charts'
 import {GridComponent,TooltipComponent,DataZoomComponent} from 'echarts/components'
 import {CanvasRenderer} from 'echarts/renderers'
 import {api,type Stock} from '../api'
-import {beijingToday,amount} from '../portfolio'
+import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 interface Bar {open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
 interface Row {trade_date:string;bar:Bar|null}
@@ -27,7 +28,7 @@ function paint(){
     yAxis:{type:'value',scale:true,axisLabel:{color:label},splitLine:{lineStyle:{color:props.dark?'#354154':'#e0e7ec'}}},
     tooltip:{trigger:'axis',renderMode:'richText',axisPointer:{type:'cross'},showContent:false},
     dataZoom:[{type:'inside',zoomOnMouseWheel:'ctrl',moveOnMouseMove:false},{type:'slider',bottom:6,height:22,showDetail:false}],
-    series:[{name:'日 K',type:'candlestick',data,itemStyle:{color:up,color0:down,borderColor:up,borderColor0:down}},
+    series:[{name:'日 K',type:'candlestick',data,itemStyle:{color:up,color0:down,borderColor:up,borderColor0:down,borderColorDoji:label}},
       {name:'收盘',type:'line',connectNulls:false,showSymbol:true,symbolSize:4,
         lineStyle:{color:'#498bc0',width:1.25},itemStyle:{color:'#498bc0'},
         data:rows.value.map(r=>r.bar?Number(r.bar.close):null)}]},true)
@@ -68,9 +69,9 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <n-alert v-if="conflicts.length" type="warning">价格冲突已留空 {{conflicts.join('、')}}</n-alert>
     <div v-if="selected" class="reading">
-      <strong>{{selected.trade_date}}</strong><span>开 {{amount(selected.bar?.open)}}</span>
-      <span>高 {{amount(selected.bar?.high)}}</span><span>低 {{amount(selected.bar?.low)}}</span>
-      <span>收 {{amount(selected.bar?.close)}}</span>
+      <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :value="selected.bar?.open"/></span>
+      <span>高 <FinanceValue field="high" :value="selected.bar?.high"/></span><span>低 <FinanceValue field="low" :value="selected.bar?.low"/></span>
+      <span>收 <FinanceValue field="close" :value="selected.bar?.close"/></span>
       <small>{{!selected.bar?'未取得':selected.bar.source==='report'?'盘后 V'+selected.bar.version:'补充日线'}}</small>
     </div>
     <div v-show="available.length" ref="el" class="candle" role="img" :aria-label="stock.code+' 日线图，详细价格可展开查看'"></div>
@@ -78,7 +79,7 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <p class="muted small">已录入 {{rows.length}} 个交易日 · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
     <details v-if="available.length"><summary>查看日线明细</summary>
       <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th></tr></thead>
-        <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td><td>{{amount(r.bar?.open)}}</td><td>{{amount(r.bar?.high)}}</td><td>{{amount(r.bar?.low)}}</td><td>{{amount(r.bar?.close)}}</td><td>{{amount(r.bar?.volume)}}</td></tr></tbody>
+        <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td><td><FinanceValue field="open" :value="r.bar?.open"/></td><td><FinanceValue field="high" :value="r.bar?.high"/></td><td><FinanceValue field="low" :value="r.bar?.low"/></td><td><FinanceValue field="close" :value="r.bar?.close"/></td><td><FinanceValue field="volume" :value="r.bar?.volume"/></td></tr></tbody>
       </table></div></details>
   </n-card>
 </template>

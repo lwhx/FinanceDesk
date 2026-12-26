@@ -4,7 +4,7 @@ import { NAlert, NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
 import { reasonLabels, rowRanges } from '../qualityHints'
-import { labels, qualityLabels } from '../sections'
+import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
 const props = defineProps<{ quality: ReportQuality }>()
 const zero = computed(() => props.quality.preflight?.zero_usable || [])
@@ -27,7 +27,7 @@ function explain(code:string) {
   const [key,reason] = code.split('.')
   const row = sections.find(section=>key===section)
   const count = row && props.quality.rows?.[row]?.reasons[reason]
-  return [labels[key] || '收盘价', reasonLabels[reason] || code, count && count+' 条'].filter(Boolean).join(' · ')
+  return [fieldLabel(key), reasonLabels[reason] || code, count && count+' 条'].filter(Boolean).join(' · ')
 }
 
 </script>
@@ -35,14 +35,14 @@ function explain(code:string) {
   <n-card class="panel" size="small" title="日报质量与统计可用性">
     <template #header-extra><n-tag size="small" :type="quality.warnings.length?'warning':'default'">{{quality.counts.verified||0}} / {{Object.keys(quality.modules).length}} 个模块已核实</n-tag></template>
     <n-alert v-if="zero.length" type="warning" title="已有记录，但以下项目没有可统计的数据">
-      <div v-for="key in zero" :key="key">{{ labels[key] || '收盘价' }} · {{ quality.preflight?.guidance[key] }}</div>
+      <div v-for="key in zero" :key="key">{{ fieldLabel(key) }} · {{ quality.preflight?.guidance[key] }}</div>
       请对照下方字段和行号核实原始来源，再决定是否修订。未核实的记录请保留原状态。
     </n-alert>
     <div class="coverage"><div v-for="[label,value] in coverage" :key="label"><small class="muted">{{ label }}</small><strong>{{ value }}</strong></div></div>
     <p class="muted small">{{sessionTitle(quality.session)}} · 显示可统计条数 / 提交条数和可用率，收盘价按证券去重。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
     <p v-if="aliases" class="muted small">已兼容 {{ aliases }} 条使用其他涨跌幅字段的记录，归档原文保持不变。</p>
     <p v-if="sections.some(k=>quality.modules[k]==='partial')" class="muted small">部分核实的指数和板块只统计明确标注为已核实、日期与来源符合要求的记录。</p>
-    <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code">{{ explain(code) }}</li></ul>
+    <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code" :title="code">{{ explain(code) }}</li></ul>
     <details v-if="quality.exclusions?.length">
       <summary>查看排除原因、字段与行号（{{ quality.exclusions.length }} 组）</summary>
       <p class="muted small">行号按各模块原始顺序从 1 开始。同一行可有多个问题，独立报价与持仓核对分别判定。</p>
@@ -51,9 +51,9 @@ function explain(code:string) {
           <thead><tr><th>模块</th><th>字段</th><th>排除原因</th><th>原始行号</th></tr></thead>
           <tbody>
             <tr v-for="item in quality.exclusions" :key="[item.section,item.field,item.reason].join('.')">
-              <td>{{ labels[item.section] || item.section }}</td>
-              <td><code>{{ item.field }}</code></td>
-              <td>{{ reasonLabels[item.reason] || item.reason }}</td>
+              <td :title="item.section">{{ fieldLabel(item.section) }}</td>
+              <td>{{ qualityFieldLabel(item.field) }}<code class="muted">{{ item.field }}</code></td>
+              <td :title="item.reason">{{ reasonLabels[item.reason] || item.reason }}</td>
               <td><div class="coordinates">{{ item.section==='market_funds' ? '模块整体' : rowRanges(item.indices) }}</div></td>
             </tr>
           </tbody>
@@ -67,7 +67,7 @@ function explain(code:string) {
       <p class="muted small">同一行可能有多个问题。请先核实来源再提交修订版本，未确认的记录应保留原核验状态。</p>
     </details>
     <details><summary>查看各模块核实状态</summary>
-      <dl class="facts"><template v-for="(value,key) in quality.modules" :key="key"><dt>{{ labels[key] }}</dt><dd>{{qualityLabels[value]}}</dd></template></dl>
+      <dl class="facts"><template v-for="(value,key) in quality.modules" :key="key"><dt :title="key">{{ fieldLabel(key) }}</dt><dd :title="value">{{qualityLabels[value] || value}}</dd></template></dl>
     </details>
   </n-card>
 </template>
@@ -75,7 +75,7 @@ function explain(code:string) {
 .coverage { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:10px }
 .n-alert + .coverage { margin-top:12px }
 .coordinates { max-height:9em; overflow:auto }
-code { font-size:12px }
+code { display:block; font-size:12px; white-space:normal; overflow-wrap:anywhere }
 .coverage div { background:var(--bg);padding:10px 14px;border-radius:8px }
 strong { display:block;font-size:17px;font-variant-numeric:tabular-nums }
 summary { cursor:pointer }
