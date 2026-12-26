@@ -43,6 +43,7 @@ SCHEMA_REVISIONS = (
     ("0012_mcp_portfolio", ("portfolio_syncs",)),
     ("0013_market_data", ("market_daily", "calendar_sources")),
     ("0014_asset_types", ("trades",)),
+    ("0015_publication_center", ("scheduled_reports", "publication_deliveries")),
 )
 
 
@@ -439,35 +440,55 @@ def restore_to_file(config, name, output, transport=None):
         with WebDAV(config, transport=transport) as dav:
             dav.download(name, enc)
         decrypt_file(enc, raw, config.key)
-        conn = sqlite3.connect(raw)
-        try:
-            revision = check_database(conn)
-            with conn:
-                conn.execute("DELETE FROM sessions")
-                if revision >= "0009_chatgpt_oauth":
-                    conn.execute("DELETE FROM oauth_credentials")
-                    conn.execute("DELETE FROM oauth_clients")
-                if revision >= "0010_reliable_reports":
-                    conn.execute("DELETE FROM oauth_events")
-                # Restored notification queues are history, not authorization to resend.
-                if revision >= "0005_monitoring":
-                    ts = int(time.time())
-                    conn.execute("""UPDATE notification_batches SET status='expired',
-                        last_error='restored_queue', finished_at=?
-                        WHERE status IN ('pending','sending')""", (ts,))
-                    conn.execute("""UPDATE notification_attempts SET status='unknown',
-                        error_code='restored_queue' WHERE status='sending'""")
-            conn.execute("PRAGMA journal_mode=DELETE")
-            check_database(conn)
-        except sqlite3.Error:
-            raise BackupError("restore_database_invalid") from None
-        finally:
-            conn.close()
-        # Atomic no-clobber publication on the same filesystem.
-        try:
-            os.link(raw, output)
-        except FileExistsError:
-            raise BackupError("restore_target_exists_or_live") from None
+        _stage_restored_copy(raw, output)
+
+
+def restore_local_to_file(source, output):
+    """Validate a local backup and stage a separate file without replaying side effects."""
+    output = Path(output).resolve()
+    if output.exists() or output == db_path():
+        raise BackupError("restore_target_exists_or_live")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".financedesk-restore-", dir=output.parent) as temp:
+        raw = Path(temp)/"restored.sqlite3"
+        snapshot(Path(source), raw)
+        _stage_restored_copy(raw, output)
+
+
+def _stage_restored_copy(raw, output):
+    conn = sqlite3.connect(raw)
+    try:
+        revision = check_database(conn)
+        with conn:
+            conn.execute("DELETE FROM sessions")
+            if revision >= "0009_chatgpt_oauth":
+                conn.execute("DELETE FROM oauth_credentials")
+                conn.execute("DELETE FROM oauth_clients")
+            if revision >= "0010_reliable_reports":
+                conn.execute("DELETE FROM oauth_events")
+            if revision >= "0015_publication_center":
+                conn.execute("""UPDATE scheduled_reports SET status='cancelled',payload=NULL,
+                    last_error='restored_queue',finished_at=? WHERE status IN ('pending','running')""",
+                    (int(time.time()),))
+            # Restored notification queues are history, not authorization to resend.
+            if revision >= "0005_monitoring":
+                ts = int(time.time())
+                conn.execute("""UPDATE notification_batches SET status='expired',
+                    last_error='restored_queue', finished_at=?
+                    WHERE status IN ('pending','sending')""", (ts,))
+                conn.execute("""UPDATE notification_attempts SET status='unknown',
+                    error_code='restored_queue' WHERE status='sending'""")
+        conn.execute("PRAGMA journal_mode=DELETE")
+        check_database(conn)
+    except sqlite3.Error:
+        raise BackupError("restore_database_invalid") from None
+    finally:
+        conn.close()
+    # Atomic no-clobber publication on the same filesystem.
+    try:
+        os.link(raw, output)
+    except FileExistsError:
+        raise BackupError("restore_target_exists_or_live") from None
 
 
 def test_webdav_connection(config, transport=None):

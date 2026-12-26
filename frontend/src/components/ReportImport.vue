@@ -3,7 +3,9 @@ import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, type Receipt } from '../api'
 import ReportQuality from './ReportQuality.vue'
-import { sessionTitle } from '../marketSessions'
+import { sessionTitle, type MarketSession } from '../marketSessions'
+
+const props = defineProps<{ target?: {day:string;session:MarketSession} }>()
 
 const busy = ref(false)
 const error = ref('')
@@ -30,6 +32,11 @@ async function preflight(event:Event) {
   try {
     const report=JSON.parse(await file.text())
     const result=await api<Receipt>('/reports/preview',report)
+    if(props.target && (result.is_test || result.trade_date!==props.target.day ||
+        result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
+      error.value='只能补入选定日期与时段的首份正式报告。请检查文件和当前归档状态。'
+      return
+    }
     receipt.value=result
     if(result.success) pending.value=report
     else error.value=problems[result.error_code||''] || result.error_code || '预检失败'
@@ -58,7 +65,7 @@ async function save() {
       <span v-if="receipt.version">V{{receipt.version}}</span></p>
     <ReportQuality :quality="receipt.quality"/>
     <div class="table-tools">
-      <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">确认导入{{receipt.is_test?'测试区':'正式区'}}</n-button>
+      <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">{{target?'确认补入正式报告':receipt.is_test?'确认导入测试区':'确认导入正式区'}}</n-button>
       <n-button :disabled="busy" size="small" @click="reset">{{ pending?'取消':'关闭' }}</n-button>
     </div>
   </template>

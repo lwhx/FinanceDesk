@@ -1,0 +1,297 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { NAlert, NButton, NCard } from 'naive-ui'
+import { api, ApiError } from '../api'
+import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
+import { errorLabel, stamp, stateLabels } from '../monitor'
+import {
+  groupDays, hasGap, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
+  retryRequest, slotDetail, type PublicationData, type Slot,
+} from '../publications'
+
+const emit = defineEmits<{
+  open: [day:string, version:number, session:MarketSession]
+  backfill: [day:string, session:MarketSession]
+}>()
+const data = shallowRef<PublicationData>()
+const busy = ref(false)
+const retrying = ref(false)
+const error = ref('')
+const message = ref('')
+const retryError = ref('')
+const gapsOnly = ref(false)
+const date = ref('')
+const expanded = ref('')
+const days = computed(()=>groupDays(data.value?.rows ?? [],gapsOnly.value))
+const selected = computed(()=>data.value?.rows.find(row=>slotKey(row)===expanded.value))
+const counts = computed(()=>{
+  const rows = data.value?.rows ?? []
+  return [
+    ['正式入库',rows.filter(r=>r.version).length],
+    ['超期缺报',rows.filter(hasGap).length],
+    ['日历未覆盖',new Set(rows.filter(r=>r.calendar==='unknown').map(r=>r.trade_date)).size+' 天'],
+    ['推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
+  ]
+})
+const last = computed(()=>data.value?.latest_mcp_submission)
+const sourceLabels: Record<string,string> = { mcp:'MCP', manual:'网页导入', scheduled:'站内定时', unknown:'未知来源' }
+const calendarLabels = {open:'交易日',closed:'休市',unknown:'日历未覆盖'}
+const format = (ts?:number|null)=>stamp(ts ?? null,data.value?.timezone)
+const slotKey = (row:Slot)=>row.trade_date+'-'+row.report_type
+function toggle(row:Slot) {
+  if (retrying.value) return
+  expanded.value = expanded.value===slotKey(row) ? '' : slotKey(row)
+  message.value = retryError.value = ''
+}
+
+let timer: ReturnType<typeof setTimeout> | undefined
+let request = 0
+let disposed = false
+let endDate = ''
+function schedule() {
+  clearTimeout(timer)
+  if (disposed || document.hidden) return
+  timer = setTimeout(()=>{ if (!document.hidden) void refresh() },30000)
+}
+async function refresh() {
+  if (disposed) return
+  clearTimeout(timer)
+  const id = ++request
+  busy.value = true
+  const query = new URLSearchParams({days:'14'})
+  if (endDate) query.set('end_date',endDate)
+  try {
+    const result = await api<PublicationData>('/publications?'+query)
+    if (disposed || id!==request) return
+    if (!date.value || (!endDate && date.value===data.value?.today)) date.value = result.end_date
+    data.value = result
+    error.value = ''
+    if (expanded.value && !selected.value) expanded.value = ''
+  } catch {
+    if (!disposed && id===request)
+      error.value = data.value ? '刷新失败，仍显示上次查询结果。请刷新后再操作。' : '读取发布记录失败，请检查服务状态并重试。'
+  } finally {
+    if (!disposed && id===request) {
+      busy.value = false
+      schedule()
+    }
+  }
+}
+function changeRange(day:string) {
+  if (retrying.value) return
+  date.value = endDate = day
+  data.value = undefined
+  expanded.value = message.value = retryError.value = error.value = ''
+  void refresh()
+}
+function visibility() {
+  if (document.hidden) clearTimeout(timer)
+  else if (!retrying.value && !busy.value) void refresh()
+}
+onMounted(()=>{
+  document.addEventListener('visibilitychange',visibility)
+  visibility()
+})
+onBeforeUnmount(()=>{
+  disposed = true
+  request++
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange',visibility)
+})
+defineExpose({ refresh })
+
+async function retry(row:Slot) {
+  const requestBody = retryRequest(row)
+  if (!requestBody || retrying.value || busy.value || error.value || selected.value!==row) return
+  const report = row.trade_date+' '+sessionTitle(row.report_type)+' V'+row.version
+  if (!window.confirm('确认向 Server酱 补发 '+report+' 的通知？将占用通道请求额度，可能重复送达。报告内容和归档版本不会改变。')) return
+  clearTimeout(timer)
+  message.value = retryError.value = ''
+  retrying.value = true
+  try {
+    const result = await api<{status:string;id:number}>('/publications/retry', requestBody)
+    if (result.status!=='queued') throw new Error()
+    message.value = report+' 的补发任务已入队，编号 '+result.id+'。请查看更新后的推送状态。'
+  } catch(e) {
+    if (e instanceof ApiError && e.detail==='retry_unavailable') retryError.value = '该通知已不能补发，请检查最新状态。'
+    else if (e instanceof ApiError && ['settings_changed','notification_daily_limit','notification_worker_unavailable'].includes(e.detail))
+      retryError.value = errorLabel(e.detail)
+    else retryError.value = '无法确认补发结果。请先核对投递记录，避免重复发送。'
+  } finally {
+    await refresh()
+    retrying.value = false
+  }
+}
+</script>
+
+<template>
+  <n-card class="panel center" size="small" title="14 天发布概览">
+    <template #header-extra>
+      <n-button size="small" :loading="busy" :disabled="retrying" @click="refresh()">刷新记录</n-button>
+    </template>
+    <form class="line" @submit.prevent="changeRange(date)">
+      <label>截至日期 <input type="date" v-model="date" class="archive-date" min="1990-01-01" :max="data?.today" /></label>
+      <n-button size="small" attr-type="submit" :disabled="retrying">查询</n-button>
+      <n-button size="small" :disabled="retrying" @click="changeRange('')">截至今天</n-button>
+      <label><input type="checkbox" v-model="gapsOnly" :disabled="retrying" />只看缺报日</label>
+    </form>
+    <n-alert v-if="error" type="error">{{error}}</n-alert>
+    <p v-if="!data && busy" role="status">正在读取发布记录…</p>
+    <template v-if="data">
+      <p class="muted small">{{data.start_date}} 至 {{data.end_date}} · {{data.timezone}} · {{format(data.now)}} 更新 · 页面可见时每 30 秒刷新</p>
+      <div class="numbers">
+        <div v-for="[name,value] in counts" :key="name"><small class="muted">{{name}}</small><strong>{{value}}</strong></div>
+      </div>
+      <div class="summary">
+        <section>
+          <strong>全站正式 MCP 投递</strong>
+          <p>最近提交 {{format(data.latest_mcp_at)}}</p>
+          <p v-if="last" class="small">{{last.trade_date==='unknown'?'日期未知':last.trade_date}} · {{sessionTitle(last.report_type)}} · {{submitLabels[last.status]}}
+            <span v-if="last.error_code"> · {{last.error_code}} {{rejectionHints[last.error_code]}}</span>
+          </p>
+          <p>最近新版本入库 {{format(data.latest_mcp_archive_at)}}</p>
+        </section>
+        <section>
+          <strong>Server酱 · {{stateLabels[data.serverchan_state] || data.serverchan_state}}</strong>
+          <p>今日请求 {{data.attempts_today}} / {{data.daily_limit}} · {{format(data.resets_at)}} 重置</p>
+          <p class="small">当前订阅 {{data.report_sessions.map(sessionTitle).join('、') || '无'}} · {{data.report_updates?'含修订版':'仅首版'}}</p>
+          <p v-if="data.attempts_today>=data.daily_limit" class="warn">本地额度已用完，重置后才可继续请求。</p>
+        </section>
+      </div>
+      <details v-if="data.future_missing.length" class="calendar">
+        <summary>未来 14 天有 {{data.future_missing.length}} 天缺少交易日历</summary>
+        <p>请在「系统管理 → 数据维护与投递记录」补全这些日期，以免正式报告被退回。</p>
+        <p>{{data.future_missing.join('、')}}</p>
+      </details>
+      <p class="muted small">选择时段查看提交、入库和通知。缺报按当前截止时间判断，与是否开启告警无关。时间表不能证明外部任务已经执行。</p>
+      <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的超期缺报。':'当前范围内暂无记录。'}}</div>
+      <div v-else class="calendar-grid">
+        <div class="grid columns">
+          <span>报告日期</span>
+          <strong v-for="s in sessions" :key="s.id">{{s.title}}</strong>
+        </div>
+        <article v-for="{day,slots} in days" :key="day">
+          <div class="grid">
+            <div class="day"><strong>{{day}}</strong><span class="muted small">{{calendarLabels[slots[0].calendar]}}</span></div>
+            <button v-for="slot in slots" :key="slot.report_type" type="button" class="slot"
+              :aria-expanded="slotKey(slot)===expanded"
+              :aria-label="[day,sessionTitle(slot.report_type),publicationLabels[slot.state],slot.version ? 'V'+slot.version : '',slotDetail(slot)].join(' ')"
+              :class="{overdue:hasGap(slot),archived:!!slot.version,issue:slot.state==='calendar_unknown'||slot.state==='rejected'}"
+              @click="toggle(slot)">
+              <small class="part">{{sessionTitle(slot.report_type)}}</small>
+              <strong>{{publicationLabels[slot.state]}}<template v-if="slot.version"> V{{slot.version}}</template></strong>
+              <small v-if="slotDetail(slot)" :class="{warn:slot.delivery?.status==='failed'}">{{slotDetail(slot)}}</small>
+            </button>
+          </div>
+          <section class="trace" v-if="selected && selected.trade_date===day">
+            <div class="line">
+              <strong>{{day}} · {{sessionTitle(selected.report_type)}}</strong>
+              <n-button v-if="selected.version" size="small" @click="emit('open',day,selected.version,selected.report_type)">查看 V{{selected.version}}</n-button>
+              <n-button v-else-if="hasGap(selected)" size="small" type="primary" :disabled="!!error || busy" @click="emit('backfill',day,selected.report_type)">补录报告</n-button>
+              <n-button size="small" :disabled="retrying" @click="toggle(selected)">收起</n-button>
+            </div>
+            <div class="stages">
+              <section>
+                <h4>计划与截止</h4>
+                <p>预期 {{selected.planned}}（北京）</p>
+                <p>截止 {{selected.deadline}}（站点）</p>
+                <p class="small">{{selected.monitor_enabled?'缺报告警已启用':'缺报告警未启用'}}</p>
+                <p v-if="selected.calendar==='unknown'">请先补全交易日历。</p>
+              </section>
+              <section>
+                <h4>最近正式提交</h4>
+                <template v-if="selected.submission">
+                  <p>{{sourceLabels[selected.submission.source] || '其他'}} · {{submitLabels[selected.submission.status]}}</p>
+                  <p>{{format(selected.submission.at)}}</p>
+                  <p v-if="selected.submission.status==='duplicate'">内容与 V{{selected.submission.version}} 相同，不新增版本或推送。</p>
+                  <p v-if="selected.submission.error_code" class="warn">{{selected.submission.error_code}} {{rejectionHints[selected.submission.error_code]}}</p>
+                </template>
+                <p v-else>未见正式提交记录</p>
+                <p v-if="selected.last_test_at" class="small">最近测试 {{format(selected.last_test_at)}}，不计入正式归档。</p>
+              </section>
+              <section>
+                <h4>正式归档</h4>
+                <template v-if="selected.version">
+                  <p>最新 V{{selected.version}}</p>
+                  <p>{{format(selected.archived_at)}}</p>
+                </template>
+                <p v-else>{{hasGap(selected)?'已超期，等待补录':publicationLabels[selected.state]}}</p>
+              </section>
+              <section>
+                <h4>Server酱 <template v-if="selected.version">· V{{selected.version}}</template></h4>
+                <template v-if="selected.delivery">
+                  <p>{{deliveryLabels[selected.delivery.status] || '状态未知'}}</p>
+                  <p v-if="selected.delivery.id && selected.delivery.created_at">入队 {{format(selected.delivery.created_at)}}</p>
+                  <p v-else-if="selected.delivery.status==='unknown'" class="small">历史记录不足，不能确认是否曾经发送。</p>
+                  <p v-if="selected.delivery.id && selected.delivery.attempts!=null">本批次请求 {{selected.delivery.attempts}} 次，自动重试 {{Math.max(0,selected.delivery.attempts-1)}} 次</p>
+                  <p v-if="selected.delivery.manual_retries">此版本已手动补发 {{selected.delivery.manual_retries}} 次，累计请求 {{selected.delivery.total_requests}} 次</p>
+                  <p v-if="selected.delivery.finished_at">结束 {{format(selected.delivery.finished_at)}}</p>
+                  <p v-if="selected.delivery.last_error" class="warn">{{errorLabel(selected.delivery.last_error)}}</p>
+                  <p v-if="selected.delivery.status==='pending' && selected.delivery.next_attempt">下次尝试不早于 {{format(selected.delivery.next_attempt)}}</p>
+                  <p v-else-if="selected.delivery.status==='pending'" class="warn">有效期内没有可用的重试时间。</p>
+                  <p v-if="selected.delivery.status==='accepted'" class="small">平台受理后仍需在接收端确认送达。</p>
+                  <n-button v-if="retryRequest(selected)" size="small" :loading="retrying" :disabled="!!error || busy" @click="retry(selected)">补发通知</n-button>
+                </template>
+                <p v-else>{{selected.version?'没有该版本的推送记录':'无正式归档，不触发报告通知。'}}</p>
+              </section>
+            </div>
+            <n-alert v-if="message" type="success">{{message}}</n-alert>
+            <n-alert v-if="retryError" type="error">{{retryError}}</n-alert>
+          </section>
+        </article>
+      </div>
+    </template>
+  </n-card>
+</template>
+
+<style scoped>
+.center{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.center p,.center h4{margin:5px 0}
+.line,.line label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.line label{gap:5px;min-width:0}
+.line input[type=date]{max-width:100%}
+.numbers,.summary,.stages,.grid{display:grid;gap:8px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.numbers{margin:14px 0}
+.numbers>div{background:var(--bg);border-radius:8px;padding:10px 14px}
+.numbers strong{display:block;font-size:21px}
+.summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:12px}
+.summary section{border-left:3px solid var(--accent);padding-left:12px}
+.calendar{padding:10px 12px;border:1px solid var(--border);border-radius:8px;margin-bottom:10px}
+.calendar summary,.warn{color:#a44826}
+.calendar summary{cursor:pointer}
+.grid{grid-template-columns:minmax(112px,0.75fr) repeat(3,minmax(0,1fr));margin:6px 0}
+.columns{text-align:center;padding:8px 0;color:var(--muted)}
+.columns span{text-align:left}
+.day,.slot{display:flex;align-items:center;justify-content:center;gap:4px 10px;flex-wrap:wrap}
+.day{justify-content:flex-start;align-content:center}
+.slot{border-radius:7px;color:var(--muted);background:var(--bg);padding:6px;border:1px solid transparent;min-height:44px}
+.slot strong{font-weight:550}
+.part{display:none}
+.slot.archived{background:color-mix(in srgb,var(--accent) 10%,var(--panel));color:var(--accent)}
+.slot.issue,.slot.overdue{background:color-mix(in srgb,#eb8735 10%,var(--panel));color:#945116}
+.slot.overdue{color:#ad352c}
+.dark .slot.overdue,.dark .warn{color:#ffa598}
+.dark .calendar summary,.dark .slot.issue{color:#ffc285}
+.slot:hover,.slot[aria-expanded=true]{border-color:var(--accent)}
+.slot[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--accent)}
+.trace{padding:14px;border:1px solid var(--border);border-radius:8px;margin-bottom:12px}
+.trace .line>strong{margin-right:auto}
+.stages{margin-top:12px;gap:14px}
+.stages section{border-top:2px solid var(--border);padding-top:4px;font-size:13px}
+.stages p{color:var(--muted)}
+.stages p.warn{color:#ac4a33}
+.dark .stages p.warn{color:#ffa598}
+@media(max-width:1080px){.stages{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:680px){
+  .summary,.stages{grid-template-columns:minmax(0,1fr);gap:10px}
+  .numbers{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+  .day{grid-column:1/-1;margin:5px 0}
+  .columns{display:none}
+  .part{display:block}
+  .slot{font-size:13px;padding:6px 2px;flex-direction:column}
+  .slot small{font-size:12px}
+  .line label:first-child{width:100%}
+  .trace{padding:10px}
+}
+</style>

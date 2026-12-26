@@ -1,5 +1,6 @@
 """Market sessions with separate test archives and a legacy closing-report alias."""
 import hashlib
+from datetime import date as calendar_date
 
 from sqlalchemy import and_, case, delete, exists, func, insert, literal, select, update
 
@@ -21,6 +22,18 @@ def storage_key(kind, test=False):
     # The legacy key also keeps existing foreign keys and historical hashes valid.
     key = LIVE if kind == "post_market" else kind
     return key + "_test" if test else key
+
+
+def log_day(payload):
+    """Only associate a rejected submission with an unambiguous calendar date."""
+    value = payload.get("trade_date") if isinstance(payload, dict) else None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            if calendar_date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    return "unknown"
 
 
 def log_session(payload):

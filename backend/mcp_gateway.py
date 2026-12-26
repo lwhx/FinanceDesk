@@ -18,7 +18,7 @@ from .archive import publish
 from .db import logs
 from .mcp_tokens import authorize_token_hash
 from .schemas import DailyReport, SH
-from .report_spaces import log_session, test_marker
+from .report_spaces import log_day, log_session, test_marker
 
 _current_token_meta: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "financedesk_inproc_mcp_token_meta", default=None
@@ -40,7 +40,7 @@ def _record_validation_failure(engine, info: dict, raw: bytes) -> None:
             conn.execute(
                 insert(logs).values(
                     saved_at=datetime.now(SH).isoformat(),
-                    trade_date="unknown",
+                    trade_date=log_day(args.get("report")),
                     status="rejected", is_test=int(test_marker(args.get("report"))),
                     report_type=log_session(args.get("report")),
                     error_code="validation_failed",
