@@ -1,7 +1,17 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { version } from './package.json'
+
+const sha = process.env.FINANCEDESK_REVISION || ''
+const revision = /^[0-9a-f]{40}$/.test(sha) ? sha : null
 export default defineConfig({
-  plugins: [vue()],
+  define: { __BUILD_REVISION__: JSON.stringify(revision) },
+  plugins: [vue(), {
+    name: 'financedesk-build-info',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify({ version, revision }) })
+    },
+  }],
   server: { proxy: { '/api': 'http://127.0.0.1:8000' } },
   build: {
     chunkSizeWarningLimit: 600,

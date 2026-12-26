@@ -3,6 +3,7 @@ WORKDIR /build
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+ARG FINANCEDESK_REVISION
 RUN npm run build
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
@@ -15,5 +16,7 @@ COPY mcp_server/ mcp_server/
 COPY migrations/ migrations/
 COPY alembic.ini ./
 COPY --from=web /build/dist frontend/dist
+ARG FINANCEDESK_REVISION
+ENV FINANCEDESK_REVISION=${FINANCEDESK_REVISION}
 EXPOSE 8000
 ENTRYPOINT ["python", "-m", "backend.entrypoint"]
