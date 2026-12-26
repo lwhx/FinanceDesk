@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {activeIncidentGroups,errorLabel} from '../src/monitor.ts'
-import {sitePlan,wizardDraft,wizardChecks,linkPlans,publicationChecks,yearBoundaryWarning,planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {archiveQuality,gapBreakdown,planChanges,slotLabel,sitePlan,wizardDraft,wizardChecks,linkPlans,publicationChecks,yearBoundaryWarning,planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryBlockReason,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -224,4 +224,44 @@ test('向导允许独立修改各项，联动不可用的通道时保留原设�
   assert.equal(data.report_sessions.length,3)
   const offline=linkPlans(draft,{...data,alert_channels:[],monitor_enabled:false,serverchan_state:'disabled'})
   assert.deepEqual(offline,draft)
+})
+
+test('failed delivery retries explain current blockers and reject stale controls',()=>{
+  const delivery = {id:17,status:'failed',can_retry:true}
+  for(const [reason,label] of Object.entries({
+    worker_unavailable:'后台',disabled:'关闭通知',unsubscribed:'未订阅',updates_disabled:'修订版',no_key:'SendKey',
+  })){
+    assert.ok(retryBlockReason(reason).includes(label))
+    assert.equal(retryRequest({...archive,delivery:{...delivery,retry_blocked:reason}}),null)
+  }
+  assert.equal(retryRequest({...archive,delivery:{...delivery,status:'pending'}}),null)
+})
+
+test('default plan uncertainty, disabled sessions and historical dates remain separate',()=>{
+  const unconfirmed = {...gap,report_type:'pre_market',gap_kind:'unconfirmed'}
+  const outside = {...gap,report_type:'post_market',overdue:false,in_plan:false,historical_gap:true,state:'historical_gap',gap_kind:'outside'}
+  const earlier = {...outside,trade_date:'2026-12-24',report_type:'intraday',gap_kind:'historical'}
+  const rows = [unconfirmed,gap,outside,earlier,{...archive,gap_kind:'missing'}]
+  assert.deepEqual(gapBreakdown(rows),{missing:1,unconfirmed:1,outside:1,historical:1})
+  assert.equal(slotLabel(unconfirmed),'计划待核对')
+  assert.equal(slotLabel(outside),'计划外空档')
+  assert.equal(slotDetail({...unconfirmed,state:'test_only'}),'计划待核对')
+  assert.equal(slotLabel({...unconfirmed,state:'test_only'}),'仅测试')
+  assert.equal(canBackfill(unconfirmed),true)
+  assert.equal(groupDays(rows,'historical')[0].day,'2026-12-24')
+  assert.deepEqual(groupDays(rows,'outside')[0].slots, [unconfirmed,gap,outside,rows[4]])
+  assert.equal(groupDays([unconfirmed],'missing').length,0)
+  assert.equal(groupDays([unconfirmed],'planned').length,1)
+  assert.equal(groupDays([unconfirmed],'unconfirmed').length,1)
+  const draft={pre_market:{enabled:false},intraday:{enabled:true,start_date:'2026-12-25'},post_market:{enabled:true}}
+  assert.deepEqual(planChanges(rows,draft),{previous:1,unconfirmed:1,planned:2,outside:1,historical:1})
+})
+
+test('archive quality distinguishes template goals from incomplete modules and unreadable data',()=>{
+  const none={total:0,usable:0,minimum:0,met:true}
+  const check={met:true,empty:3,exclusions:0,warnings:0,rows:{market_indices:none,sector_rankings:none,closes:none}}
+  assert.equal(archiveQuality(check),'模板门槛达标 · 3 个适用模块为空')
+  assert.match(archiveQuality(null),/无法复核/)
+  const rows={...check.rows,closes:{total:15,usable:0,minimum:1,met:false}}
+  assert.match(archiveQuality({...check,rows,met:false,exclusions:5}),/未达模板门槛 · 收盘价 0\/15 未达标 · 5 组排除项/)
 })

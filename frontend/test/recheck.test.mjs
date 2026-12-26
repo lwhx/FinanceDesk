@@ -67,3 +67,29 @@ test('内容齐全并不保证所有来源已核实或行情可用',()=>{
   assert.equal(percentage(verificationCoverage(report.quality)),'33.3%')
   assert.equal(percentage(summarize([finding(report,0)]).data.sector_rankings),'0%')
 })
+
+import { metricCoverage, matchesCoverage } from '../src/recheck.ts'
+
+test('行情快筛区别零可用、无样本、不适用和无法解析，按原始比值判定阈值',()=>{
+  const a=row('2026-01-01')
+  const matches=(key,min=80)=>matchesCoverage(a,'coverage:'+key,min)
+  assert.equal(matches('empty'),true)
+  assert.equal(matches('zero'),false)
+  assert.equal(matches('market_indices'),true)
+  assert.equal(matches('market_indices',66),false)
+  assert.equal(matches('sector_rankings'),false)
+  a.quality.modules.sector_rankings='not_applicable'
+  assert.equal(matches('empty'),false)
+  a.quality.statistics.market_indices={usable:4,total:5}
+  assert.equal(matches('market_indices'),false)
+  a.quality.statistics.closes={usable:0,total:3}
+  assert.equal(matches('zero'),true)
+  assert.equal(matches('closes'),true)
+  a.report_type='intraday'
+  assert.equal(matches('closes'),false)
+  assert.equal(matches('zero'),false)
+  assert.equal(metricCoverage(a,'closes'),undefined)
+  a.quality=null
+  assert.equal(matches('empty'),false)
+  assert.equal(matches('zero'),false)
+})

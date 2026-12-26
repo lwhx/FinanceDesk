@@ -5,12 +5,19 @@ export const quoteLabels: Record<string,string> = {
   open: '开盘', high: '最高', low: '最低', close: '收盘', volume: '成交量',
 }
 
-export type QuoteExclusion = {trade_date:string; version:number; reasons:string[]}
+export type QuoteExclusion = {trade_date:string; version:number; reasons:string[]; conflict_fields?:string[]}
+
+export function priceConflict(fields?:string[]) {
+  const labels = fields?.filter(key=>key!=='volume' && Object.hasOwn(quoteLabels,key))
+  if(!labels?.length)return '同日价格冲突，已留空'
+  const action = labels.includes('close') ? '收盘价及 K 线已留空' : '保留一致的收盘价，开高低已留空'
+  return labels.map(key=>quoteLabels[key]+'价').join('、')+'冲突，'+action
+}
 
 export function exclusionNotice(rejected:QuoteExclusion|null, lastDay?:string) {
   if(!rejected)return ''
   const reasons = rejected.reasons.map(reason=>reason==='price_conflict'
-    ? '同日价格冲突，已留空' : Object.hasOwn(reasonLabels,reason) ? reasonLabels[reason] : '报价未通过核验')
+    ? priceConflict(rejected.conflict_fields) : Object.hasOwn(reasonLabels,reason) ? reasonLabels[reason] : '报价未通过核验')
   const latest = lastDay ? '图中最近可用收盘价日期为 '+lastDay : '所选时段暂无可用收盘价'
   return rejected.trade_date+' 盘后 V'+rejected.version+' 的最新报价未采纳。'+reasons.join('。')+'。'+latest+'。'
 }
@@ -60,7 +67,7 @@ export const taskReasons = {
 }
 type TaskReason = keyof typeof taskReasons
 type SymbolIssue = Exclude<TaskReason,'calendar_missing'>
-export type SymbolStatus = TaskSymbol & Record<SymbolIssue,string[]> & {sessions:number;complete:number}
+export type SymbolStatus = TaskSymbol & Record<SymbolIssue,string[]> & {sessions:number;complete:number;conflict_fields?:Record<string,string[]>}
 export type TaskProgress = Omit<SavedTask,'symbols'> & {
   symbols:SymbolStatus[]; total:number; complete:number; quotes_needed:number
   conflicts:number; calendar_missing:string[]; next_step:string; waiting:boolean
@@ -91,7 +98,10 @@ export function taskStep(p:TaskProgress) {
   return p.next_step==='complete'&&p.total===p.complete ? '补全完成' : '待复核'
 }
 
-export type TaskIssue = {day:string;symbol:string;reasons:TaskReason[]}
+export type TaskIssue = {day:string;symbol:string;reasons:TaskReason[];fields?:string[]}
+export function issueLabel(item:TaskIssue) {
+  return item.reasons.map(r=>r==='price_conflict' && item.fields ? priceConflict(item.fields) : taskReasons[r]).join('、')
+}
 export function taskIssues(p:TaskProgress):TaskIssue[] {
   const issues:TaskIssue[]=p.calendar_missing.map(day=>({day,symbol:'',reasons:['calendar_missing']}))
   for(const s of p.symbols){
@@ -103,7 +113,10 @@ export function taskIssues(p:TaskProgress):TaskIssue[] {
         days.set(day,reasons)
       }
     }
-    for(const [day,reasons] of days) issues.push({day,symbol:s.market+s.code,reasons})
+    for(const [day,reasons] of days) {
+      const fields=s.conflict_fields?.[day]
+      issues.push({day,symbol:s.market+s.code,reasons,...(fields ? {fields} : {})})
+    }
   }
   return issues.sort((a,b)=>a.day.localeCompare(b.day)||a.symbol.localeCompare(b.symbol))
 }

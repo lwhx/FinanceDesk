@@ -4,7 +4,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import DotPublication from './DotPublication.vue'
 import QualityTargets from './QualityTargets.vue'
-import { api, defaultTargets, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
+import { api, sendReport, defaultTargets, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
 import { sessionTitle, type MarketSession } from '../marketSessions'
 import ReportQuality from './ReportQuality.vue'
 
@@ -14,7 +14,7 @@ interface Job {
   last_error:string|null; version:number|null
 }
 type List = { timezone:string; items:Job[]; more:boolean; now:number }
-type Draft = PublicationTargets & { timezone:string; report:unknown; run_at:string }
+type Draft = PublicationTargets & { timezone:string; run_at:string }
 type Preview = Receipt & { run_at:number; confirmation:string; timezone:string }
 const emit = defineEmits<{ changed:[] }>()
 const path = '/scheduled-reports'
@@ -28,7 +28,7 @@ const runAt = ref('')
 const error = ref('')
 const listError = ref('')
 const notice = ref('')
-const review = shallowRef<{draft:Draft; receipt:Preview}>()
+const review = shallowRef<{draft:Draft; receipt:Preview; raw:string}>()
 const labels:Record<string,string> = {
   pending:'等待发布', running:'处理中', completed:'已归档', failed:'未发布', cancelled:'已撤销',
   duplicate:'内容已存在，沿用原版本', created:'新建', updated:'修订',
@@ -106,10 +106,11 @@ async function preview() {
   invalidate()
   busy.value=true
   try {
-    const draft:Draft={...goals.value,timezone:result.value.timezone,run_at:runAt.value,report:JSON.parse(await file.value.text())}
-    const receipt=await api<Preview>(path+'/preview',draft)
+    const raw=await file.value.text()
+    const draft:Draft={...goals.value,timezone:result.value.timezone,run_at:runAt.value}
+    const receipt=await sendReport<Preview>(path+'/preview',raw,draft)
     if (!receipt.success) error.value=errors[receipt.error_code||''] || '预约预检未通过'
-    review.value={draft,receipt}
+    review.value={draft,receipt,raw}
   } catch(e) { error.value=message(e) }
   finally { busy.value=false }
 }
@@ -118,7 +119,7 @@ async function schedule() {
   busy.value=true
   error.value=''
   try {
-    const job=await api<Job>(path,{...review.value.draft, confirmation:review.value.receipt.confirmation})
+    const job=await sendReport<Job>(path,review.value.raw,{...review.value.draft, confirmation:review.value.receipt.confirmation})
     file.value=undefined
     runAt.value=''
     notice.value='已安排任务 #'+job.id+'。到期前可撤销。'

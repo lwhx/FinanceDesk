@@ -100,3 +100,53 @@ def test_upgrade_v103_links_valid_receipts_without_replay(tmp_path):
         assert db.execute("SELECT status,attempts FROM notification_batches").fetchall() == [("accepted",1)]*3
         assert db.execute("SELECT count(*) FROM scheduled_reports").fetchone() == (0,)
     assert list(tmp_path.glob("*.pre-0015-*.bak"))
+
+
+def test_retry_conditions_follow_live_configuration_and_preserve_history(engine):
+    app = create_app(engine=engine, origin=ORIGIN, admin_hash=password_hash("test-password"), internal_token=TOKEN)
+    ctx = app.state.ctx
+    client = TestClient(app)
+    login(client)
+    store = ctx.settings_store
+    store.update_monitor(enabled=False)
+    assert publish(engine, report(), ORIGIN)["version"] == 1
+    store.update_notify(enabled=True, serverchan_sendkey=KEY, report_sessions=["post_market"],
+                        report_updates=True, daily_limit=1)
+    assert publish(engine, report(base_version=1, market_summary={"conclusion": "changed"},
+                                  generated_at=DAY+"T22:00:00+08:00"), ORIGIN)["version"] == 2
+
+    def fail(*args):
+        raise NotificationError("provider_http_403")
+
+    ctx.monitor.sender = fail
+    ctx.monitor.deliver("serverchan", datetime.now(SH) + timedelta(seconds=5))
+    payload = {"trade_date": DAY, "report_type": "post_market", "version": 2, "id": 1}
+
+    def check(reason):
+        result = client.get("/api/v1/publications?days=1&end_date="+DAY).json()
+        row = result["rows"][2]
+        assert row["delivery"]["status"] == "failed"
+        assert row["delivery"]["can_retry"] == (reason is None)
+        assert row["delivery"].get("retry_blocked") == reason
+        assert "retry_blocked" not in row["delivery_history"][0]
+        assert KEY not in str(result)
+        if reason:
+            assert client.post(ENDPOINT, json=payload, headers=HEAD).status_code == 409
+
+    check("worker_unavailable")
+    ctx.monitor.thread = SimpleNamespace(is_alive=lambda: True)
+    store.update_notify(enabled=False)
+    check("disabled")
+    store.update_notify(enabled=True, report_sessions=[])
+    check("unsubscribed")
+    store.update_notify(report_sessions=["post_market"], report_updates=False)
+    check("updates_disabled")
+    store.update_notify(report_updates=True, clear_serverchan=True)
+    check("no_key")
+    store.update_notify(serverchan_sendkey=KEY)
+    check(None)
+    assert client.post(ENDPOINT, json=payload, headers=HEAD).json()["status"] == "queued"
+    result = client.get("/api/v1/publications?days=1&end_date="+DAY).json()
+    pending = result["rows"][2]["delivery"]
+    assert result["attempts_today"] == result["daily_limit"] == 1
+    assert pending["status"] == "pending" and pending["next_attempt"] == result["resets_at"]

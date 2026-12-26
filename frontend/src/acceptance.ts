@@ -1,15 +1,15 @@
 import type { Build, Runtime } from './deployment'
-import { catalogIssues, type McpTool } from './mcpScopes.ts'
+import { catalogIssues, validPublicationSchema, type PublicationSchema, type McpTool } from './mcpScopes.ts'
 import { labels, qualityLabels } from './sections.ts'
 import { sessions } from './marketSessions.ts'
-import { metrics, type Review } from './recheck.ts'
+import { finding, metrics, type Review } from './recheck.ts'
 import { diagnosis, backupReminder } from './deployment.ts'
 import { activeIncidentGroups } from './monitor.ts'
-import { hasGap, publicationChecks, publicationLabels, type PublicationData } from './publications.ts'
+import { gapBreakdown, publicationChecks, publicationLabels, type PublicationData } from './publications.ts'
 
 export type Probes = {
   center?:PublicationData
-  catalog?:{version:string; tools:McpTool[]}
+  catalog?:{version:string; tools:McpTool[]; publication_schema?:PublicationSchema}
   review?:{items:Review[];more:boolean}
 }
 export type Destination = 'publications'|'monitor'|'governance'|'test'|'mcp'|'backup'|'calendar'
@@ -75,7 +75,7 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   const add=(title:string,action:Destination,year?:number,urgent=false)=>todo.push({title,action,year,urgent})
   const info=server?.acceptance
   const {catalog,center,review}=results
-  const ready=catalog?.version===web.version && !catalogIssues(catalog.tools).length
+  const ready=catalog?.version===web.version && !catalogIssues(catalog.tools).length && validPublicationSchema(catalog.publication_schema)
   const migrated=info?.schema_expected==='0018_oauth_access_scope' && info.schema_current===true
   checks.push({title:'版本与构建',ok:!diagnosis(web,server)},
     {title:'数据库 '+(info?.schema_expected || ''),ok:migrated},
@@ -86,7 +86,10 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   const reviewed=completeReview(review)
   checks.push({title:'最新报告复检'+(reviewed && !latest?'（空库）':''),ok:reviewed})
   if (!reviewed) add('最新报告复检读取异常','governance',undefined,true)
-  else if (latest?.quality?.warnings?.length) add(latest.trade_date+' 最新报告有 '+latest.quality.warnings.length+' 项质量提示','governance')
+  else if (latest) {
+    const count=finding(latest,0).issues.length
+    if (count) add(latest.trade_date+' 最新报告有 '+count+' 项质量提示（含空缺模块）','governance')
+  }
   if (info?.open_tasks) add('跟进 '+info.open_tasks+' 项未归档的行情补全任务','governance')
   const groups=activeIncidentGroups({active_by_kind:info?.active_by_kind,incidents:[]})
   if (groups.length) add('未恢复告警 · '+groups.map(g=>g.title+' '+g.count).join('、'),'monitor',undefined,true)
@@ -94,9 +97,10 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   checks.push({title:'当天三时段发布记录',ok:valid})
   if (!valid) add('发布中心响应不完整，请重查','publications',undefined,true)
   else {
-    const gaps=center.rows.filter(hasGap)
+    const gaps=gapBreakdown(center.rows)
     const failed=center.rows.filter(row=>row.delivery?.status==='failed')
-    if (gaps.length) add('近 7 天计划内超期缺报 '+gaps.length+' 份','publications',undefined,true)
+    if (gaps.missing) add('近 7 天计划内超期缺报 '+gaps.missing+' 份','publications',undefined,true)
+    if (gaps.unconfirmed) add('近 7 天有 '+gaps.unconfirmed+' 个时段计划待核对','publications')
     if (failed.length) add('近 7 天最新版本推送失败 '+failed.length+' 份','publications',undefined,true)
     const missing=new Set([...(center.future_missing??[]),...(center.year_boundary?.missing??[])])
     if (center.rows.some(row=>row.trade_date===center.today && row.calendar==='unknown')) missing.add(center.today)

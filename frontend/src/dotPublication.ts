@@ -10,6 +10,7 @@ export function dotPrompt(session:MarketSession) {
     '只处理当前授权任务指定的交易日，使用北京时间 Asia/Shanghai，时段 report_type='+session+'。确认交易日和数据日期，休市或无法确认时停止。不得发布样例、补造来源、改写持仓或触发额外推送。',
     '先刷新工具目录。确认 FinanceDesk 的 publish_daily_report 支持 report 和以下全部顶层参数。缺少参数或权限时停止并报告，不得降级提交。',
     JSON.stringify(targets),
+    '核对 report 子字段和 report.report_type 可选值。若缺少布尔测试标记 report.is_test、只支持旧式 daily_market 或不含指定时段，停止并刷新客户端工具，不能用旧类型代替指定时段。',
     '按工具 schema 构造 report，schema_version="1.0"，trade_date 为 YYYY-MM-DD，generated_at 为实际生成时间（带时区）。首版 base_version=null，修订限已获授权的最新正式版本，填写其版本号。测试必须 is_test=true，禁止将测试稿转为正式稿。',
     '完整提供 market_summary、market_indices、market_funds、sector_rankings、market_sentiment、portfolio_snapshot、tomorrow_watchlist、announcements、dragon_tiger_list、news、market_events、stock_daily、stock_research、risk_alerts、ai_analysis，并在 data_quality 中为各模块注明 status、source_ids。缺失数据使用正确的空对象或空数组，注明原因，不能以 0 代填。',
     'data_sources 逐项填写唯一 id、provider、tool、data_date、acquired_at（带时区）、status。partial 模块中只有确有依据的行可标 verification_status="verified"，同时填写 trade_date 及 source_ids，引用本模块声明的同日已核实来源。保留未核实记录的真实状态。',

@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, tuple_
 
+from ..db import calendar
 from ..report_quality import assess
 from ..report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
 from ..schemas import ReportType
@@ -41,8 +42,11 @@ def _inventory(conn, scope, offset, limit):
     digest = hashlib.sha256()
     keys = []
     total = 0
-    for day, kind, version in conn.execute(scope):
-        digest.update(f"{day}/{kind}/{version}\n".encode())
+    # A manual calendar change alters historical eligibility without a new version.
+    dated = scope.add_columns(calendar.c.is_open).outerjoin(
+        calendar, calendar.c.trade_date == formal_reports.c.trade_date)
+    for day, kind, version, opened in conn.execute(dated):
+        digest.update(f"{day}/{kind}/{version}/{opened}\n".encode())
         if offset <= total < offset + limit:
             keys.append((day, kind, version))
         total += 1

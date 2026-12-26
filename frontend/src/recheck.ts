@@ -10,6 +10,24 @@ type Counts = { usable: number; total: number }
 const counts = (): Counts => ({ usable: 0, total: 0 })
 export const metrics = ['market_indices', 'sector_rankings', 'closes'] as const
 
+export type Metric = typeof metrics[number]
+export function metricCoverage(row:Review, key:Metric) {
+  if (!row.quality || (key==='closes' && row.report_type!=='post_market')) return
+  if (key!=='closes' && row.quality.modules[key]==='not_applicable') return
+  return row.quality.statistics[key]
+}
+
+// Compare the raw fraction. A missing sample is different from rejected rows.
+export function matchesCoverage(row:Review, filter:string, minimum:number) {
+  return metrics.some(key=>{
+    const stat=metricCoverage(row,key)
+    if (!stat) return false
+    if (!stat.total) return filter==='coverage:empty'
+    if (filter==='coverage:zero') return !stat.usable
+    return filter==='coverage:'+key && stat.usable*100 < minimum*stat.total
+  })
+}
+
 export function percentage(value: Counts) {
   return value.total ? Math.round(1000 * value.usable / value.total) / 10 + '%' : '—'
 }

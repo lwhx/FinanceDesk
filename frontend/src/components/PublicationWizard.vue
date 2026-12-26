@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { sessions, type MarketSession } from '../marketSessions'
-import { linkPlans, planPreset, planPreview, wizardChecks, wizardDraft, type PublicationData } from '../publications'
+import { linkPlans, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
 
 type Impact = { confirmation:string; expired:number; reports:number; trimmed:number; sending:number }
 const props = defineProps<{data:PublicationData; disabled:boolean}>()
@@ -18,7 +18,7 @@ const confirmed = ref(false)
 const stale = computed(()=>original.revision!==props.data.plans_revision ||
   original.settings_revision!==props.data.settings_revision)
 const blocked = computed(()=>busy.value || props.disabled || stale.value)
-const estimate = computed(()=>planPreview(props.data.rows,draft.value.plans))
+const estimate = computed(()=>planChanges(props.data.rows,draft.value.plans))
 const summaries = computed(()=>wizardChecks(draft.value,props.data))
 const channels = computed(()=>props.data.alert_channels?.map(x=>x==='telegram'?'Telegram':'Server酱').join('、'))
 const choices = [
@@ -99,7 +99,7 @@ async function next() {
       </div>
     </fieldset>
     <div v-else aria-live="polite">
-      <p>{{data.start_date}} 至 {{data.end_date}} 的计划内缺报将从 {{estimate.previous}} 个时段变为 {{estimate.planned}} 个，历史空档 {{estimate.historical}} 个。</p>
+      <p>{{data.start_date}} 至 {{data.end_date}} 当前缺报 {{estimate.previous}} 个时段，待核对 {{estimate.unconfirmed}} 个。保存后缺报 {{estimate.planned}} 个，计划外空档 {{estimate.outside}} 个，起始日前空档 {{estimate.historical}} 个。</p>
       <div class="grid">
         <section v-for="s in summaries" :key="s.id">
           <b>{{s.title}}</b>

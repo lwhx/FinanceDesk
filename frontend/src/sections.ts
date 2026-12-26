@@ -15,7 +15,7 @@ export const qualityLabels:Record<string,string>={verified:'来源声明已核�
 export const fields: Record<string, string> = {
   ...labels,
   id:'编号', code:'代码', market:'市场', name:'名称', title:'标题', type:'类型', date:'日期',
-  trade_date:'交易日', published_at:'发布时间', generated_at:'生成时间', saved_at:'入库时间',
+  calendar:'交易日历', trade_date:'交易日', published_at:'发布时间', generated_at:'生成时间', saved_at:'入库时间',
   created_at:'创建时间', updated_at:'更新时间', timezone:'时区', as_of:'截至日期', session:'报告时段',
   report_type:'报告时段', report_date:'报告日期', version:'版本', report_version:'报告版本',
   schema_version:'格式版本', base_version:'基础版本', is_test:'测试标记', data_quality:'数据质量',

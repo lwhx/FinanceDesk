@@ -5,14 +5,17 @@ import { validTargets } from '../src/api.ts'
 
 import tools from '../src/mcpContract.json' with { type:'json' }
 import { labels } from '../src/sections.ts'
-const web={version:'1.1.7',revision:'a'.repeat(40)}
+const web={version:'1.1.8',revision:'a'.repeat(40)}
 const server={...web,static:web,acceptance:{schema_expected:'0018_oauth_access_scope',schema_current:true,active_by_kind:{},open_tasks:0}}
 const ids=['pre_market','intraday','post_market']
 const center={today:'2026-12-31',plans:Object.fromEntries(ids.map(id=>[id,{enabled:false,start_date:null}])),
   now:Date.parse('2026-12-31T00:00Z')/1000,timezone:'Asia/Shanghai',alert_channels:[],alert_sessions:[],future_missing:[],
   rows:ids.map(report_type=>({trade_date:'2026-12-31',report_type,calendar:'open',state:'outside_plan',
     planned:'09:00',deadline:'09:15',monitor_enabled:false,in_plan:false,version:null,overdue:true})),report_sessions:[]}
-const catalog={...web,tools}
+const catalog={...web,tools,publication_schema:{
+  fields:['report_type','is_test','base_version','trade_date','generated_at'],
+  report_types:['daily_market',...ids],test_flag:true,
+}}
 const review={items:[],more:false}
 
 test('local acceptance separates operational reminders from endpoint success',()=>{
@@ -43,6 +46,10 @@ test('publication percentages require integers within range',()=>{
 
 test('升级验收拒绝子集、重复工具、旧权限、旧参数和损坏响应',()=>{
   assert.equal(tools.length,20)
+  for(const publication_schema of [undefined,{...catalog.publication_schema,test_flag:false},
+    {...catalog.publication_schema,report_types:['daily_market']}]) {
+    assert.equal(acceptance(web,server,{catalog:{...catalog,publication_schema},center,review}).checks[2].ok,false)
+  }
   for(const changed of [
     tools.slice(0,4),tools.slice(0,-1),[...tools,tools[0]], [null],
     [{...tools[0],parameters:tools[0].parameters.slice(0,-1)},...tools.slice(1)],
@@ -77,6 +84,12 @@ test('复检核对模块计数、时段、可用行上限、日期与摘要，�
   const check=review=>acceptance(web,server,{catalog,center,review}).checks[3].ok
   const valid=items=>check({items,more:true})
   assert.equal(valid([latest]),true)
+  for (const warnings of [[],['market_summary.empty_module','market_summary.empty_module']]) {
+    const items=[{...latest,quality:{...quality,empty_modules:['market_summary'],warnings}}]
+    const result=acceptance(web,server,{catalog,center,review:{items,more:false}})
+    assert.equal(result.checks[3].ok,true)
+    assert.match(result.todo.find(t=>t.action==='governance' && !t.urgent).title,/1 项质量提示/)
+  }
   assert.equal(valid([]),false)
   assert.equal(check({items:[]}),false)
   for(const row of [null,{...latest,quality:{}},{...latest,trade_date:'2026-02-30'},...[

@@ -72,7 +72,19 @@ class ScopedMCP(FastMCP):
     async def diagnostics(self):
         """Inspect registered schemas locally. No credentials, HTTP requests or tool invocations."""
         tools = await self.catalog(SCOPES)
-        return {"version": __version__, "tools": [
+        schema = next((t.inputSchema for t in tools if t.name == "publish_daily_report"), {})
+        report = schema.get("properties", {}).get("report", {})
+        ref = report.get("$ref", "")
+        if ref.startswith("#/$defs/"):
+            report = schema.get("$defs", {}).get(ref.removeprefix("#/$defs/"), {})
+        fields = report.get("properties", {})
+        flag = fields.get("is_test", {})
+        publication = {
+            "fields": list(fields),
+            "report_types": fields.get("report_type", {}).get("enum", []),
+            "test_flag": any(t.get("type") == "boolean" for t in flag.get("anyOf", [flag])),
+        }
+        return {"version": __version__, "publication_schema": publication, "tools": [
             {"name": tool.name, "scopes": sorted(REQUIRES[tool.name]),
              "parameters": list(tool.inputSchema.get("properties", {}))}
             for tool in tools]}

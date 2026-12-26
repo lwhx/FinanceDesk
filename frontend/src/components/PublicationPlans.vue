@@ -1,19 +1,21 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
+import { catalogIssues, validPublicationSchema, validTools, type PublicationSchema } from '../mcpScopes'
+import { stamp } from '../time'
 import PublicationWizard from './PublicationWizard.vue'
 import { sessions, type MarketSession } from '../marketSessions'
-import {planPreset, planPreview, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
+import {archiveQuality, gapBreakdown, planPreset, planChanges, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
 
 const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
-const emit = defineEmits<{saved:[];monitor:[];notifications:[]}>()
+const emit = defineEmits<{open:[day:string,version:number,session:MarketSession];saved:[];monitor:[];notifications:[]}>()
 const busy = ref(false)
 const wizard = ref(false)
 const draft = ref<PublicationPlans>()
 const quickStart = ref('')
 const reviewing = ref(false)
-const estimate = computed(()=>draft.value && planPreview(props.data.rows,draft.value))
+const estimate = computed(()=>draft.value && planChanges(props.data.rows,draft.value))
 const preview = computed(()=>draft.value && publicationChecks({...props.data,plans:draft.value}))
 
 function preset(ids: MarketSession[]) {
@@ -23,7 +25,22 @@ const base = ref('')
 const issue = ref('')
 const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
-const summary = computed(()=>publicationChecks(props.data))
+const summary = computed(()=>publicationChecks(props.data).map(s=>({
+  ...s, activity:props.data.diagnostics?.[s.id],
+  gaps:gapBreakdown(props.data.rows.filter(row=>row.report_type===s.id)),
+})))
+const capability = ref('正在核对本站工具目录…')
+onMounted(async()=>{
+  try {
+    const {tools,publication_schema} = await api<{tools:unknown;publication_schema?:PublicationSchema}>('/settings/mcp/catalog')
+    if (!validTools(tools)) throw new Error()
+    capability.value = !validPublicationSchema(publication_schema) || catalogIssues(tools).some(issue=>issue.includes('publish_daily_report'))
+      ? '本站发布工具与本版预检参数或权限要求不一致，请在 MCP 工具目录核对。'
+      : '本站发布工具支持预检和质量门槛。'
+  } catch {
+    capability.value = '未能读取本站工具目录，预检能力待核对。'
+  }
+})
 const attention = computed(()=>summary.value.filter(s=>s.issues.length).length)
 
 function edit() {
@@ -94,11 +111,29 @@ async function next() {
           <dt>缺报检查（站点）</dt><dd>{{s.check}}</dd>
           <dt>新告警推送</dt><dd>{{s.alert}}</dd>
         </dl>
+        <div v-if="s.activity" class="evidence small">
+          <strong>任务与归档对照</strong>
+          <p>所选期间缺报 {{s.gaps.missing}} · 待核对 {{s.gaps.unconfirmed}}</p>
+          <p>站内预约 · {{s.activity.running ? '执行中' : s.activity.appointment_at!=null ? '下次尝试 '+stamp(s.activity.appointment_at,data.timezone) : '无进行中的预约'}}</p>
+          <p v-if="s.activity.mcp">最近 MCP 入库 · {{s.activity.mcp.trade_date}} V{{s.activity.mcp.version}}<br>{{stamp(s.activity.mcp.at,data.timezone)}}<br><span class="muted" v-if="revision==='initial'">首次入库报告日 {{s.activity.mcp.first_day}}</span></p>
+          <p v-else>暂无 MCP 正式入库记录</p>
+          <template v-if="s.activity.latest">
+            <p>最新正式稿 ·
+              <n-button text type="primary" size="small" @click="emit('open',s.activity.latest.trade_date,s.activity.latest.version,s.id)">
+                {{s.activity.latest.trade_date}} V{{s.activity.latest.version}}
+              </n-button>
+            </p>
+            <p :class="{attention:!s.activity.latest.quality?.met}">{{archiveQuality(s.activity.latest.quality)}}</p>
+          </template>
+          <p v-else>暂无正式稿可复核</p>
+        </div>
         <ul v-if="s.issues.length" class="small attention">
           <li v-for="problem in s.issues" :key="problem">{{problem}}</li>
         </ul>
       </section>
     </div>
+    <p v-if="data.diagnostics" class="muted small">{{capability}}外部 Dot 任务及客户端参数需在发布端核对。预检不留投递记录，正式入库也无法证明执行过预检。</p>
+    <p v-if="data.diagnostics" class="muted small">预约和最近入库按全站记录展示。MCP 入库只计新增正式版本。最新正式稿按报告日期选取，含网页导入和站内定时。按当前 Dot 模板复核，要求无警告或排除项，开盘和盘后指数、板块可用率均至少 1%，盘后另要求收盘价可用率至少 1%。</p>
     <p class="muted small">自检按站点日期 {{data.today}} 和当前设置计算。发布计划只影响缺报统计，外部任务仍需在发布端设置并核对执行记录。报告推送仅支持 Server酱，实际受理情况见下方通知记录。</p>
     <p class="muted small" v-if="revision==='initial'">尚未设置计划，默认统计三个时段的全部交易日。</p>
     <p v-if="message" role="status">{{message}}</p>
@@ -113,7 +148,7 @@ async function next() {
           <n-button attr-type="button" size="small" :disabled="!data.report_sessions.length" @click="preset(data.report_sessions)">按已订阅时段</n-button>
         </div>
         <p class="small muted">点击快捷选项会将统一起始日填入所选时段。也可直接逐项编辑下方计划。</p>
-        <p class="small">起始日当天计入计划，留空表示不限制起始日。取消勾选会将该时段全部超期空缺列为历史空档。设置只改变统计范围，不会创建或停止外部任务、站内预约或告警。</p>
+        <p class="small">起始日当天计入计划，留空表示不限制起始日。取消勾选会将该时段全部超期空缺列为计划外空档。设置只改变统计范围，不会创建或停止外部任务、站内预约或告警。</p>
         <div class="rules">
           <div v-for="session in sessions" :key="session.id">
             <label><input type="checkbox" :disabled="busy" v-model="draft[session.id].enabled" /> {{session.title}}</label>
@@ -124,7 +159,7 @@ async function next() {
       </template>
       <section v-else-if="estimate" class="review" aria-live="polite">
         <strong>第二步 · 核对统计变化</strong>
-        <p>{{data.start_date}} 至 {{data.end_date}} 内，计划内缺报从 {{estimate.previous}} 个时段变为 {{estimate.planned}} 个，历史空档 {{estimate.historical}} 个。仅计算已知交易日，不会删除报告。</p>
+        <p>{{data.start_date}} 至 {{data.end_date}} 内，当前缺报 {{estimate.previous}} 个时段，待核对 {{estimate.unconfirmed}} 个。保存后缺报 {{estimate.planned}} 个，计划外空档 {{estimate.outside}} 个，起始日前空档 {{estimate.historical}} 个。仅计算已知交易日，不会删除报告。</p>
         <div v-for="s in preview" :key="s.id">
           <b>{{s.title}}</b> · {{s.scope}}
           <span v-if="s.issues.length" class="attention"> · {{s.issues.join('，')}}</span>
@@ -153,6 +188,7 @@ form{border-top:1px solid var(--border);margin-top:12px;padding-top:12px}
 .compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
 .compare section{border-radius:8px;background:var(--bg);padding:10px 12px;min-width:0}
 .compare dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:6px 0 0;font-size:13px}
+.evidence{margin-top:10px;border-top:1px solid var(--border);padding-top:8px}
 .compare ul{padding-left:18px;margin:8px 0 0;line-height:1.65}
 .compare dt{color:var(--muted)}
 .compare dd{margin:0;text-align:right}

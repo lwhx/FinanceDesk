@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 from ..quality_targets import Targets
 from sqlalchemy import delete, and_, case, func, select, tuple_
@@ -29,7 +29,7 @@ from ..db import calendar_sources, calendar, logs, mcp_tokens, reports as all_re
 from ..report_quality import assess
 from ..report_repairs import RepairCheck, RepairConfirmation, RepairDraft
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
-                             inspect_pending, migrate, preview, session_name, storage_key)
+                             inspect_pending, migrate, preview, session_name, storage_key, test_marker)
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
 from ..portfolio_sync import PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
@@ -286,6 +286,43 @@ def list_reports(
         for row in rows:
             row["report_type"] = session_name(row["report_type"].removesuffix("_test"))
     return rows
+
+
+@router.get("/api/v1/reports/{day}/export", dependencies=[Depends(require_session)])
+def export_report(day: date, version: int = Query(ge=1), test: bool = False, draft: bool = False,
+                  report_type: ReportType = "daily_market", ctx: AppContext = Depends(get_ctx)):
+    """Keep arbitrary JSON integers intact. Never construct a draft from a stale or test version."""
+    if draft and test:
+        raise HTTPException(422, "repair_test_not_allowed")
+    archive, index = (all_versions, all_reports) if test else (versions, reports)
+    kind, ds = storage_key(report_type, test), day.isoformat()
+    v, r = archive.c, index.c
+    stmt = select(v.payload, r.latest_version).select_from(archive.join(index, and_(
+        v.trade_date == r.trade_date, v.report_type == r.report_type
+    ))).where(v.trade_date == ds, v.report_type == kind, v.version == version)
+    with ctx.engine.connect() as conn:
+        row = conn.execute(stmt).first()
+    if not row:
+        raise HTTPException(404, "version_not_found")
+    if draft and row.latest_version != version:
+        raise HTTPException(409, "base_version_mismatch")
+    raw = row.payload
+    if draft:
+        try:
+            payload = json.loads(raw)
+            if (not isinstance(payload, dict) or test_marker(payload) or payload.get("trade_date") != ds
+                    or session_name(payload.get("report_type", LIVE)) != session_name(report_type)):
+                raise ValueError()
+            payload["base_version"] = version
+            raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError, RecursionError):
+            raise HTTPException(409, "report_unreadable") from None
+    suffix = "-draft" if draft else "-test" if test else ""
+    name = f"financedesk-{ds}-{session_name(report_type)}-v{version}{suffix}.json"
+    return Response(raw, media_type="application/json", headers={
+        "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.get("/api/v1/reports/{day}", dependencies=[Depends(require_session)])

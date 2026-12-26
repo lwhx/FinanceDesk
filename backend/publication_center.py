@@ -11,7 +11,9 @@ from .monitoring import day_start, future_calendar_gaps, year_boundary_coverage
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .publication_plans import in_plan, read_plans
-from .report_spaces import LIVE, SESSIONS, formal_reports, formal_versions, session_name, storage_key
+from .quality_targets import Targets
+from .report_quality import assess
+from .report_spaces import LIVE, SESSIONS, formal_reports, formal_versions, session_name, storage_key, test_marker
 
 # These are expectations for external publishers, not evidence of job execution.
 PLANS = {
@@ -66,11 +68,72 @@ def _latest_external(conn):
             day = "unknown"
         event = dict(_submission(last), trade_date=day,
                      report_type=last.report_type if last.report_type in SESSIONS else "unknown")
-    key = case((log.report_type == "post_market", LIVE), else_=log.report_type)
-    archived = conn.scalar(select(version.saved_at).select_from(logs).join(formal_versions, and_(
-        version.trade_date == log.trade_date, version.report_type == key, version.version == log.version
-    )).where(mcp, log.status.in_(("created", "updated"))).order_by(log.id.desc()).limit(1))
-    return event, _stamp(archived)
+    # Seek both ends of ix_publish_session instead of grouping all historical
+    # submissions. A later backfill must not silently move the inferred start
+    # date backwards. Ignore orphan log entries and legacy test versions.
+    recent = {}
+    last_id, archived_at = 0, None
+    for session in SESSIONS:
+        arrivals = select(log.id, log.trade_date, log.version, version.saved_at).select_from(logs).join(
+            formal_versions, and_(version.trade_date == log.trade_date, version.report_type == storage_key(session),
+                                 version.version == log.version)
+        ).where(mcp, log.report_type == session, log.status.in_(("created", "updated")))
+        row = conn.execute(arrivals.order_by(log.id.desc()).limit(1)).first()
+        if not row:
+            continue
+        first_day = conn.scalar(arrivals.with_only_columns(log.trade_date).order_by(log.id.asc()).limit(1))
+        recent[session] = dict(trade_date=row.trade_date, version=row.version, at=_stamp(row.saved_at),
+                               first_day=first_day)
+        if row.id > last_id:
+            last_id, archived_at = row.id, recent[session]["at"]
+    return event, archived_at, recent
+
+
+def _latest_report(conn, session):
+    # Recheck at most one formal version per session against the Dot template.
+    # A passing archive is not evidence of a dry run or of the caller's settings.
+    v = formal_versions.c
+    row = conn.execute(select(v.trade_date, v.version, v.saved_at, v.payload)
+                       .where(v.report_type == storage_key(session))
+                       .order_by(v.trade_date.desc(), v.version.desc()).limit(1)).first()
+    if not row:
+        return None
+    result = dict(trade_date=row.trade_date, version=row.version, at=_stamp(row.saved_at), quality=None)
+    goals = Targets(min_indices=int(session != "pre_market"), min_sectors=int(session != "pre_market"),
+                    min_closes=int(session == "post_market"))
+    try:
+        payload = json.loads(row.payload)
+        if (test_marker(payload) or payload["trade_date"] != row.trade_date
+                or session_name(payload.get("report_type", LIVE)) != session):
+            return result
+        check = assess(payload, conn, targets=goals, saved_at=row.saved_at)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):
+        return result  # One unreadable legacy report must not hide the timeline.
+    targets = check["targets"]
+    result["quality"] = dict(met=targets["met"] and not (check["warnings"] or check["exclusions"]),
+                             warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
+                             rows=targets["rows"], empty=len(targets["completeness"]["gaps"]))
+    return result
+
+
+def _diagnostics(conn, recent):
+    c = scheduled_reports.c
+    # A running job's next_attempt is the worker lease expiry, not a future
+    # execution time. Show that state separately from pending appointments.
+    pending = dict(conn.execute(select(c.report_type, func.min(c.next_attempt))
+                   .where(c.status == "pending").group_by(c.report_type)).all())
+    running = set(conn.scalars(select(c.report_type).where(c.status == "running").distinct()))
+    return {session: dict(mcp=recent.get(session), appointment_at=pending.get(session),
+                          running=session in running, latest=_latest_report(conn, session)) for session in SESSIONS}
+
+
+def _gap_kind(plan, revision, day, expected, activity, attempted):
+    if not expected:
+        return "historical" if plan["enabled"] else "outside"
+    # A one-off local appointment is evidence only for its own slot.
+    if revision == "initial" and not attempted and (not activity or day < activity["first_day"]):
+        return "unconfirmed"
+    return "missing"
 
 
 def _archives(conn, start, end):
@@ -95,25 +158,31 @@ def _schedules(conn, start, end):
     c = scheduled_reports.c
     rows = conn.execute(select(c.trade_date, c.report_type, c.id, c.run_at, c.status, c.attempts, c.next_attempt)
                         .where(c.trade_date.between(start, end), c.status.in_(("pending", "running"))))
-    return {(r.trade_date, r.report_type): dict(
+    active = {(r.trade_date, r.report_type): dict(
         id=r.id, status=r.status, run_at=r.run_at, attempts=r.attempts,
         retry_at=r.next_attempt if r.attempts and r.status == "pending" else None,
     ) for r in rows}
+    failed = set(conn.execute(select(c.trade_date, c.report_type)
+                 .where(c.trade_date.between(start, end), c.status == "failed").distinct()).all())
+    return active, failed
 
 
 def _submissions(conn, start, end):
     c = logs.c
-    latest_ids = select(func.max(c.id)).where(
+    automated = case((c.source.in_(("mcp", "scheduled")), 1), else_=0)
+    latest = select(func.max(c.id).label("last_id"), func.max(automated).label("attempted")).where(
         c.trade_date.between(start, end), c.report_type.in_(SESSIONS)
-    ).group_by(c.trade_date, c.report_type, c.is_test)
-    submissions, tests = {}, {}
-    for row in conn.execute(select(*COLUMNS, c.is_test).where(c.id.in_(latest_ids))):
+    ).group_by(c.trade_date, c.report_type, c.is_test).subquery()
+    submissions, tests, attempts = {}, {}, set()
+    for row in conn.execute(select(*COLUMNS, c.is_test, latest.c.attempted).join(latest, c.id == latest.c.last_id)):
         key = (row.trade_date, row.report_type)
         if row.is_test:
             tests[key] = _stamp(row.saved_at)
         else:
             submissions[key] = _submission(row)
-    return submissions, tests
+            if row.attempted:
+                attempts.add(key)
+    return submissions, tests, attempts
 
 
 def _state(version, market, submission, test, late):
@@ -128,8 +197,8 @@ def _state(version, market, submission, test, late):
     return "missing" if late else "waiting"
 
 
-def publications(engine, settings, end_date=None, days=14, *, now=None):
-    from .publication_delivery import delivery_map
+def publications(engine, settings, end_date=None, days=14, *, now=None, diagnostics=False, worker_running=True):
+    from .publication_delivery import delivery_map, retry_blocked
 
     zone = ZoneInfo(settings.general.timezone)
     now = now.astimezone(zone) if now is not None else datetime.now(zone)
@@ -145,11 +214,12 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
             day.between(start_iso, end_iso))).all())
         future_missing = future_calendar_gaps(conn, today)
         year_boundary = year_boundary_coverage(conn, today)
-        latest, latest_archive = _latest_external(conn)
+        latest, latest_archive, recent = _latest_external(conn)
+        comparison = _diagnostics(conn, recent) if diagnostics else None
         plans, revision = read_plans(conn)
-        schedules = _schedules(conn, start_iso, end_iso)
+        schedules, failed = _schedules(conn, start_iso, end_iso)
         archives, test_keys, migrations = _archives(conn, start_iso, end_iso)
-        submissions, test_times = _submissions(conn, start_iso, end_iso)
+        submissions, test_times, attempts = _submissions(conn, start_iso, end_iso)
         used = conn.scalar(select(func.count()).select_from(notification_attempts).where(
             notification_attempts.c.channel == "serverchan", notification_attempts.c.attempted_at >= day_start(now)))
 
@@ -172,6 +242,8 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
             expected = in_plan(plans, session, ds)
             gap = market == "open" and not version and (current < today or now.time() >= time.fromisoformat(deadline))
             overdue = expected and gap
+            attempted = key in schedules or key in failed or key in attempts
+            kind = _gap_kind(plans[session], revision, ds, expected, recent.get(session), attempted) if gap else None
             state = _state(version, market, submission, key in test_keys, overdue)
             if not expected and state == "waiting":
                 state = "historical_gap" if gap else "outside_plan"
@@ -179,15 +251,20 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
             if version:
                 # Current preferences cannot tell us what happened to old reports.
                 delivery = deliveries.get((ds, session, version), {"status": "unknown", "can_retry": False})
+                if delivery["can_retry"]:
+                    reason = retry_blocked(notify, session, version, worker_running=worker_running)
+                    if reason:
+                        delivery.update(can_retry=False, retry_blocked=reason)
             rows.append(dict(trade_date=ds, report_type=session, calendar=market, state=state, overdue=overdue,
                              planned=plan, deadline=deadline, monitor_enabled=mon.enabled and mon.rules.get(rule, False),
                              version=version, archived_at=saved, last_test_at=test_times.get(key),
-                             in_plan=expected, historical_gap=gap and not expected, schedule=schedules.get(key),
+                             in_plan=expected, historical_gap=gap and not expected, gap_kind=kind,
+                             schedule=schedules.get(key), schedule_failed=key in failed,
                              migration_pending=key in migrations, submission=submission, delivery=delivery,
                              delivery_history=history.get(key, [])))
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
-                plans=plans, plans_revision=revision, settings_revision=settings_revision(settings),
+                diagnostics=comparison, plans=plans, plans_revision=revision, settings_revision=settings_revision(settings),
                 monitor_sessions=[s for s, (_, _, event) in PLANS.items() if mon.rules.get(event, False)],
                 timezone=settings.general.timezone, future_missing=future_missing, year_boundary=year_boundary,
                 monitor_enabled=mon.enabled, alert_sessions=alert_sessions, alert_channels=list(destinations),

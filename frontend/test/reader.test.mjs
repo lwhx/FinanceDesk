@@ -250,3 +250,15 @@ test('混合目录保留独立加粗章节、竖线后的正文及标准标题�
   assert.match(html,/<p>详见表格。<\/p>/)
   assert.match(html,/<strong>核心结论：<\/strong>/)
 })
+
+test('mixed punctuation chapters preserve prose, quote blocks, field labels and emphasis', async()=>{
+  const source=['## 开盘','**市场概况。** 看 **成交量**。','**一、市场温度。** 变化。',
+    '**资金流向：** 详见原文。','**龙虎榜**：正文。','','**数据边界。** 待核对。',
+    '**披露时间：** 19:00','**示例 10 股。** 保留。','','> **我的持仓。** 引用。'].join('\n')
+  const view=parseReport(source,'报告','r')
+  assert.deepEqual(view.chapters.map(c=>c.text),['开盘','市场概况。','一、市场温度。','资金流向：','龙虎榜'])
+  const body=await render(view.body)
+  assert.match(body,/<strong>成交量<\/strong>/)
+  assert.match(body,/<strong>数据边界。<\/strong>/)
+  assert.match(body,/<p>正文。/)
+})

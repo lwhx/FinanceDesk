@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
 from .report_quality import assess
-from .report_values import RowEvidence, aware_timestamp, closing_sources
+from .report_values import TIMED_SECTIONS, RowEvidence, aware_timestamp, closing_sources
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
@@ -51,23 +51,49 @@ def _quote_hash(payload, digest, *, saved_at=None):
     return hashlib.sha256((digest + json.dumps(late_or_early)).encode()).hexdigest()
 
 
+def _timed_sections(payload):
+    for section in TIMED_SECTIONS:
+        status = payload["data_quality"][section]["status"]
+        # A verified empty snapshot/list is itself a statistical observation.
+        if (status in ("verified", "partial") and payload[section]
+                or status == "verified" and section in ("portfolio_snapshot", "dragon_tiger_list")):
+            yield section
+
+
+def _evidence_hash(payload, legacy, *, saved_at):
+    """Hash the change in eligibility, not harmless timestamp churn or timezone notation."""
+    digest = _quote_hash(payload, legacy, saved_at=saved_at)
+    sections = list(_timed_sections(payload))
+    if not sections:
+        return digest
+    excluded = []
+    for section in sections:
+        evidence = RowEvidence(payload, section, payload["trade_date"], saved_at=saved_at, check_now=False)
+        rows = payload[section]
+        for index, row in enumerate((rows or [{}]) if isinstance(rows, list) else [rows]):
+            if "invalid_source_time" in evidence.problems(row):
+                excluded.append((section, index))
+    return hashlib.sha256(("timed-evidence-v3/" + digest + json.dumps(excluded)).encode()).hexdigest()
+
+
 def canonical_hash(payload, *, saved_at=None):
     """Omitting saved_at reproduces the unbounded v1.1.6 signature."""
-    return _quote_hash(payload, _legacy_hash(payload), saved_at=saved_at)
+    legacy = _legacy_hash(payload)
+    return (_quote_hash(payload, legacy) if saved_at is None
+            else _evidence_hash(payload, legacy, saved_at=saved_at))
 
 
 def _future_retry(conn, key, generated, payload, legacy):
-    """A delayed retry must not turn the same future-dated draft into fresh evidence."""
+    """Compare instants without losing precision to SQLite's date conversions."""
     v = versions.c
-    for row in conn.execute(select(v.version, v.saved_at, v.payload).where(
-            key, v.generated_at == generated.isoformat())):
+    for row in conn.execute(select(v.version, v.saved_at, v.generated_at).where(key)):
         saved = aware_timestamp(row.saved_at)
-        if saved is None or generated <= saved:
+        if saved is None or generated <= saved or generated != aware_timestamp(row.generated_at):
             continue
-        previous = json.loads(row.payload)
+        previous = json.loads(conn.scalar(select(v.payload).where(key, v.version == row.version)))
         if (_legacy_hash(previous) == legacy
-                and {s["id"]: s.get("acquired_at") for s in previous["data_sources"]}
-                == {s["id"]: s["acquired_at"] for s in payload["data_sources"]}):
+                and {s["id"]: aware_timestamp(s.get("acquired_at")) for s in previous["data_sources"]}
+                == {s["id"]: aware_timestamp(s["acquired_at"]) for s in payload["data_sources"]}):
             return row
     return None
 
@@ -88,12 +114,13 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         # Use the same SQLite snapshot (write lock for submissions) for the
         # quality decision and insert, even if the client already did a dry run.
         saved_at = now()
-        digest = _quote_hash(payload, legacy, saved_at=saved_at)
+        digest = _evidence_hash(payload, legacy, saved_at=saved_at)
         current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
         replay = None
         if current is not None and digest != legacy:
             replay = _future_retry(conn, version_key, report.generated_at, payload, legacy)
-        quality = assess(payload, conn, targets=targets, saved_at=replay.saved_at if replay else saved_at)
+        quality = assess(payload, conn, targets=targets, saved_at=replay.saved_at if replay else saved_at,
+                         archived=current is not None)
         below_target = not quality["targets"]["met"]
         if below_target or (require_clean and (quality["warnings"] or quality["exclusions"])):
             return {"success": False, "status": "rejected", "dry_run": True,
@@ -139,12 +166,13 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if duplicate is not None:
             return result("duplicate", duplicate)
         if digest != legacy and current is not None:
-            # Read pre-v1.1.7 versions in place. Compare the eligibility they
-            # actually had at write time, keeping both legacy formats intact.
-            old_hashes = (legacy, _quote_hash(payload, legacy))
+            # Read pre-v1.1.8 versions in place. Compare the eligibility they
+            # actually had at write time, keeping all legacy formats intact.
+            old_hashes = {legacy, _quote_hash(payload, legacy),
+                          _quote_hash(payload, legacy, saved_at=saved_at)}
             for old in conn.execute(select(versions.c.version, versions.c.payload, versions.c.saved_at)
                                     .where(version_key, versions.c.content_hash.in_(old_hashes))):
-                if _quote_hash(json.loads(old.payload), legacy, saved_at=old.saved_at) == digest:
+                if _evidence_hash(json.loads(old.payload), legacy, saved_at=old.saved_at) == digest:
                     return result("duplicate", old.version)
         open_day = conn.execute(select(calendar.c.is_open).where(
             calendar.c.trade_date == day)).scalar_one_or_none()
@@ -158,13 +186,14 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             previous = json.loads(prior.payload)
             generated = datetime.fromisoformat(previous["generated_at"])
             written = aware_timestamp(prior.saved_at)
-            # A future-dated post-market quote cannot set the lower bound for
-            # its own repair. The current base version is still required.
-            fixing_clock = (session == "post_market" and written is not None and generated > written
+            # A future-dated observation cannot set the lower bound for its own
+            # repair. The current base version is still required.
+            has_quotes = session == "post_market" and any(
+                row.get("close") is not None for name in ("stock_daily", "portfolio_snapshot")
+                for row in previous.get(name, []))
+            fixing_clock = (written is not None and generated > written
                             and report.generated_at <= datetime.fromisoformat(saved_at)
-                            and any(row.get("close") is not None
-                                    for name in ("stock_daily", "portfolio_snapshot")
-                                    for row in previous.get(name, [])))
+                            and (has_quotes or any(_timed_sections(previous))))
             if report.generated_at <= generated and not fixing_clock:
                 return result("conflict", current, "stale_generation")
             for section, old_quality in previous["data_quality"].items():

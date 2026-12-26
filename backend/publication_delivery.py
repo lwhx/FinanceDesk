@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from .db import publication_deliveries as links, notification_batches as batches
 from .monitoring import day_start, QUEUE_TTL
+from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .report_notifications import queue_report, report_ref
 from .report_spaces import formal_reports, formal_versions, session_name, storage_key
@@ -56,6 +57,23 @@ def delivery_map(conn, start_iso, end_iso, now, *, blocked):
     return result, history
 
 
+def retry_blocked(notify, session, version, *, worker_running):
+    """Eligibility is evaluated now, independently of the historical delivery decision."""
+    if not worker_running:
+        return "worker_unavailable"
+    if not notify.enabled:
+        return "disabled"
+    if session not in notify.report_sessions:
+        return "unsubscribed"
+    if version > 1 and not notify.report_updates:
+        return "updates_disabled"
+    destinations, _ = destinations_from_values(True, notify.serverchan_sendkey)
+    if "serverchan" not in destinations:
+        return "no_key"
+    # Reaching today's limit defers dispatch; it does not prevent queuing.
+    return None
+
+
 def retry_report(ctx, body):
     """Retry only the most recent failed notification of the current version, once per batch."""
     if not ctx.monitor.thread or not ctx.monitor.thread.is_alive():
@@ -74,6 +92,9 @@ def retry_report(ctx, body):
         if (current != version or last != body.id or not ref
                 or report_ref(ref) != dict(trade_date=day, report_type=session, version=version)):
             raise LedgerError("retry_unavailable")
+        notify = ctx.settings_store.read_snapshot(conn).notify
+        if retry_blocked(notify, session, version, worker_running=True):
+            raise LedgerError("settings_changed")
         # queue_report re-reads subscriptions under the same write lock. Manual retries
         # use the current site origin and never add optional text to an older notice.
         identity = queue_report(conn, day, session, version, origin, retry=True)

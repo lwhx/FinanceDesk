@@ -5,7 +5,7 @@ import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
 import { stamp } from '../time'
 import {
-  repairTask, taskIssues, taskReasons, taskScope, taskStep,
+  repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
   type SavedTask, type TaskProgress, type TaskScope,
 } from '../marketRepair'
 
@@ -163,7 +163,7 @@ onMounted(()=>void browse(false,0))
             <tbody><tr v-for="item in visible" :key="item.day+item.symbol">
               <td><button class="text-link" @click="day=item.day">{{item.day}}</button></td>
               <td><button v-if="item.symbol" class="text-link" @click="symbol=item.symbol">{{item.symbol}}</button><span v-else>全部证券</span></td>
-              <td>{{item.reasons.map(r=>taskReasons[r]).join('、')}}</td>
+              <td>{{issueLabel(item)}}</td>
             </tr></tbody>
           </table>
         </div>

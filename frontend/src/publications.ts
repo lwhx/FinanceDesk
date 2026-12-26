@@ -19,12 +19,28 @@ export type Delivery = {
   created_at?: number | null
   finished_at?: number | null
   can_retry: boolean
+  retry_blocked?: string
   id?: number | null
 }
 export type DeliveryEvent = Omit<Delivery, 'can_retry'> & {version:number;decision:string}
 export type PublicationPlans = Record<MarketSession,{enabled:boolean;start_date:string|null}>
 export type Appointment = {id:number;run_at:number;status:'pending'|'running';attempts:number;retry_at:number|null}
+export type GapKind = 'missing' | 'unconfirmed' | 'outside' | 'historical'
+export type GapFilter = GapKind | 'planned' | ''
+type ArchiveEvidence = { trade_date:string; version:number; at:number|null }
+type Coverage = { total:number; usable:number; minimum:number; met:boolean }
+type ArchiveCheck = {
+  met:boolean; warnings:number; exclusions:number; empty:number
+  rows:Record<'market_indices'|'sector_rankings'|'closes',Coverage>
+}
+export type PublicationDiagnostic = {
+  mcp: (ArchiveEvidence & {first_day:string}) | null
+  appointment_at: number | null
+  running: boolean
+  latest: (ArchiveEvidence & {quality:ArchiveCheck|null}) | null
+}
 export type Slot = {
+  gap_kind?: GapKind | null
   trade_date: string
   report_type: MarketSession
   calendar: 'open' | 'closed' | 'unknown'
@@ -33,6 +49,7 @@ export type Slot = {
   historical_gap: boolean
   migration_pending: boolean
   schedule: Appointment | null
+  schedule_failed?: boolean
   delivery_history: DeliveryEvent[]
   overdue: boolean
   planned: string
@@ -45,6 +62,7 @@ export type Slot = {
   delivery: Delivery | null
 }
 export type PublicationData = {
+  diagnostics?: Record<MarketSession,PublicationDiagnostic> | null
   today: string
   now: number
   timezone: string
@@ -102,6 +120,42 @@ export function hasGap(row: Slot) {
   return row.calendar === 'open' && row.in_plan !== false && row.overdue && row.version === null
 }
 
+export function gapKind(row:Slot):GapKind|null {
+  if (hasGap(row)) return row.gap_kind==='unconfirmed' ? 'unconfirmed' : 'missing'
+  if (row.historical_gap && row.calendar==='open' && row.version===null)
+    return row.gap_kind==='outside' ? 'outside' : 'historical'
+  return null
+}
+
+export function gapBreakdown(rows:Slot[]) {
+  const totals = {missing:0,unconfirmed:0,outside:0,historical:0}
+  for (const row of rows) {
+    const kind = gapKind(row)
+    if (kind) totals[kind]++
+  }
+  return totals
+}
+
+export function archiveQuality(check:ArchiveCheck|null) {
+  if (!check) return '无法复核，请检查归档格式'
+  const labels = {market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+  const metrics = (Object.keys(labels) as Array<keyof typeof labels>).flatMap(key=>{
+    const metric = check.rows[key]
+    if (!metric.minimum) return []
+    return [labels[key]+' '+metric.usable+'/'+metric.total+(metric.met?'':' 未达标')]
+  })
+  if (check.warnings) metrics.push(check.warnings+' 项警告')
+  if (check.exclusions) metrics.push(check.exclusions+' 组排除项')
+  if (check.empty) metrics.push(check.empty+' 个适用模块为空')
+  return [check.met?'模板门槛达标':'未达模板门槛',...metrics].join(' · ')
+}
+
+export function slotLabel(row:Slot) {
+  if (row.state==='missing' && gapKind(row)==='unconfirmed') return '计划待核对'
+  if (row.state==='historical_gap' && gapKind(row)==='outside') return '计划外空档'
+  return publicationLabels[row.state]
+}
+
 export function canBackfill(row:Slot) {
   return !row.version && row.calendar==='open' && (hasGap(row)||row.historical_gap) && !row.schedule && !row.migration_pending
 }
@@ -110,21 +164,22 @@ export function failedBatches(row:Slot) {
   return row.delivery_history?.filter(item=>item.status==='failed').length ?? (row.delivery?.status==='failed'?1:0)
 }
 
-export function groupDays(rows: Slot[], gapsOnly: boolean) {
+export function groupDays(rows: Slot[], filter: boolean | GapFilter) {
   const groups = new Map<string,Slot[]>()
   for (const row of rows) {
     if (!groups.has(row.trade_date)) groups.set(row.trade_date, [])
     groups.get(row.trade_date)!.push(row)
   }
   // Keep all three cells on a day with gaps so that each column always means one session.
-  return Array.from(groups, ([day, slots]) => ({ day, slots })).filter(d=>!gapsOnly || d.slots.some(hasGap))
+  return Array.from(groups, ([day, slots]) => ({ day, slots })).filter(d=>
+    !filter || d.slots.some(row=>filter===true || filter==='planned' ? hasGap(row) : gapKind(row)===filter))
 }
 
 export function slotDetail(row: Slot) {
   const submission = row.submission
   if (!row.version) {
-    if (hasGap(row) && row.state !== 'missing') return '超期缺报'
-    if (row.historical_gap && row.state !== 'historical_gap') return '历史空档'
+    if (hasGap(row) && row.state !== 'missing') return gapKind(row)==='unconfirmed' ? '计划待核对' : '超期缺报'
+    if (row.historical_gap && row.state !== 'historical_gap') return gapKind(row)==='outside' ? '计划外空档' : '历史空档'
     return ''
   }
   if (submission && ['rejected','conflict','error'].includes(submission.status)) return '最近提交已退回'
@@ -132,9 +187,20 @@ export function slotDetail(row: Slot) {
   return '无推送记录'
 }
 
+export function retryBlockReason(code: string) {
+  const reasons: Record<string, string> = {
+    worker_unavailable: '通知后台未运行，恢复后可补发。',
+    disabled: '当前已关闭通知，请先启用通知通道。',
+    unsubscribed: '当前未订阅该时段，请先恢复订阅。',
+    updates_disabled: '当前未开启修订版推送，请先开启后再补发。',
+    no_key: '当前 Server酱 SendKey 缺失或无效，请先检查通道配置。',
+  }
+  return reasons[code] ?? '当前无法补发，请刷新后核对配置。'
+}
+
 export function retryRequest(row: Slot) {
   const id = row.delivery?.id
-  if (!row.delivery?.can_retry || !id || !row.version) return null
+  if (!row.delivery?.can_retry || row.delivery.retry_blocked || row.delivery.status !== 'failed' || !id || !row.version) return null
   return { id, trade_date:row.trade_date, report_type:row.report_type, version:row.version }
 }
 
@@ -148,7 +214,7 @@ export function subscriptionWarning(state:string, subscriptions:MarketSession[])
 }
 
 export function gapSummary(rows:Slot[]) {
-  const gaps = rows.filter(hasGap)
+  const gaps = rows.filter(row=>gapKind(row)==='missing')
   const bySession = {pre_market:0, intraday:0, post_market:0}
   for (const row of gaps) bySession[row.report_type]++
   return {
@@ -257,6 +323,15 @@ export function planPreview(rows: Slot[], draft: PublicationPlans) {
     else historical++
   }
   return {previous, planned, historical}
+}
+
+// Saving an explicit plan resolves every previously unconfirmed default.
+export function planChanges(rows:Slot[], draft:PublicationPlans) {
+  const next = planPreview(rows, draft)
+  const previous = gapBreakdown(rows)
+  const outside = rows.filter(row=>gapKind(row) && !draft[row.report_type].enabled).length
+  return {previous:previous.missing, unconfirmed:previous.unconfirmed, planned:next.planned,
+    outside, historical:next.historical-outside}
 }
 
 export type ReportDiagnostic = {

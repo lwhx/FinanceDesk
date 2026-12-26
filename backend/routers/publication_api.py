@@ -17,9 +17,11 @@ router = APIRouter()
 
 @router.get("/api/v1/publications", dependencies=[Depends(require_session)])
 def publication_overview(end_date: date | None = None, days: int = Query(14, ge=1, le=31),
-                         ctx: AppContext = Depends(get_ctx)):
-    result = publications(ctx.engine, ctx.settings_store.snapshot(), end_date, days)
-    result["worker_running"] = bool(ctx.monitor.thread and ctx.monitor.thread.is_alive())
+                         diagnostics: bool = False, ctx: AppContext = Depends(get_ctx)):
+    worker_running = bool(ctx.monitor.thread and ctx.monitor.thread.is_alive())
+    result = publications(ctx.engine, ctx.settings_store.snapshot(), end_date, days,
+                          diagnostics=diagnostics, worker_running=worker_running)
+    result["worker_running"] = worker_running
     return result
 
 

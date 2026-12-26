@@ -29,6 +29,7 @@ interface Status {
   timezone: string
   keep: number | null
   queued: boolean
+  manual_cancelled_at?: number | null
   running: boolean
   runs: Run[]
 }
@@ -72,6 +73,7 @@ const configChanged = ref(false)
 const testing = ref(false)
 const busy = ref(false)
 const queued = ref(false)
+const queuedNotice = '手动备份任务已加入队列。'
 
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
@@ -144,6 +146,7 @@ async function refresh() {
         previous.runs[0]?.id !== data.runs[0]?.id || previous.runs[0]?.finished_at !== data.runs[0]?.finished_at)) {
         emit('changed')
       }
+      if (!data.queued && notice.value === queuedNotice) notice.value = ''
       status.value = data
       queued.value = false
     }
@@ -223,11 +226,12 @@ async function run() {
   error.value = ''
   notice.value = ''
   try {
-    await api('/backups/run', {})
+    await api('/backups/run', {revision:form.value.revision})
     queued.value = true
-    notice.value = '手动备份任务已加入队列。'
+    notice.value = queuedNotice
     await refresh()
   } catch (e) {
+    if (e instanceof Error && e.message === 'backup_settings_changed') configChanged.value = true
     error.value = fmtErr(e, '启动备份失败')
   } finally {
     busy.value = false
@@ -324,8 +328,12 @@ onBeforeUnmount(() => {
     </div>
   </n-alert>
 
+  <n-alert v-if="status?.queued && notice !== queuedNotice" type="info">{{ queuedNotice }}</n-alert>
+  <n-alert v-if="status?.manual_cancelled_at" type="warning">
+    {{stamp(status.manual_cancelled_at)}} 因配置已变更，排队中的手动备份已取消。请核对当前目标，按需重新发起备份。
+  </n-alert>
   <n-alert v-if="status?.configured && status.target_verified === false" type="warning">
-    当前 WebDAV 配置尚无成功验证的备份。可立即备份，或等待自动任务。连接测试仅检查访问权限。
+    当前 WebDAV 目标待首次验证。可立即备份，或等待自动任务。连接测试仅检查访问权限。
   </n-alert>
   <n-card title="WebDAV 备份配置" class="panel">
     <template #header-extra>
@@ -373,7 +381,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <p class="small muted">更换目录、账号、密码或加密密钥后，需重新验证备份。若已过今天的计划时间，调度器将再次执行。旧记录保留，自动清理仅处理当前配置下验证的文件。请保留解密旧文件所需的密钥。</p>
+      <p class="small muted">立即备份使用已保存的配置。再次保存会取消排队中的手动备份，进行中的备份仍按原目标完成。更换目录、账号、密码或加密密钥后，需重新验证备份。若已过今天的计划时间，调度器将再次执行。旧记录保留，自动清理仅处理当前配置下验证的文件。请保留解密旧文件所需的密钥。</p>
       <div class="three-col">
         <div class="field">
           <label>自动备份时间（{{ status?.timezone || 'Asia/Shanghai' }}）</label>
@@ -392,7 +400,7 @@ onBeforeUnmount(() => {
       <div class="backup-actions">
         <n-button size="small" type="primary" attr-type="submit" :loading="saving" :disabled="loadingRemote || !!stagingFile">保存配置</n-button>
         <n-button size="small" :loading="testing" @click="testConnection">测试 WebDAV 连接</n-button>
-        <n-button size="small" :loading="busy" :disabled="!status?.configured || status.running || status.queued || queued" @click="run">立即备份</n-button>
+        <n-button size="small" :loading="busy" :disabled="!form.revision || saving || configChanged || !status?.configured || status.running || status.queued || queued" @click="run">立即备份</n-button>
         <n-button size="small" @click="refresh">刷新状态</n-button>
       </div>
     </form>

@@ -10,8 +10,8 @@ from typing import Literal
 from pydantic import Field, StrictBool, field_validator, model_validator
 from sqlalchemy import insert, select
 
-from .db import portfolio_syncs as snapshots
-from .portfolio import (PRICE, LedgerError, active_rows, archive_quantities, exact_report,
+from .db import calendar, portfolio_syncs as snapshots
+from .portfolio import (PRICE, LedgerError, active_rows, archive_quantities, exact_report_record,
                         cost_price, replay)
 from .schemas import SH, StrictModel
 
@@ -81,8 +81,9 @@ def from_ledger(conn, day):
 
 
 def from_report(conn, day):
-    payload, version = exact_report(conn, day)
-    quantities = archive_quantities(payload)
+    payload, version, saved_at = exact_report_record(conn, day)
+    opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
+    quantities = archive_quantities(payload, saved_at=saved_at) if opened == 1 else None
     if quantities is None:
         raise LedgerError("verified_snapshot_required")
     rows = []

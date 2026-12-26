@@ -3,12 +3,12 @@ from collections import Counter, defaultdict
 
 from sqlalchemy import select
 
-from .db import market_daily
+from .db import calendar, market_daily
 
 from .period_reports import (
     TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
 )
-from .report_values import PERCENT_FIELDS, UNIT_FIELDS, identifier, market_scope, percent, series_readings
+from .report_values import PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, identifier, market_scope, percent, series_readings
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
 from .quality_targets import Targets, coverage_targets
@@ -21,6 +21,8 @@ GUIDANCE = {
     "closes": "核对当日未复权收盘价 close 和 price_basis=unadjusted。同一证券的多个报价须一致。",
 }
 FIELDS = {
+    "calendar_closed": "trade_date", "calendar_unknown": "trade_date",
+    "invalid_source_time": "data_sources.acquired_at",
     "invalid_close_time": "data_sources.acquired_at",
     "wrong_day": "trade_date", "unverified_source": "source_ids",
     "unverified": "verification_status", "invalid_symbol": "market / code",
@@ -31,6 +33,9 @@ FIELDS = {
     "invalid_net_inflow": "net_inflow_cny", "missing_method": "net_inflow_method",
 }
 REPAIR_HINTS = {
+    "calendar_closed": "当前交易日历标记为休市。原报告保留，行情不计入统计和估值，请先核对交易日历。",
+    "calendar_unknown": "当前交易日历缺失。原报告保留，行情不计入统计和估值，请先补全交易日历。",
+    "invalid_source_time": "核对取得时间、生成时间及时区。来源不得晚于报告生成，生成不得晚于归档或当前时间。",
     "invalid_close_time": "核对来源取得、报告生成和归档的时间及时区。来源须在交易日北京时间 15:00 起至报告生成时取得，生成不得晚于归档或当前时间。",
     "invalid_volume_unit": "按原始来源注明成交量单位。支持股、份、手（每手 100 股或份）、万股、万份。未知单位请保留原始记录并核实。",
     "invalid_volume": "核对成交量，换算为股或份后须为非负整数且不超过 10 的 15 次方。成交量不影响独立核实的价格。",
@@ -68,7 +73,7 @@ def missing_input(row, reason, field):
         value = row.get(key)
         return value is None or value == [] or (isinstance(value, str) and not value.strip())
 
-    if field.startswith(("data_quality.", "data_sources.")):
+    if reason in ("calendar_closed", "calendar_unknown") or field.startswith(("data_quality.", "data_sources.")):
         return False  # A declared module status cannot be repaired by filling row fields.
     if reason == "missing_id":
         alternative_missing = blank("thscode") if "thscode" in field else blank("market") or blank("code")
@@ -133,7 +138,7 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload, conn=None, *, targets=None, saved_at=None):
+def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
@@ -151,7 +156,7 @@ def assess(payload, conn=None, *, targets=None, saved_at=None):
         rows = payload[section]
         usable, display_only = [], []
         reasons = Counter()
-        for index, reading in enumerate(series_readings(payload, section, day)):
+        for index, reading in enumerate(series_readings(payload, section, day, saved_at=saved_at)):
             if reading.value is not None:
                 usable.append(index)
             elif modules[section] == "verified" and reading.problems == ("missing_id",):
@@ -168,13 +173,24 @@ def assess(payload, conn=None, *, targets=None, saved_at=None):
 
     for section in ("market_funds", "market_sentiment"):
         if payload[section]:
-            for reason in aggregate_problems(payload, section, day):
+            for reason in aggregate_problems(payload, section, day, saved_at=saved_at):
                 problems.append(section + "." + reason)
                 field = f"data_quality.{section}.status" if reason == "unverified" and modules[section] != "verified" else None
                 explain(section, 0, reason, field)
 
+    for section in ("portfolio_snapshot", "dragon_tiger_list"):
+        evidence = RowEvidence(payload, section, day, saved_at=saved_at)
+        if not payload[section] and "invalid_source_time" in evidence.problems({}):
+            problems.append(section + ".invalid_source_time")
+        for index, row in enumerate(payload[section]):
+            if "invalid_source_time" in evidence.problems(row):
+                code = section + ".invalid_source_time"
+                if code not in problems:
+                    problems.append(code)
+                explain(section, index, "invalid_source_time")
+
     funds = payload["market_funds"]
-    flow = daily_flow({"payload": payload, "trade_date": day})
+    flow = daily_flow({"payload": payload, "trade_date": day, "saved_at": saved_at})
     stats["turnover"] = flow["turnover_cny"] is not None
     stats["net_inflow"] = flow["net_inflow_cny"] is not None
     if funds:
@@ -190,7 +206,7 @@ def assess(payload, conn=None, *, targets=None, saved_at=None):
             if invalid:
                 problems.append("market_funds." + reason)
                 explain("market_funds", 0, reason)
-        if "net_inflow_cny" in funds and not stats["net_inflow"]:
+        if "net_inflow_cny" in funds and not stats["net_inflow"] and "market_funds.invalid_source_time" not in problems:
             missing_method = not identifier(funds.get("net_inflow_method"))
             invalid_value = amount(funds["net_inflow_cny"]) is None
             if "net_inflow_cny" not in bad_units or missing_method or invalid_value:
@@ -228,7 +244,7 @@ def assess(payload, conn=None, *, targets=None, saved_at=None):
         if usable < len(prices):
             problems.append("closes.conflict")
         snapshot = payload["portfolio_snapshot"]
-        if snapshot and archive_quantities(payload) is None:
+        if snapshot and archive_quantities(payload, saved_at=saved_at) is None:
             problems.append("portfolio_snapshot.invalid")
             symbols = Counter((r["market"], r["code"]) for r in snapshot)
             for index, row in enumerate(snapshot):
@@ -238,6 +254,27 @@ def assess(payload, conn=None, *, targets=None, saved_at=None):
                     explain("portfolio_snapshot", index, "invalid_quantity")
                 if symbols[row["market"], row["code"]] > 1:
                     explain("portfolio_snapshot", index, "duplicate_symbol")
+    if archived and conn is not None:
+        opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
+        if opened != 1:
+            reason = "calendar_closed" if opened == 0 else "calendar_unknown"
+            problems.append("calendar." + reason)
+            # Keep submitted totals and declared verification unchanged. A
+            # subsequent calendar correction can make this version usable again.
+            for section, detail in details.items():
+                stats[section]["usable"] = 0
+                detail.update(usable_indices=[], alias_count=0)
+                detail.pop("display_only_indices", None)
+                if payload[section]:
+                    detail["reasons"][reason] = len(payload[section])
+            stats["closes"]["usable"] = 0
+            stats["turnover"] = stats["net_inflow"] = False
+            for section in (*details, "market_funds", "market_sentiment", "dragon_tiger_list",
+                            "portfolio_snapshot", "stock_daily"):
+                rows = payload[section]
+                if rows:
+                    for index in range(len(rows) if isinstance(rows, list) else 1):
+                        explain(section, index, reason)
     goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session)
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
             "preflight": preflight(stats, goals), "targets": goals,

@@ -35,6 +35,10 @@ def test_catalog_matches_scopes_without_leaking_identity(web, engine):
     assert catalog.json()["version"] == __version__ and all_scopes not in catalog.text
     assert {t["name"]: t["parameters"] for t in catalog.json()["tools"]} == {
         k: list(v["inputSchema"]["properties"]) for k, v in full.items()}
+    from backend.schemas import DailyReport
+    expected = DailyReport.model_json_schema()["properties"]
+    assert catalog.json()["publication_schema"] == {
+        "fields": list(expected), "report_types": expected["report_type"]["enum"], "test_flag": True}
     contract = json.loads((Path(__file__).parents[1] / "frontend/src/mcpContract.json").read_text())
     assert len(contract) == len(full) == 20
     assert sorted(contract, key=lambda t: t["name"]) == sorted(catalog.json()["tools"], key=lambda t: t["name"])

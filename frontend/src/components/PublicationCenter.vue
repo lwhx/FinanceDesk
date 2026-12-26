@@ -8,8 +8,8 @@ import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, gapSummary, deliveryAdvice, subscriptionWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
-  retryRequest, slotDetail, type PublicationData, type Slot,
+  groupDays, gapKind, gapBreakdown, gapSummary, deliveryAdvice, subscriptionWarning, canBackfill, failedBatches, slotLabel, type GapFilter, submitLabels, deliveryLabels, rejectionHints,
+  retryBlockReason, retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
 const emit = defineEmits<{
@@ -26,19 +26,22 @@ const retrying = ref(false)
 const error = ref('')
 const message = ref('')
 const retryError = ref('')
-const gapsOnly = ref(false)
+const gapFilter = ref<GapFilter>('')
 const date = ref('')
 const expanded = ref('')
-const days = computed(()=>groupDays(data.value?.rows ?? [],gapsOnly.value))
+const days = computed(()=>groupDays(data.value?.rows ?? [],gapFilter.value))
 const selected = computed(()=>data.value?.rows.find(row=>slotKey(row)===expanded.value))
 const gaps = computed(()=>gapSummary(data.value?.rows ?? []))
+const totals = computed(()=>gapBreakdown(data.value?.rows ?? []))
 const warning = computed(()=>data.value ? subscriptionWarning(data.value.serverchan_state,data.value.report_sessions) : '')
 const counts = computed(()=>{
   const rows = data.value?.rows ?? []
   return [
     ['正式入库',rows.filter(r=>r.version).length],
-    ['计划内缺报',gaps.value.count+' 个时段'],
-    ['历史空档',rows.filter(r=>r.historical_gap).length],
+    ['计划内缺报',totals.value.missing+' 个时段'],
+    ['计划待核对',totals.value.unconfirmed],
+    ['计划外空档',totals.value.outside],
+    ['起始日前空档',totals.value.historical],
     ['日历未覆盖',new Set(rows.filter(r=>r.calendar==='unknown').map(r=>r.trade_date)).size+' 天'],
     ['最新版本推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
     ['全部失败批次',rows.reduce((n,row)=>n+failedBatches(row),0)],
@@ -69,7 +72,7 @@ async function refresh() {
   clearTimeout(timer)
   const id = ++request
   busy.value = true
-  const query = new URLSearchParams({days:'14'})
+  const query = new URLSearchParams({days:'14', diagnostics:'true'})
   if (endDate) query.set('end_date',endDate)
   try {
     const result = await api<PublicationData>('/publications?'+query)
@@ -144,7 +147,16 @@ async function retry(row:Slot) {
       <label>截至日期 <input type="date" v-model="date" class="archive-date" min="1990-01-01" :max="data?.today" /></label>
       <n-button size="small" attr-type="submit" :disabled="retrying">查询</n-button>
       <n-button size="small" :disabled="retrying" @click="changeRange('')">截至今天</n-button>
-      <label><input type="checkbox" v-model="gapsOnly" :disabled="retrying" />只看计划内缺报日</label>
+      <label>日期筛选
+        <select v-model="gapFilter" class="archive-date" :disabled="retrying">
+          <option value="">全部日期</option>
+          <option value="missing">只看计划内缺报日</option>
+          <option value="unconfirmed">计划待核对</option>
+          <option value="planned">计划内缺报及待核对</option>
+          <option value="outside">计划外空档</option>
+          <option value="historical">起始日前空档</option>
+        </select>
+      </label>
     </form>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <p v-if="!data && busy" role="status">正在读取发布记录…</p>
@@ -153,20 +165,20 @@ async function retry(row:Slot) {
       <div class="numbers">
         <div v-for="[name,value] in counts" :key="name"><small class="muted">{{name}}</small><strong>{{value}}</strong></div>
       </div>
-      <section class="actions" v-if="gaps.count || gaps.outsidePlan.length">
+      <section class="actions" v-if="gaps.count || totals.unconfirmed || gaps.outsidePlan.length">
         <p v-if="gaps.count">
           <strong>缺报涉及 {{gaps.days}} 个交易日</strong>
           <span v-for="s in sessions" :key="s.id"> · {{s.title}} {{gaps.bySession[s.id]}} 份</span>
         </p>
         <p v-if="gaps.outsidePlan.length">所选期间内存在计划外空档且当前仍启用缺报检查的时段包括 {{gaps.outsidePlan.map(sessionTitle).join('、')}}。</p>
-        <p v-if="gaps.count && data.plans_revision==='initial'">当前按三个时段全量统计。若只投递盘后复盘，可在「快速设置计划」中填写实际起始日期并选择「仅盘后」。</p>
+        <p v-if="data.plans_revision==='initial'">尚未设置计划。默认从各时段首次 MCP 正式入库的报告日期起统计缺报。此前或从未入库的时段，仅当日有未取消的站内预约或正式 MCP 提交记录才计入，其余待核对。可在「快速设置计划」中填写实际起始日并选择投递时段。</p>
       </section>
       <n-alert v-if="gaps.migrationDays.length" type="warning" class="migration" title="历史测试稿阻止对应日期的盘后正式稿入库">
         {{gaps.migrationDays.join('、')}} · 请先备份并核对版本。迁移后请核对保留的正式版本。缺报时可补录，已有正式稿需修订时请基于最新版本提交。
         <n-button size="tiny" @click="emit('migration')">查看迁移预览</n-button>
       </n-alert>
       <PublicationPlans v-if="data.plans" :data="data" :revision="data.plans_revision"
-        :disabled="busy || retrying || !!error" @saved="refresh()" @monitor="emit('monitor')" @notifications="emit('notifications')" />
+        :disabled="busy || retrying || !!error" @saved="refresh()" @open="(day,version,session)=>emit('open',day,version,session)" @monitor="emit('monitor')" @notifications="emit('notifications')" />
       <div class="summary">
         <section>
           <strong>全站正式 MCP 投递</strong>
@@ -189,8 +201,8 @@ async function retry(row:Slot) {
         </section>
       </div>
       <CalendarWarnings :future="data.future_missing" :boundary="data.year_boundary" @calendar="year=>emit('calendar',year)" />
-      <p class="muted small">选择时段查看预约、提交、入库和各版本通知。超期未归档的交易日时段按当前计划范围分为计划内缺报与历史空档。告警开关不改变统计，时间表不代表外部任务已执行。</p>
-      <div v-if="!days.length" class="empty">{{gapsOnly?'当前范围内没有已确认的计划内缺报。':'当前范围内暂无记录。'}}</div>
+      <p class="muted small">选择时段查看预约、提交、入库和各版本通知。超期空档中，未启用的时段列为计划外，启用前的日期列为起始日前空档。告警开关不改变统计，时间表不代表外部任务已执行。</p>
+      <div v-if="!days.length" class="empty">{{gapFilter?'当前范围内没有符合筛选条件的日期。':'当前范围内暂无记录。'}}</div>
       <div v-else class="calendar-grid">
         <div class="grid columns">
           <span>报告日期</span>
@@ -201,12 +213,13 @@ async function retry(row:Slot) {
             <div class="day"><strong>{{day}}</strong><span class="muted small">{{calendarLabels[slots[0].calendar]}}</span></div>
             <button v-for="slot in slots" :key="slot.report_type" type="button" class="slot"
               :aria-expanded="slotKey(slot)===expanded"
-              :aria-label="[day,sessionTitle(slot.report_type),publicationLabels[slot.state],slot.version ? 'V'+slot.version : '',slotDetail(slot),slot.schedule?'已预约 '+format(slot.schedule.run_at):'',slot.migration_pending?'待迁移':''].join(' ')"
-              :class="{overdue:hasGap(slot),archived:!!slot.version,issue:slot.state==='calendar_unknown'||slot.state==='rejected'}"
+              :aria-label="[day,sessionTitle(slot.report_type),slotLabel(slot),slot.version ? 'V'+slot.version : '',slotDetail(slot),slot.schedule?'已预约 '+format(slot.schedule.run_at):'',slot.migration_pending?'待迁移':''].join(' ')"
+              :class="{overdue:gapKind(slot)==='missing',archived:!!slot.version,issue:slot.state==='calendar_unknown'||slot.state==='rejected'}"
               @click="toggle(slot)">
               <small class="part">{{sessionTitle(slot.report_type)}}</small>
-              <strong>{{publicationLabels[slot.state]}}<template v-if="slot.version"> V{{slot.version}}</template></strong>
+              <strong>{{slotLabel(slot)}}<template v-if="slot.version"> V{{slot.version}}</template></strong>
               <small v-if="slot.schedule">{{slot.schedule.status==='running'?'执行中':slot.schedule.retry_at?'待重试':'已预约'}} · {{format(slot.schedule.retry_at??slot.schedule.run_at)}}</small>
+              <small v-if="slot.schedule_failed && !slot.version" class="warn">曾有预约失败</small>
               <small v-if="slot.migration_pending" class="warn">测试稿待迁移</small>
               <small v-if="slotDetail(slot)" :class="{warn:slot.delivery?.status==='failed'}">{{slotDetail(slot)}}</small>
               <small v-if="failedBatches(slot) && slot.delivery?.status!=='failed'" class="warn">曾失败 {{failedBatches(slot)}} 批</small>
@@ -232,6 +245,7 @@ async function retry(row:Slot) {
                 <p v-else>未纳入当前计划</p>
                 <p>截止 {{selected.deadline}}（站点）</p>
                 <p class="small">{{selected.monitor_enabled?'缺报告警已启用':'缺报告警未启用'}}</p>
+                <p v-if="selected.schedule_failed" class="warn">此时段曾有站内预约失败，请核对预约记录。</p>
                 <p v-if="selected.calendar==='unknown'">请先补全交易日历。</p>
               </section>
               <section>
@@ -253,15 +267,18 @@ async function retry(row:Slot) {
                 </template>
                 <p v-else-if="selected.migration_pending">待处理历史测试稿</p>
                 <p v-else-if="selected.schedule">已有预约，尚未归档</p>
-                <p v-else>{{hasGap(selected)?'已超期，等待补录':publicationLabels[selected.state]}}</p>
+                <p v-else>{{gapKind(selected)==='missing'?'已超期，等待补录':slotLabel(selected)}}</p>
               </section>
               <section>
                 <h4>Server酱 <template v-if="selected.version">· V{{selected.version}}</template></h4>
                 <template v-if="selected.delivery">
                   <p>{{deliveryLabels[selected.delivery.status] || '状态未知'}}</p>
                   <p v-if="selected.delivery.id && selected.delivery.created_at">入队 {{format(selected.delivery.created_at)}}</p>
-                  <p v-if="selected.delivery.status!=='pending'" class="small">{{deliveryAdvice(selected.delivery.status)}}</p>
-                  <n-button v-if="['disabled','no_key','updates_disabled','unsubscribed'].includes(selected.delivery.status)"
+                  <p v-if="selected.delivery.retry_blocked" class="warn">{{retryBlockReason(selected.delivery.retry_blocked)}}</p>
+                  <p v-else-if="selected.delivery.status!=='pending'" class="small">{{deliveryAdvice(selected.delivery.status)}}</p>
+                  <n-button v-if="selected.delivery.retry_blocked==='worker_unavailable'"
+                    size="small" @click="emit('monitor')">检查后台服务</n-button>
+                  <n-button v-else-if="['disabled','no_key','updates_disabled','unsubscribed'].includes(selected.delivery.retry_blocked || selected.delivery.status)"
                     size="small" :disabled="retrying" @click="emit('notifications')">核对当前订阅</n-button>
                   <p v-if="selected.delivery.id && selected.delivery.attempts!=null">本批次请求 {{selected.delivery.attempts}} 次，自动重试 {{Math.max(0,selected.delivery.attempts-1)}} 次</p>
                   <p v-if="selected.delivery.manual_retries">此版本已手动补发 {{selected.delivery.manual_retries}} 次，累计请求 {{selected.delivery.total_requests}} 次</p>
@@ -269,7 +286,9 @@ async function retry(row:Slot) {
                   <p v-if="selected.delivery.last_error" class="warn">{{errorLabel(selected.delivery.last_error)}}</p>
                   <p v-if="selected.delivery.status==='pending' && selected.delivery.next_attempt">下次尝试不早于 {{format(selected.delivery.next_attempt)}}</p>
                   <p v-else-if="selected.delivery.status==='pending'" class="warn">有效期内没有可用的重试时间。</p>
+                  <p v-if="retryRequest(selected) && data.attempts_today>=data.daily_limit" class="warn">今日额度已用完，补发会先排队，最早在 {{format(data.resets_at)}} 重置后尝试发送。</p>
                   <n-button v-if="retryRequest(selected)" size="small" :loading="retrying" :disabled="!!error || busy" @click="retry(selected)">补发通知</n-button>
+                  <n-button v-else-if="selected.delivery.retry_blocked" disabled size="small">补发通知</n-button>
                 </template>
                 <p v-else>{{selected.version?'没有该版本的推送记录':'无正式归档，不触发报告通知。'}}</p>
               </section>
@@ -292,7 +311,7 @@ async function retry(row:Slot) {
 .center p,.center h4{margin:5px 0}
 .line,.line label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .line label{gap:5px;min-width:0}
-.line input[type=date]{max-width:100%}
+.line input[type=date],.line select{max-width:100%}
 .numbers,.summary,.stages,.grid{display:grid;gap:8px;grid-template-columns:repeat(4,minmax(0,1fr))}
 .numbers{margin:14px 0;grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
 .numbers>div{background:var(--bg);border-radius:8px;padding:10px 14px}

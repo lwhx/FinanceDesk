@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {exclusionNotice, quoteLabels, sourceLabel, type FieldSource, type QuoteExclusion} from '../marketRepair'
+import {exclusionNotice, priceConflict, quoteLabels, sourceLabel, type FieldSource, type QuoteExclusion} from '../marketRepair'
 import FinanceValue from './FinanceValue.vue'
 import {ref,computed,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {NCard,NButton,NAlert} from 'naive-ui'
@@ -12,13 +12,15 @@ import {quoteContext} from '../financeFormat'
 import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 interface Bar {field_sources?:Record<string,FieldSource>;open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
-interface Row {trade_date:string;bar:Bar|null;volume_sources?:FieldSource[]}
+interface Row {trade_date:string;bar:Bar|null;conflict_fields?:string[];volume_sources?:FieldSource[]}
 const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
 const volumeConflicts=ref<string[]>([])
 const latestExcluded=ref<QuoteExclusion|null>(null)
-const otherConflicts=computed(()=>conflicts.value.filter(day=>day!==latestExcluded.value?.trade_date))
+const otherConflicts=computed(()=>rows.value
+  .filter(row=>row.trade_date!==latestExcluded.value?.trade_date && conflicts.value.includes(row.trade_date))
+  .map(row=>row.trade_date+' · '+priceConflict(row.conflict_fields)))
 const el=ref<HTMLDivElement>(),active=ref<number|null>(null)
 let instance:echarts.ECharts|undefined,observer:ResizeObserver|undefined,seq=0
 const available=computed(()=>rows.value.filter(x=>x.bar))
@@ -76,7 +78,7 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     </div>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <n-alert v-if="notice" type="warning">{{notice}}</n-alert>
-    <n-alert v-if="otherConflicts.length" type="warning">价格冲突已留空 {{otherConflicts.join('、')}}</n-alert>
+    <n-alert v-if="otherConflicts.length" type="warning"><div v-for="issue in otherConflicts" :key="issue">{{issue}}</div></n-alert>
     <n-alert v-if="volumeConflicts.length" type="warning">成交量冲突已留空 {{volumeConflicts.join('、')}}。价格另行核对。</n-alert>
     <div v-if="selected" class="reading">
       <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :row="instrument" :value="selected.bar?.open"/></span>

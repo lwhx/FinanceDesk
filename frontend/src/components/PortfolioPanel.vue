@@ -44,7 +44,7 @@ async function loadHistory(){
 }
 const chartEl=ref<HTMLDivElement>()
 let chart:echarts.ECharts|undefined,observer:ResizeObserver|undefined
-const points=computed(()=>history.value.map(x=>({date:x.trade_date,value:x.market_value_cny===null?null:Number(x.market_value_cny)})))
+const points=computed(()=>history.value.map(x=>({date:x.trade_date,value:x.market_value_cny===null || (x.calendar_status && x.calendar_status!=='open')?null:Number(x.market_value_cny)})))
 function render(){
   if(!chart)return
   const color=props.dark?'#aab7c8':'#566579'
@@ -110,10 +110,10 @@ onBeforeUnmount(()=>{sequence++;historySequence++;observer?.disconnect();chart?.
   <PortfolioSync :as-of="asOf" />
   <n-card title="Dot 历史持仓快照统计" class="panel">
     <template #header-extra><n-button size="small" :loading="historyBusy" @click="loadHistory">刷新</n-button></template>
-    <p class="muted">截至 {{asOf||'所选日期'}} 最近 200 个归档日的最新盘后版本。数值缺失时留空，不将市值变化视为投资收益率。</p>
+    <p class="muted">截至 {{asOf||'所选日期'}} 最近 200 个归档日的最新盘后版本。数值缺失时留空。休市或日历待确认的快照只保留在表格中，不进入走势图。市值变化不代表投资收益率。</p>
     <n-alert v-if="historyError" type="error">{{historyError}}</n-alert>
     <div v-show="points.some(p=>p.value!==null)" ref="chartEl" class="history-chart"></div>
-    <div v-if="history.length" class="table-scroll history-table"><table><thead><tr><th>交易日</th><th>版本</th><th>持仓数量</th><th>持仓市值</th><th>浮动盈亏</th><th>日盈亏</th><th>核验</th></tr></thead><tbody><tr v-for="p in [...history].reverse()" :key="p.trade_date"><td>{{p.trade_date}}</td><td>V{{p.version}}</td><td><FinanceValue field="position_count" :value="p.positions"/></td><td><FinanceValue field="market_value_cny" :value="p.market_value_cny"/></td><td><FinanceValue field="unrealized_pnl_cny" :value="p.unrealized_pnl_cny"/></td><td><FinanceValue field="daily_pnl_cny" :value="p.daily_pnl_cny"/></td><td>{{qualityLabels[p.status]||p.status}}</td></tr></tbody></table></div>
+    <div v-if="history.length" class="table-scroll history-table"><table><thead><tr><th>交易日</th><th>版本</th><th>持仓数量</th><th>持仓市值</th><th>浮动盈亏</th><th>日盈亏</th><th>核验</th></tr></thead><tbody><tr v-for="p in [...history].reverse()" :key="p.trade_date"><td>{{p.trade_date}}</td><td>V{{p.version}}</td><td><FinanceValue field="position_count" :value="p.positions"/></td><td><FinanceValue field="market_value_cny" :value="p.market_value_cny"/></td><td><FinanceValue field="unrealized_pnl_cny" :value="p.unrealized_pnl_cny"/></td><td><FinanceValue field="daily_pnl_cny" :value="p.daily_pnl_cny"/></td><td>{{qualityLabels[p.status]||p.status}}<span v-if="p.calendar_status && p.calendar_status!=='open'"> · {{p.calendar_status==='closed'?'休市':'日历待确认'}}，仅存档</span></td></tr></tbody></table></div>
     <div v-else-if="!historyError" class="empty">{{historyBusy?'正在读取快照…':'暂无历史持仓快照'}}</div>
   </n-card>
 </template>

@@ -21,12 +21,16 @@ export class ApiError extends Error {
 let sessionGeneration=0
 // Ignore a delayed unauthorized response from a previous login.
 export function advanceApiSession(){sessionGeneration++}
-async function request<T>(path:string,method:'GET'|'POST'|'PUT',body?:unknown):Promise<T>{
+async function request<T>(path:string,method:'GET'|'POST'|'PUT',body?:string,download=false):Promise<T>{
   const generation=sessionGeneration
   const init:RequestInit=method==='GET'
     ?{credentials:'same-origin',cache:'no-store'}
-    :{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body:JSON.stringify(body)}
+    :{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-FinanceDesk':'1'},body}
   const response=await fetch('/api/v1'+path,init)
+  if(response.ok && download) {
+    if(!response.headers.get('content-disposition')?.startsWith('attachment;'))throw new Error('请核对服务版本后重新下载。')
+    return await response.blob() as T
+  }
   const json=await response.json().catch(()=>({detail:'服务返回异常'}))
   if(response.status===401&&generation===sessionGeneration&&!['/login','/session','/setup/status','/setup'].includes(path)){
     window.dispatchEvent(new Event('financedesk:unauthorized'))
@@ -35,10 +39,10 @@ async function request<T>(path:string,method:'GET'|'POST'|'PUT',body?:unknown):P
   return json as T
 }
 export function api<T>(path:string,body?:unknown):Promise<T>{
-  return request<T>(path,body===undefined?'GET':'POST',body)
+  return request<T>(path,body===undefined?'GET':'POST',JSON.stringify(body))
 }
 export function apiPut<T>(path:string,body:unknown):Promise<T>{
-  return request<T>(path,'PUT',body)
+  return request<T>(path,'PUT',JSON.stringify(body))
 }
 
 type Coverage = { total: number; usable: number }
@@ -86,4 +90,30 @@ export interface Receipt {
   version: number | null
   error_code: string | null
   quality: ReportQuality
+}
+
+// Parse only to validate the envelope. Passing the original document through to
+// Python avoids rounding integer IDs, changing 1.0 to 1 or rewriting exponents.
+export function reportBody(raw:string,options?:Record<string,unknown>) {
+  const value:unknown=JSON.parse(raw)
+  if(!value || typeof value!=='object' || Array.isArray(value))throw new SyntaxError('需要完整的日报 JSON 对象')
+  if(!options)return raw
+  if(Object.hasOwn(options,'report'))throw new TypeError('重复的报告参数')
+  const rest=JSON.stringify(options)
+  return '{"report":'+raw+(rest==='{}'?'}':','+rest.slice(1))
+}
+
+export function sendReport<T>(path:string,raw:string,options?:Record<string,unknown>){
+  return request<T>(path,'POST',reportBody(raw,options))
+}
+
+export async function downloadReport(key:{trade_date:string;version:number;report_type:MarketSession},draft=false,test=false) {
+  const q=new URLSearchParams({version:String(key.version),report_type:key.report_type,draft:String(draft),test:String(test)})
+  const blob=await request<Blob>('/reports/'+key.trade_date+'/export?'+q,'GET',undefined,true)
+  const link=document.createElement('a')
+  const url=URL.createObjectURL(blob)
+  link.href=url
+  link.download='financedesk-'+key.trade_date+'-'+key.report_type+'-v'+key.version+(draft?'-draft':test?'-test':'')+'.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
 }

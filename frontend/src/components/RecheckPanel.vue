@@ -4,9 +4,9 @@ import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError, type ReportIndex, type ReportQuality, type Receipt } from '../api'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { beijingToday } from '../portfolio'
-import { labels } from '../sections'
+import { fieldLabel } from '../sections'
 import { reasonLabels } from '../qualityHints'
-import { metrics, moduleCoverage, verificationCoverage, percentage, scan, summarize,
+import { metrics, metricCoverage, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
@@ -28,8 +28,19 @@ const scope = computed(() => [
 ].join(' · '))
 const findings = computed(() => [...checked.value.values()].sort((a,b) => a.offset - b.offset))
 const stats = computed(() => summarize(findings.value))
-const filtered = computed(() => findings.value.filter(f => filter.value === 'all_issues'
-  ? f.issues.length > 0 : f.issues.includes(filter.value)))
+const minimum = ref(80)
+const quick = computed(() => [
+  {id:'coverage:zero',name:'有行情可用率为 0%'},
+  ...metrics.map(k=>({id:'coverage:'+k,name:metricName[k]+'低于 '+minimum.value+'%'})),
+  {id:'coverage:empty',name:'有指标无样本'},
+].map(item=>({...item,count:findings.value.filter(f=>matchesCoverage(f,item.id,minimum.value)).length})))
+const comparison = computed(()=>findings.value.slice(0,14).map(row=>({
+  row, values:metrics.map(key=>({key,stat:metricCoverage(row,key)})),
+})))
+const filtered = computed(() => findings.value.filter(f => {
+  if (filter.value.startsWith('coverage:')) return matchesCoverage(f,filter.value,minimum.value)
+  return filter.value==='all_issues' ? f.issues.length>0 : f.issues.includes(filter.value)
+}))
 const currentPage = computed(() => filter.value ? issuePage.value : page.value)
 const total = computed(() => filter.value ? filtered.value.length : index.value?.total ?? 0)
 const pages = computed(() => Math.max(1, Math.ceil(total.value / size.value)))
@@ -46,7 +57,7 @@ let inactive = false
 function message(code: string) {
   if (code === 'report_unreadable') return '归档无法解析'
   const [section, reason] = code.split('.')
-  const title = labels[section] ?? (section === 'closes' ? '收盘价' : section)
+  const title = section === 'closes' ? '收盘价' : fieldLabel(section)
   return title + ' · ' + (reason === 'empty_module' ? '模块无内容' : reasonLabels[reason] ?? reason ?? code)
 }
 function query(offset:number, limit:number, pinned=false) {
@@ -174,7 +185,7 @@ function resetDates() {
 }
 watch([start,end,kind], () => { void load(0,true) })
 watch(size, () => { filter.value = ''; detail.value = undefined; void load(0) })
-watch(filter, () => { issuePage.value = 0; detail.value = undefined })
+watch([filter,minimum], () => { issuePage.value = 0; detail.value = undefined })
 watch(() => props.governance, show => { if (show && !inactive && !task.value && canScan.value) void run(false) })
 onMounted(() => { void load(0) })
 onDeactivated(() => { inactive = true; stop() })
@@ -247,12 +258,44 @@ onActivated(() => {
           </div>
         </div>
         <p class="muted small">仅汇总已复检的报告，收盘价只统计盘后证券。无法解析的报告不进入分母，— 表示没有适用数据。缺报请到自动发布中心查看。</p>
+        <details class="compare">
+          <summary>逐份对比行情可用率 · 最近 {{comparison.length}} 份已复检报告</summary>
+          <div class="table-scroll"><table>
+            <thead><tr><th>交易日 · 时段 · 版本</th><th v-for="k in metrics" :key="k">{{metricName[k]}}</th></tr></thead>
+            <tbody><tr v-for="{row,values} in comparison" :key="row.offset">
+              <td>
+                <button v-if="row.quality" class="reason" @click="emit('open',row.trade_date,row.version,row.report_type)">{{row.trade_date}} · {{sessionTitle(row.report_type)}} · V{{row.version}}</button>
+                <span v-else>{{row.trade_date}} · {{sessionTitle(row.report_type)}} · V{{row.version}} · 无法解析</span>
+              </td>
+              <td v-for="{key,stat} in values" :key="key">
+                <template v-if="stat?.total">
+                  <progress :aria-label="metricName[key]+'可用率'" :max="stat.total" :value="stat.usable"></progress>
+                  <span :class="{missing:!stat.usable}">{{percentage(stat)}} · {{stat.usable}} / {{stat.total}}</span>
+                </template>
+                <span v-else>{{stat?'无样本':'—'}}</span>
+              </td>
+            </tr></tbody>
+          </table></div>
+        </details>
       </div>
       <div class="card">
+        <div class="line">
+          <strong>行情快筛</strong>
+          <label>可用率低于 <select v-model.number="minimum" class="archive-date" :disabled="!!busy">
+            <option v-for="n in [100,90,80,70,60,50,25,10,1]" :key="n" :value="n">{{n}}%</option>
+          </select></label>
+        </div>
+        <p class="muted small">只筛选已复检报告，不改变投递要求。有样本但全部不可用才计为 0%。无样本单独列出，不适用的指标和无法解析的报告不计入。</p>
+        <div class="line shortcuts">
+          <button v-for="q in quick" :key="q.id" class="reason" :disabled="!!busy" :aria-pressed="filter===q.id" @click="filter=filter===q.id?'':q.id">{{q.name}} · {{q.count}} 份</button>
+        </div>
         <div class="line">
           <strong>问题汇总</strong>
           <select class="archive-date" v-model="filter" aria-label="按问题定位报告" :disabled="!!busy">
             <option value="">全部报告</option>
+            <optgroup label="行情快筛">
+              <option v-for="q in quick" :key="q.id" :value="q.id">{{q.name}} · {{q.count}} 份</option>
+            </optgroup>
             <option value="all_issues">需核对或补全 · {{stats.affected}} 份</option>
             <option v-for="[code,n] in stats.issues" :value="code" :key="code">{{message(code)}} · {{n}} 份</option>
           </select>
@@ -299,7 +342,7 @@ onActivated(() => {
                 </div></td>
               </tr>
               <tr v-if="detail?.offset===offset"><td colspan="8" class="detail">
-                <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>labels[k]||k).join('、')}}</p>
+                <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>fieldLabel(k)).join('、')}}</p>
                 <QualityDetails :quality="detail.quality"/>
                 <details class="revision">
                   <summary>修订或补全此报告 · 先预览变更</summary>
@@ -342,6 +385,10 @@ progress{accent-color:var(--accent);max-width:100%}
 .missing{color:#a44826}
 .dark .missing{color:#ffc087}
 table{margin-top:12px}
+.shortcuts{margin-bottom:16px}
+.compare summary{cursor:pointer;color:var(--accent)}
+.compare progress{display:block;height:8px;width:110px}
+.compare td{white-space:nowrap;font-variant-numeric:tabular-nums}
 td:first-child{white-space:nowrap}
 td.detail{white-space:normal;max-width:none}
 </style>

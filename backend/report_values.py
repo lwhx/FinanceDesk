@@ -21,8 +21,8 @@ def aware_timestamp(value):
     return value if isinstance(value, datetime) and value.utcoffset() is not None else None
 
 
-def closing_sources(payload, day, *, saved_at=None, check_now=True):
-    """Only the cited same-session evidence may establish a closing quote."""
+def timely_sources(payload, day, *, saved_at=None, check_now=True, earliest=None):
+    """All observations require an upper time bound. Only closes need a 15:00 floor."""
     generated = aware_timestamp(payload.get("generated_at"))
     # A version can never acquire evidence after it was written. A later
     # recheck must apply both that immutable bound and the current time.
@@ -30,17 +30,26 @@ def closing_sources(payload, day, *, saved_at=None, check_now=True):
     if (generated is None or (saved_at is not None and (saved is None or generated > saved))
             or (check_now and generated > datetime.now(SH))):
         return set()
-    earliest = closing_time(date.fromisoformat(day))
     return {s["id"] for s in payload.get("data_sources", [])
             if s.get("data_date") == day and (at := aware_timestamp(s.get("acquired_at")))
-            and earliest <= at <= generated}
+            and (earliest is None or earliest <= at) and at <= generated}
+
+
+def closing_sources(payload, day, *, saved_at=None, check_now=True):
+    return timely_sources(payload, day, saved_at=saved_at, check_now=check_now,
+                          earliest=closing_time(date.fromisoformat(day)))
+
+
+TIMED_SECTIONS = ("market_indices", "sector_rankings", "market_funds", "market_sentiment",
+                  "portfolio_snapshot", "dragon_tiger_list")
 
 
 class RowEvidence:
     """A partial section never vouches for an individual row or a complete snapshot."""
 
-    def __init__(self, payload, section, day):
+    def __init__(self, payload, section, day, *, saved_at=None, check_now=True):
         self.day = day
+        self.timely_ids = timely_sources(payload, day, saved_at=saved_at, check_now=check_now)
         quality = payload.get("data_quality", {}).get(section, {})
         self.status = quality.get("status")
         allowed = set(quality.get("source_ids", []))
@@ -67,11 +76,10 @@ class RowEvidence:
                     or not all(isinstance(ref, str) and ref in self.verified_ids for ref in refs)
                     or len(set(refs)) != len(refs)):
                 problems.append("unverified_source")
-        # Validate time only for quote fields. A snapshot may independently
-        # document the number of units held before the market closed.
-        if (close_ids is not None and not problems
-                and not close_ids.issuperset(row.get("source_ids", self.verified_ids))):
-            problems.append("invalid_close_time")
+        # A position may be confirmed before the close, but never after generation.
+        eligible = self.timely_ids if close_ids is None else close_ids
+        if not problems and not eligible.issuperset(row.get("source_ids", self.verified_ids)):
+            problems.append("invalid_source_time" if close_ids is None else "invalid_close_time")
         return problems
 
 
@@ -172,10 +180,10 @@ class SeriesReading:
     problems: tuple[str, ...]
 
 
-def series_readings(payload, section, day):
+def series_readings(payload, section, day, *, saved_at=None):
     """One result per input, in source order, shared by quality, periods and notices."""
     rows = payload.get(section, [])
-    evidence = RowEvidence(payload, section, day)
+    evidence = RowEvidence(payload, section, day, saved_at=saved_at)
     keys = [series_id(row, section) for row in rows]
     counts = Counter(keys)
     for row, key in zip(rows, keys):

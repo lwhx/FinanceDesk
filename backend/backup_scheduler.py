@@ -27,7 +27,8 @@ class BackupManager:
         self.stop_event = Event()
         self.wake = Event()
         self.guard = Lock()
-        self.queued = False
+        self._queued_revision = None
+        self.manual_cancelled_at = None
         self.running = False
         self.thread = None
         self.tz_name = "Asia/Shanghai"
@@ -69,6 +70,12 @@ class BackupManager:
             tz_name = "Asia/Shanghai"
             new_tz = SH
         with self.guard:
+            # Never redirect a queued upload when the administrator changes the
+            # saved settings. In-flight runs already claimed their original target.
+            if self._queued_revision is not None and (
+                    not new_config or new_config.revision != self._queued_revision):
+                self._queued_revision = None
+                self.manual_cancelled_at = int(time.time())
             self.enabled = new_enabled
             self.config = new_config
             self.config_error = new_error
@@ -97,20 +104,24 @@ class BackupManager:
         if self.thread is not None:
             self.thread.join(timeout=3)
 
-    def request(self):
+    def request(self, revision=None):
         with self.guard:
             cfg = self.config
             if not cfg or not self.thread or not self.thread.is_alive():
                 return False, "backup_not_configured"
-            if self.queued or self.running:
+            if revision is not None and revision != cfg.revision:
+                return False, "backup_settings_changed"
+            if self._queued_revision is not None or self.running:
                 return False, "backup_busy"
-            self.queued = True
+            self._queued_revision = cfg.revision
+            self.manual_cancelled_at = None
         self.wake.set()
         return True, None
 
     def status(self):
         with self.guard:
-            queued, running = self.queued, self.running
+            queued, running = self._queued_revision is not None, self.running
+            cancelled_at = self.manual_cancelled_at
             enabled, cfg, config_error, tz_name = self.enabled, self.config, self.config_error, self.tz_name
         with self.engine.connect() as conn:
             conn.exec_driver_sql("BEGIN")
@@ -128,6 +139,7 @@ class BackupManager:
             "timezone": tz_name,
             "keep": cfg.keep if cfg else None,
             "queued": queued,
+            "manual_cancelled_at": cancelled_at,
             "running": running or any(r["status"] == "running" for r in rows),
             "runs": rows,
         }
@@ -160,16 +172,22 @@ class BackupManager:
             return False
         return not rows or now.timestamp() - (rows[0]["finished_at"] or rows[0]["started_at"]) >= RETRY_SECONDS
 
-    def run_once(self, trigger):
+    def run_once(self, trigger, *, expected_revision=None):
         if trigger not in ("manual", "scheduled"):
             raise ValueError("invalid trigger")
         _, cfg, _, _, tz = self._snapshot_config()
+        if expected_revision is not None and (not cfg or cfg.revision != expected_revision):
+            return {"status": "skipped"}
         if not cfg:
             return {"status": "failed", "error_code": "backup_not_configured"}
         try:
             with self.file_lock:
                 if trigger == "scheduled" and not self.due():
                     return {"status": "skipped"}
+                # The queue already holds the running flag until cancellation
+                # or the final upload result has been accounted for.
+                if expected_revision is not None:
+                    return self._execute(trigger, cfg, tz)
                 with self.guard:
                     self.running = True
                 try:
@@ -205,16 +223,29 @@ class BackupManager:
                 **result, finished_at=int(time.time())))
         return result
 
+    def _run_queued(self):
+        with self.guard:
+            revision = self._queued_revision
+            if revision is None:
+                return False
+            self._queued_revision = None
+            self.running = True
+        try:
+            # The configuration can also change between dequeue and BEGIN IMMEDIATE.
+            result = self.run_once("manual", expected_revision=revision)
+            if result["status"] == "skipped":
+                with self.guard:
+                    self.manual_cancelled_at = int(time.time())
+        finally:
+            with self.guard:
+                self.running = False
+        return True
+
     def loop(self):
         while not self.stop_event.is_set():
             try:
                 self.recover_interrupted()
-                with self.guard:
-                    manual = self.queued
-                    self.queued = False
-                if manual:
-                    self.run_once("manual")
-                elif self.due():
+                if not self._run_queued() and self.due():
                     self.run_once("scheduled")
             except Exception:
                 pass

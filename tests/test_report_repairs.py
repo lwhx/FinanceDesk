@@ -71,3 +71,42 @@ def test_preview_rejects_test_mismatch_duplicate_and_missing_base(web, engine):
                          (preview(min_sectors=1).json(), "quality_target_missed")]:
         assert not result["success"] and result["error_code"] == code and "repair" not in result
     assert baseline == counts(engine)
+
+
+def test_original_export_and_revision_keep_large_integer_and_exact_field(web, engine):
+    big = 9007199254740993
+    initial = report(market_summary={"id": big, "conclusion": "test fixture only"})
+    assert publish(engine, initial, ORIGIN)["success"]
+    url = "/api/v1/reports/" + DAY + "/export?report_type=post_market&version=1"
+    original = web.get(url)
+    assert original.is_success and "no-store" in original.headers["cache-control"]
+    assert "attachment" in original.headers["content-disposition"]
+    assert original.json()["market_summary"]["id"] == big
+    body = web.get(url+"&draft=true").json()
+    assert body["base_version"] == 1 and str(big) in json.dumps(body)
+    body.update(generated_at=DAY+"T21:00:00+08:00")
+    body["market_summary"]["conclusion"] = "revised text"
+    proposal = dict(trade_date=DAY, report_type="post_market", version=1, report=body)
+    preview = web.post(PATH+"preview", json=proposal, headers=HEAD).json()
+    assert preview["repair"]["changes"][0]["fields"] == ["conclusion"]
+    proposal["confirmation"] = preview["repair"]["confirmation"]
+    assert web.post(PATH+"confirm", json=proposal, headers=HEAD).json()["version"] == 2
+    assert web.get(url.replace("version=1", "version=2")).json()["market_summary"]["id"] == big
+    assert web.get(url+"&draft=true").status_code == 409
+    assert web.get(url+"&test=true&draft=true").status_code == 422
+    assert web.get(url).content == original.content
+    web.cookies.clear()
+    assert web.get(url).status_code == 401
+
+
+def test_repair_changed_row_fields_are_bounded_and_do_not_echo_values():
+    from backend.report_repairs import _changes
+    a = draft()["report"]
+    a["market_indices"] *= 27
+    b = json.loads(json.dumps(a))
+    for row in b["market_indices"]:
+        row.update(id=9007199254740993, name="do not echo", pct_change=3)
+    changes, = _changes(a,b)
+    assert len(changes["row_fields"]) == 20 and changes["changed_count"] == 27
+    assert changes["row_fields"][0] == {"row": 1, "fields": ["id", "name", "pct_change"]}
+    assert "do not echo" not in str(changes)
