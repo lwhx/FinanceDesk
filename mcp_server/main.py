@@ -1,11 +1,12 @@
 """独立分权 MCP 服务：支持由 app 配置中心动态鉴权与吊销，同时兼容旧静态 Bearer 测试模式。"""
 import contextvars
+from pydantic import StrictBool
 import hashlib
 import os
 import secrets
 
 import httpx
-from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
+from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt, quality_block
 from backend.mcp_permissions import bearer_value, normalize
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
@@ -71,7 +72,11 @@ def create_mcp_app(
     )
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
-    async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
+        if require_clean:
+            blocked = quality_block(report)
+            if blocked:
+                return blocked
         bridge = get_internal_token()
         if not bridge:
             return {

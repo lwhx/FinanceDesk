@@ -11,6 +11,7 @@ export interface Notice {
 }
 export interface Channel {resets_at?:number;state:string;attempts_today:number;daily_limit:number;test_pending:boolean;test_available_at:number|null}
 export interface MonitorStatus {
+  notify_revision?:string;future_missing?:string[];
   report_sessions?:string[];report_updates?:boolean;
   enabled:boolean;notify_enabled:boolean;worker_running:boolean;config_error:string|null;report_deadline:string;timezone:string;
   disk_used_threshold_pct:number;min_free_mib:number;last_check:number|null;last_error:string|null;

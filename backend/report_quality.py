@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 
 from .period_reports import (
-    TURNOVER_FIELDS, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
+    TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
 )
 from .report_values import PERCENT_FIELDS, UNIT_FIELDS, identifier, market_scope, percent, series_readings
 from .portfolio import closes, archive_quantities, share_count
@@ -23,6 +23,57 @@ FIELDS = {
     "missing_scope": "market_scope", "invalid_turnover": "turnover_cny / amount_cny",
     "invalid_net_inflow": "net_inflow_cny", "missing_method": "net_inflow_method",
 }
+REPAIR_HINTS = {
+    "wrong_day": "核对来源日期，只使用报告交易日的数据。不同日期的记录须另行归档。",
+    "unverified_source": "核对 source_ids。每个来源须在本模块声明，已核实、同日且不重复。",
+    "unverified": "核对记录和模块的原始证据。不能确认时保留未核实状态。",
+    "invalid_symbol": "核对市场和六位证券代码，代码须保留前导零。",
+    "invalid_basis": "请从原始来源核对未复权收盘价及其 price_basis，不要将复权价直接改标。",
+    "invalid_close": "补充当日有效收盘价，须大于零且至多四位小数。",
+    "conflict": "核对个股行情与持仓快照中同一证券的收盘价和报价口径。",
+    "invalid_quantity": "核对该日持仓数量，须为非负整数。",
+    "duplicate_symbol": "核对持仓记录，同一市场及代码只保留一条已确认的数量。",
+    "partial_snapshot": "逐项核对整份持仓快照，部分核实仅能作为独立报价。",
+    "missing_scope": "按来源实际覆盖范围填写 market_scope，区分沪深两市和沪深京三市。",
+    "invalid_turnover": "核对以元计的非负成交额。turnover_cny 和 amount_cny 同时填写时须一致。",
+    "invalid_net_inflow": "按原始净流入口径填入以元计的有符号金额。",
+    "missing_method": "补充标明提供方与计算口径的稳定净流入方法标识。",
+    "invalid_amount_unit": "按来源确认金额并换算为人民币元，同时核对单位字段。",
+    "invalid_count": "从当日市场统计核对涨跌家数，只填写非负整数。",
+    "count_conflict": "核对同一指标的新旧字段，确认统计范围和家数一致。",
+    "duplicate_id": "核对同日重复序列，按实际指标和口径使用唯一稳定标识。",
+    "invalid_unit": "确认涨跌幅按百分数填写，单位使用 % 或 percent。",
+    "invalid_value": "填入不带百分号的涨跌幅，最多八位小数。核对所有已提交的同义字段。",
+    "alias_conflict": "核对涨跌幅的单位和口径，同义字段数值须一致。",
+}
+
+
+def missing_input(row, reason, field):
+    """Distinguish absent inputs from supplied values rejected by validation."""
+    def blank(key):
+        value = row.get(key)
+        return value is None or value == [] or (isinstance(value, str) and not value.strip())
+
+    if field.startswith("data_quality."):
+        return False  # A declared module status cannot be repaired by filling row fields.
+    if reason == "missing_id":
+        alternative_missing = blank("thscode") if "thscode" in field else blank("market") or blank("code")
+        return blank("series_id") and alternative_missing
+    if reason == "invalid_turnover":
+        supplied = [key for key in TURNOVER_FIELDS if key in row]
+        return not supplied or any(blank(key) for key in supplied)
+    return any(blank(key) for key in field.split(" / "))
+
+
+def exclusion(payload, section, reason, field, indices):
+    """Diagnostics contain only known protocol names, coordinates and static guidance."""
+    rows = payload[section]
+    if not isinstance(rows, list):
+        rows = [rows]
+    missing = [i for i in indices if missing_input(rows[i], reason, field)]
+    hint = GUIDANCE[section] if reason == "missing_id" else REPAIR_HINTS[reason]
+    return dict(section=section, reason=reason, field=field, hint=hint,
+                count=len(indices), indices=indices, missing_count=len(missing), missing_indices=missing)
 
 
 def preflight(stats):
@@ -91,6 +142,13 @@ def assess(payload):
             details[section]["display_only_indices"] = display_only
         problems.extend(section + "." + code for code in reasons)
 
+    for section in ("market_funds", "market_sentiment"):
+        if payload[section]:
+            for reason in aggregate_problems(payload, section, day):
+                problems.append(section + "." + reason)
+                field = f"data_quality.{section}.status" if reason == "unverified" and modules[section] != "verified" else None
+                explain(section, 0, reason, field)
+
     funds = payload["market_funds"]
     flow = daily_flow({"payload": payload, "trade_date": day})
     stats["turnover"] = flow["turnover_cny"] is not None
@@ -103,14 +161,11 @@ def assess(payload):
             explain("market_funds", 0, "invalid_amount_unit", " / ".join(dict.fromkeys(bad_units.values())))
         for reason, invalid in (
             ("missing_scope", not market_scope(funds.get("market_scope"))),
-            ("unverified", modules["market_funds"] != "verified"),
-            ("wrong_day", funds.get("trade_date", day) != day),
             ("invalid_turnover", bad_units.keys().isdisjoint(TURNOVER_FIELDS) and turnover_value(funds) is None),
         ):
             if invalid:
                 problems.append("market_funds." + reason)
-                field = "data_quality.market_funds.status" if reason == "unverified" else None
-                explain("market_funds", 0, reason, field)
+                explain("market_funds", 0, reason)
         if "net_inflow_cny" in funds and not stats["net_inflow"]:
             missing_method = not identifier(funds.get("net_inflow_method"))
             invalid_value = amount(funds["net_inflow_cny"]) is None
@@ -154,11 +209,12 @@ def assess(payload):
             "preflight": preflight(stats),
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
-            "exclusions": [dict(section=section, reason=reason, field=field, count=len(indices), indices=indices)
+            "exclusions": [exclusion(payload, section, reason, field, indices)
                            for (section, reason, field), indices in excluded.items()]}
 
 
 def mcp_exclusions(quality, *, with_prices=True):
     """Bound the response per field, preserving full counts and zero-based coordinates."""
-    return [{**item, "indices": item["indices"][:20]} for item in quality.get("exclusions", ())
+    return [{**item, "indices": item["indices"][:20], "missing_indices": item.get("missing_indices", [])[:20]}
+            for item in quality.get("exclusions", ())
             if with_prices or item["section"] not in ("portfolio_snapshot", "stock_daily")]

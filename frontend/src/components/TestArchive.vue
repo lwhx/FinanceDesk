@@ -6,7 +6,9 @@ import ReportQuality from './ReportQuality.vue'
 import SessionTabs from './SessionTabs.vue'
 import { sessionInfo, type MarketSession } from '../marketSessions'
 
-interface Plan { trade_date:string; versions:number[]; confirmation:string }
+interface Plan { trade_date:string; versions:number[]; confirmation:string; retained:number[]; target_exists:boolean }
+interface Inspection {trade_date:string; version:number; markers:string[]; original:string}
+const inspection=ref<Inspection>()
 const query=new URLSearchParams(location.search)
 const session=ref<MarketSession>(query.get('test')==='1'?sessionInfo(query.get('report_type')).id:'post_market')
 const plans = ref<Plan[]>([])
@@ -45,6 +47,7 @@ async function selectSession(id:MarketSession) {
 }
 async function load() {
   busy.value = true
+  inspection.value=undefined
   error.value = ''
   try {
     const [pending, list] = await Promise.all([api<Plan[]>('/test-migrations'),
@@ -54,13 +57,26 @@ async function load() {
   } catch { error.value = '加载失败，请刷新重试。' }
   finally { busy.value = false }
 }
+async function inspect(plan:Plan, v:number){
+  inspection.value=undefined
+  error.value=''
+  busy.value=true
+  try{
+    inspection.value=await api<Inspection>('/test-migrations/'+encodeURIComponent(plan.trade_date)+'/'+v)
+  }catch{error.value='无法读取待迁移原文。请刷新预览后重新核对。'}
+  finally{busy.value=false}
+}
+function impact(plan:Plan){
+  const list=plan.retained||[]
+  return list.length?'正式版 V'+list.join('、V')+' 将保留。后续如需修订，请基于 V'+list[list.length-1]+'。':'迁移后该日没有正式盘后报告，可按需补录首版。'
+}
 async function move(plan: Plan) {
-  if (!window.confirm('将 '+plan.trade_date+' 的 '+plan.versions.length+' 个标记版本移入测试区？原文及版本号保留，正式版本不移动。')) return
+  if (!window.confirm('将 '+plan.trade_date+' 的 '+plan.versions.length+' 个标记版本移入测试区？原文及版本号保留。'+impact(plan))) return
   busy.value = true
   error.value = message.value = ''
   try {
     await api('/test-migrations',{ trade_date:plan.trade_date, confirmation:plan.confirmation })
-    message.value = '迁移完成，已保留原始日报、时间和版本号。'
+    message.value = '迁移完成，已保留原始日报、时间和版本号。'+impact(plan)
     emit('migrated')
     page.value=0
     await load()
@@ -90,13 +106,23 @@ onMounted(async()=>{
   <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
     <n-alert type="warning" title="迁移前请备份并核对测试标记">
       这些版本已暂停参与正式统计，对应日期的盘后正式报告暂不能入库。迁移只移动下列测试版本，保留原文、时间及版本号。
-      迁移后可另行补录正式报告，不会自动补报或发送日报。
+      迁移不会自动补报或发送日报。请先查看各版本原文，确认测试标记并检查备份。
       <n-button size="tiny" :disabled="busy" @click="emit('backup')">查看备份与恢复</n-button>
     </n-alert>
-    <div v-for="p in plans" :key="p.trade_date" class="table-tools">
-      <strong>{{p.trade_date}}</strong><span>V{{p.versions.join('、V')}}</span>
-      <n-button :disabled="busy" size="small" @click="move(p)">确认迁移</n-button>
-    </div>
+    <section v-for="p in plans" :key="p.trade_date" class="plan">
+      <div class="table-tools">
+        <strong>{{p.trade_date}}</strong><span>待迁移 V{{p.versions.join('、V')}}</span>
+        <n-button v-for="v in p.versions" :key="v" :disabled="busy" size="small" @click="inspect(p,v)">核对 V{{v}} 原文</n-button>
+      </div>
+      <p>{{impact(p)}}</p>
+      <n-alert v-if="p.target_exists" type="warning">该日已存在独立测试归档，无法直接迁入。请保留两边记录，核对备份。</n-alert>
+      <div v-if="inspection?.trade_date===p.trade_date">
+        <strong>V{{inspection.version}} · {{inspection.markers.length ? inspection.markers.join('、')+' = true' : '未识别到测试标记，请停止迁移并核对原始数据'}}</strong>
+        <pre>{{inspection.original}}</pre>
+        <n-button size="tiny" @click="inspection=undefined">收起原文</n-button>
+      </div>
+      <n-button :disabled="busy||p.target_exists||(inspection?.trade_date===p.trade_date&&!inspection.markers.length)" size="small" @click="move(p)">确认迁移</n-button>
+    </section>
   </n-card>
   <n-card class="panel" :title="sessionInfo(session).title+' · 测试日报'">
     <template #header-extra><n-button size="small" :disabled="busy" @click="load">刷新</n-button></template>
@@ -119,6 +145,7 @@ onMounted(async()=>{
   <ReportQuality v-if="detail" :quality="detail.quality"/>
 </template>
 <style scoped>
+.plan{padding:14px 0;border-bottom:1px solid var(--border)}.plan pre{background:var(--bg);padding:12px}.plan>div{margin:10px 0}
 select { color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:7px }
 pre { max-height:36vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere }
 summary { cursor:pointer }

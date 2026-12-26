@@ -11,6 +11,7 @@ from sqlalchemy import delete, insert, select
 from .. import __version__
 from ..db import reports, sessions
 from ..deployment import identity, maintenance
+from ..release_check import latest
 from ..security import token_hash, verify_password
 from ..settings import SettingsError
 from .deps import (
@@ -58,6 +59,11 @@ def runtime(request: Request, details: bool = False, ctx: AppContext = Depends(g
     if not details:
         return {"version": __version__}
     return {**identity(request.app.state.web_dist), **maintenance(ctx)}
+
+
+@router.post("/api/v1/runtime/release", dependencies=[Depends(require_session), Depends(browser_write)])
+def check_release():
+    return latest()
 
 
 def _open_setup_allowed() -> bool:

@@ -1,4 +1,5 @@
 import type { Report, ReportQuality } from './api'
+import { decimalText, formatFinance } from './financeFormat.ts'
 
 export type DailySection = 'market_indices' | 'sector_rankings'
 type RecordRow = Record<string, unknown>
@@ -22,7 +23,7 @@ function percentage(row: RecordRow) {
   for (const field of ['pct_change', 'change_pct', 'price_change_ratio_pct']) {
     if (!(field in row)) continue
     const raw = row[field]
-    if ((typeof raw !== 'number' && typeof raw !== 'string') || !/^-?[0-9]{1,18}(\.[0-9]{1,8})?$/.test(String(raw))) return
+    if ((typeof raw !== 'number' && typeof raw !== 'string') || !/^-?[0-9]{1,18}(\.[0-9]{1,8})?$/.test(decimalText(raw))) return
     const value = Number(raw)
     if (!Number.isFinite(value) || value < -100 || value > 10000 || (change !== undefined && change !== value)) return
     change = value
@@ -51,11 +52,12 @@ export function dailySeries(report: Report | undefined, section: DailySection, q
     if (key && accepted) {
       if (!accepted.has(i)) return []
     } else if (status !== 'verified' || ('source_ids' in row && (key || !displayOnly.has(i)))) return []
-    const name = [row.name, row.sector_name, row.thscode, row.code, key].find(v => typeof v === 'string' && v.trim())
+    const alias = section === 'market_indices' ? row.index_name : row.sector_name
+    const name = [row.name, alias, row.thscode, row.code, key].find(v => typeof v === 'string' && v.trim())
     const change = percentage(row)
     if (!name || change === undefined) return []
     return [{ name:String(name).trim(), id:key || '#' + i, displayOnly: !key, change, pct_change:change,
-      label:(change > 0 ? '+' : '') + change.toFixed(2) + '%' }]
+      label:formatFinance('pct_change', change)!.text }]
   })
 }
 

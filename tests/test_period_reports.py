@@ -214,3 +214,58 @@ def test_inconsistent_fund_units_never_inflate_totals_or_notifications(db):
     assert funds["turnover_cny"]["observed_sum_cny"] == "3000.00"
     assert funds["net_inflow_cny"]["observed_sum_cny"] == "-20.00"
     assert all(metric["period_sum_cny"] is None for metric in funds.values())
+
+
+@pytest.mark.parametrize("evidence,reason", [
+    ({"verification_status": "unverified"}, "unverified"),
+    ({"source_ids": ["unknown"]}, "unverified_source"),
+    ({"source_ids": ["other"]}, "unverified_source"),
+    ({"source_ids": ["example", "example"]}, "unverified_source"),
+    ({"source_ids": []}, "unverified_source"),
+    ({"source_ids": [{}]}, "unverified_source"),
+    ({"trade_date": "2026-01-02"}, "wrong_day"),
+])
+def test_explicit_evidence_overrides_verified_module_for_all_market_rows(db, evidence, reason):
+    body = daily(START).model_dump(mode="json")
+    body["data_sources"].append({**body["data_sources"][0], "id": "other"})
+    for section in ("market_indices", "sector_rankings"):
+        body[section][0].update(evidence)
+    for section in ("market_funds", "market_sentiment"):
+        body[section].update(evidence)
+    result = publish(db, DailyReport.model_validate(body), ORIGIN)
+    assert result["success"]
+    quality = result["quality"]
+    for section in ("market_indices", "sector_rankings", "market_funds", "market_sentiment"):
+        assert section + "." + reason in quality["warnings"]
+    assert not quality["statistics"]["turnover"] and not quality["statistics"]["net_inflow"]
+    assert market_lines(body, START.isoformat()) == []
+    for kind in ("week", "month"):
+        summary = build_period_report(db, kind, START, NOW)
+        assert all(x is None for x in summary["daily"][0]["sentiment"].values())
+        assert all(x is None for x in summary["daily"][0]["funds"].values())
+        assert not summary["indices"]["items"][0]["covered_days"]
+        assert not summary["sectors"]["items"][0]["covered_days"]
+
+
+def test_source_inheritance_and_legacy_names_with_tiny_price_moves(db):
+    body = daily(START).model_dump(mode="json")
+    body["market_indices"] = [{"market": "SH", "code": "000001", "index_name": "上证指数",
+                               "pct_change": 0.00001, "change_pct": "0.00001"}]
+    body["sector_rankings"] = [{"thscode": "881001.TI", "sector_name": "芯片",
+                                "pct_change": -0.00000001, "change_pct": "-0.00000001"}]
+    for section in ("market_funds", "market_sentiment"):
+        body[section].update(trade_date=START.isoformat(), verification_status="verified", source_ids=["example"])
+    result = publish(db, DailyReport.model_validate(body), ORIGIN)
+    assert result["success"] and not result["quality"]["warnings"]
+    summary = weekly(db)
+    assert summary["daily"][0]["sentiment"]["advance_count"] == 200
+    assert summary["funds"]["turnover_cny"]["observed_sum_cny"] == "1000.00"
+    for key, name, change in (("indices", "上证指数", "0.00001"), ("sectors", "芯片", "-0.00000001")):
+        item = summary[key]["items"][0]
+        assert item["name"] == name and item["observed_return_pct"] == change
+    for invalid in (0.000000001, "1e-5"):
+        body["market_indices"][0]["pct_change"] = invalid
+        assert "market_indices.invalid_value" in assess(body)["warnings"]
+    # A damaged historical source record cannot silently validate inherited rows.
+    body["data_sources"][0]["data_date"] = "2026-01-02"
+    assert market_lines(body, START.isoformat()) == []

@@ -91,7 +91,7 @@ TOOLS = {
     "get_trading_calendar": (Period, "Read Beijing trading calendar. Missing dates are unknown, never infer market closures."),
     "get_market_data_gaps": (Observations, "List first blocking calendar dates, missing unadjusted closes and conflicting quotes per page of pending opinions. At most 31 origin days. Recheck after filling gaps. Resolve conflicts separately."),
     "get_price_history": (History, "Read supplemental verified unadjusted daily quotes. Most recent page in chronological order."),
-    "sync_market_data": (MarketBatch, "Fill verified complete calendar ranges and/or unadjusted daily prices. Never guess dates from partial data. Preview by default. Use dry_run=false to save. Existing manual dates win."),
+    "sync_market_data": (MarketBatch, "Fill verified complete calendar ranges and/or unadjusted daily prices. Never guess dates from partial data. Preview by default. Reuse the returned confirmation with dry_run=false to save exactly the reviewed changes. Existing manual dates win."),
     "sync_portfolio": (SyncInput, "Preview a full holdings snapshot from supplied positions, ledger or verified closing report. Show differences to the owner. Only after explicit approval repeat with dry_run=false and confirmation within 10 minutes. Never changes ledger, reports or orders."),
 }
 

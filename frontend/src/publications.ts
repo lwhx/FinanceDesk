@@ -56,6 +56,9 @@ export type PublicationData = {
   plans: PublicationPlans
   plans_revision: string
   serverchan_state: string
+  monitor_enabled?: boolean
+  alert_sessions?: MarketSession[]
+  alert_channels?: ('serverchan'|'telegram')[]
   report_sessions: MarketSession[]
   report_updates: boolean
   attempts_today: number
@@ -149,4 +152,31 @@ export function gapSummary(rows:Slot[]) {
     migrationDays:[...new Set(rows.filter(r=>r.migration_pending).map(r=>r.trade_date))].sort(),
     outsidePlan:[...new Set(rows.filter(r=>r.monitor_enabled && r.historical_gap).map(r=>r.report_type))],
   }
+}
+
+// Current settings are independent of a historical report's delivery decision.
+export function sessionSettings(data:PublicationData, session:MarketSession) {
+  const row = data.rows.find(slot=>slot.report_type===session)
+  const plan = data.plans[session]
+  const planned = plan.enabled && (!plan.start_date || plan.start_date<=data.today)
+  const scope = !plan.enabled?'未纳入':plan.start_date?plan.start_date+' 起':'全部日期'
+  const subscribed = data.report_sessions.includes(session)
+  const report = !subscribed ? '未订阅'
+    : data.serverchan_state!=='configured' ? '已订阅，通道不可用'
+    : data.report_updates ? '已订阅，含修订' : '已订阅，仅首版'
+  const check = data.monitor_enabled===false ? '监控已停用'
+    : !row ? '状态未知' : !row.monitor_enabled ? '未启用' : '已启用 · '+row.deadline
+  const channels = data.alert_channels?.map(c=>c==='serverchan'?'Server酱':'Telegram')
+  const alert = !row?.monitor_enabled ? '检查未启用'
+    : !data.alert_sessions || !channels ? '请核对消息通知设置'
+    : !data.alert_sessions.includes(session) ? '仅站内记录'
+    : channels.length ? channels.join('、') : '未配置可用通道'
+  return {scope,report,check,alert,
+    outside: !planned && !!row?.monitor_enabled,
+    unsubscribed: planned && !subscribed}
+}
+
+export function calendarWarning(missing:string[]) {
+  if (!missing.length) return ''
+  return '未来 14 天缺少 '+missing.length+' 天交易日历，最早为 '+missing[0]+'。请在投递前补全开市和休市日期。'
 }

@@ -1,5 +1,6 @@
 """Market sessions with separate test archives and a legacy closing-report alias."""
 import hashlib
+import json
 from datetime import date as calendar_date
 
 from sqlalchemy import and_, case, delete, exists, func, insert, literal, select, update
@@ -91,9 +92,42 @@ def preview(conn, day=None):
     grouped = {}
     for date, version, digest in conn.execute(stmt.order_by(pending.c.trade_date.desc(), pending.c.version)):
         grouped.setdefault(date, []).append((version, digest))
-    return [{"trade_date": date, "versions": [v for v, _ in rows],
-             "confirmation": hashlib.sha256(str((date, rows)).encode()).hexdigest()}
+    if not grouped:
+        return []
+    # Identify the exact formal versions that will remain. Localize the queries
+    # to migration candidates, including mixed dates with old formal versions.
+    keep = select(live_versions.c.trade_date, live_versions.c.version).where(
+        live_versions.c.trade_date.in_(select(pending.c.trade_date)))
+    targets = select(reports.c.trade_date).where(reports.c.report_type == TEST)
+    if day:
+        keep = keep.where(live_versions.c.trade_date == day)
+        targets = targets.where(reports.c.trade_date == day)
+    retained = {}
+    for date, version in conn.execute(keep.order_by(live_versions.c.version)):
+        retained.setdefault(date, []).append(version)
+    occupied = set(conn.scalars(targets.where(reports.c.trade_date.in_(select(pending.c.trade_date)))))
+    return [{"trade_date": date, "versions": [v for v, _ in rows], "retained": retained.get(date, []),
+             "target_exists": date in occupied,
+             "confirmation": hashlib.sha256(str((date, rows, retained.get(date, []))).encode()).hexdigest()}
             for date, rows in grouped.items()]
+
+
+def inspect_pending(conn, day, version):
+    """Never expose unrelated live versions through a migration preview."""
+    raw = conn.scalar(select(versions.c.payload).where(
+        versions.c.trade_date == day, versions.c.report_type == LIVE, versions.c.version == version,
+        flagged(versions.c.trade_date, versions.c.version)))
+    if raw is None:
+        return None
+    data = json.loads(raw)
+    markers = []
+    if isinstance(data, dict):
+        if data.get("is_test") is True:
+            markers.append("is_test")
+        summary = data.get("market_summary")
+        if isinstance(summary, dict) and summary.get("is_test") is True:
+            markers.append("market_summary.is_test")
+    return {"trade_date": day, "version": version, "markers": markers, "original": raw}
 
 
 def migrate(engine, day, confirmation):
@@ -105,6 +139,14 @@ def migrate(engine, day, confirmation):
         if conn.scalar(select(reports.c.latest_version).where(
                 reports.c.trade_date == day, reports.c.report_type == TEST)):
             raise ValueError("test_archive_exists")
+        # Check the actual test flag again inside the migration transaction.
+        for number in plans[0]["versions"]:
+            try:
+                item = inspect_pending(conn, day, number)
+            except (ValueError, RecursionError):
+                raise ValueError("pending_test_unreadable") from None
+            if not item or not item["markers"]:
+                raise ValueError("pending_marker_changed")
         match = and_(versions.c.trade_date == day, versions.c.report_type == LIVE,
                      flagged(versions.c.trade_date, versions.c.version))
         conn.execute(insert(reports).values(trade_date=day, report_type=TEST,

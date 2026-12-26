@@ -73,6 +73,48 @@ const cnyUnits = new Set<unknown>(['元', '人民币元', 'CNY', 'RMB'])
 const percentUnits = new Set<unknown>(['%', 'percent'])
 const quantityUnits = new Set<unknown>(['股', '份', 'shares'])
 
+// In a mixed row the shared unit may describe a change, a price or a share
+// count. Only echo it beside a conflicting raw value of the matching kind.
+const monetaryUnits = new Set([...cnyUnits, '万元', '亿元', '万亿元', 'USD', 'HKD'])
+const changeUnits = new Set([...percentUnits, '％', 'ratio', 'fraction', 'basis points', '基点'])
+export function rawFieldUnit(row: Record<string, unknown>, key: string) {
+  const explicit = key + '_unit'
+  if (explicit in row) return typeof row[explicit] === 'string' ? row[explicit] : ''
+  const unit = row.unit
+  if (typeof unit !== 'string') return ''
+  if (turnoverFields.has(key) && monetaryUnits.has(unit)) return unit
+  if (indexChanges.has(key) && changeUnits.has(unit)) return unit
+  return ''
+}
+
+// JSON numbers may be serialized in exponential notation. A supplied string
+// must still match the original decimal-only contract.
+export function decimalText(value: number | string) {
+  const raw = String(value)
+  const scientific = typeof value === 'number' && raw.match(/^(-?)(\d)\.?(\d*)e-(\d+)$/)
+  return scientific
+    ? scientific[1] + '0.' + '0'.repeat(Number(scientific[4]) - 1) + scientific[2] + scientific[3] : raw
+}
+
+export function isEtfQuote(row?: Record<string, unknown>) {
+  if (!row) return false
+  const type = row.asset_type ?? row.security_type ?? row.type
+  if (typeof type === 'string' && type.trim()) return type.trim().toLowerCase() === 'etf'
+  return typeof row.name === 'string' && /(?:^|[^a-z])ETF(?![a-z])/i.test(row.name)
+}
+
+// Prefer the instrument selected in the ledger, then matching archived
+// evidence. A bare numeric code is never enough to infer the asset class.
+export function quoteContext(stock: {market:string; code:string; name:string; asset_type?:string},
+    entries: {data:Record<string,unknown>}[] = []) {
+  const rows = entries.map(e => e.data)
+    .filter(r => r.market === stock.market && r.code === stock.code)
+  const evidence = rows.find(r => r.asset_type || r.security_type)
+  const asset_type = stock.asset_type ?? evidence?.asset_type ?? evidence?.security_type
+    ?? rows.find(r => typeof r.type === 'string' && r.type.toLowerCase() === 'etf')?.type
+  return { asset_type, name: stock.name || rows.find(r => typeof r.name === 'string' && r.name.trim())?.name }
+}
+
 // Grouping and display must agree about field-level units before comparing aliases.
 export function financeUnitCompatible(row: Record<string, unknown>, key: string) {
   const field = key.replace(/_approx$/, '')
@@ -98,10 +140,7 @@ export function formatFinance(key: string, value: unknown, row?: Record<string, 
   if (typeof value !== 'string' && typeof value !== 'number') return
   const raw = String(value)
   // Never strip a supplied unit, parse an identifier or coerce arbitrary prose to a number.
-  // JavaScript stringifies small numeric changes such as 0.00000001 using exponential notation.
-  const scientific = typeof value === 'number' && raw.match(/^(-?)(\d)\.?(\d*)e-(\d+)$/)
-  const decimal = scientific
-    ? scientific[1] + '0.' + '0'.repeat(Number(scientific[4]) - 1) + scientific[2] + scientific[3] : raw
+  const decimal = decimalText(value)
   if (decimal.length > 96 || !/^[+-]?\d+(?:\.\d+)?$/.test(decimal)) return
   const field = key.replace(/_approx$/, '')
   const percent = indexChanges.has(field) || percentages.has(field)
@@ -128,9 +167,8 @@ export function formatFinance(key: string, value: unknown, row?: Record<string, 
   } else if (percent) {
     text = percentText(digits, fraction) + (field === 'contribution_pct' ? ' 个百分点' : '%')
   } else {
-    const type = row?.asset_type ?? row?.security_type ?? row?.type
     const decimals = price
-      ? fraction.replace(/0+$/, '').padEnd(typeof type === 'string' && type.toLowerCase() === 'etf' ? 3 : 2, '0')
+      ? fraction.replace(/0+$/, '').padEnd(isEtfQuote(row) ? 3 : 2, '0')
       : fraction
     if (decimals) text += '.' + decimals
     if (cash) text += ' 元'

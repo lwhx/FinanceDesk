@@ -43,6 +43,7 @@ function backfilled(receipt:Receipt) {
   notice.value=receipt.status==='duplicate'?'其他入口已归档相同版本，未重复发送。':receipt.trade_date+' '+sessionTitle(receipt.report_type)+' 已补入正式区。'
   centerChanged()
 }
+const MarketGaps=defineAsyncComponent(()=>import('./components/MarketGaps.vue'))
 const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
 const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
@@ -287,8 +288,8 @@ async function searchStocks(){
   catch(e){if(seq===searchRequest)fail(e)}
   finally{if(seq===searchRequest)searchBusy.value=false}
 }
-async function openStock(market:string,code:string,name=''){
-  searchRequest++;searchBusy.value=false;menu.value='stock';mobileNav.value=false;activeStock.value={market,code,name};stockPage.value=0
+async function openStock(market:string,code:string,name='',asset_type?:string){
+  searchRequest++;searchBusy.value=false;menu.value='stock';mobileNav.value=false;activeStock.value={market,code,name,asset_type};stockPage.value=0
   await loadStockPage()
 }
 async function loadStockPage(){
@@ -454,6 +455,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <KeepAlive>
           <RecheckPanel v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
+        <MarketGaps v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>
         <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
         <template v-if="menu==='test'"><TestArchive @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
         <template v-else-if="menu==='home'">
@@ -473,7 +475,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :section="key" :archive="archiveLabel" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>
         </template>
-        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :section="entry.section" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
+        <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :entries="stockEntries" :dark="dark"/><MarketGaps v-if="activeStock" :stock="activeStock" @import="systemTab='data';navigate('system')"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :section="entry.section" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :key="selectedSession" :session="selectedSession" :fixed-date="selectedDate" @stock="openStock" @report="openReport" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
@@ -498,7 +500,8 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <n-button size="small" @click="systemTab='notify';navigate('system')">查看 Server酱 订阅与投递状态</n-button>
             <n-button size="small" @click="navigate('publications')">自动发布中心</n-button>
             <n-button size="small" @click="navigate('governance')">数据治理</n-button>
-          </DeploymentPanel><MonitorPanel/>
+            <n-button size="small" @click="systemTab='backup';navigate('system')">检查备份与恢复</n-button>
+          </DeploymentPanel><MonitorPanel @calendar="systemTab='data';navigate('system')"/>
         </template>
         <template v-else-if="menu==='system'">
           <div class="system-tabs">

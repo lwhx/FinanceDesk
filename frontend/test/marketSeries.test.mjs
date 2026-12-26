@@ -129,3 +129,18 @@ test('quality view groups consecutive coordinates and uses human row numbers', (
   assert.equal(rowRanges([0,1,2,6,8,9,13]),'1–3、7、9–10、14')
   assert.equal(rowRanges([]),'')
 })
+
+test('汇总优先使用指数或板块名称，数字与十进制字符串的极小涨幅显示一致', () => {
+  const sample = { market:'SH',code:'000001',index_name:'上证指数' }
+  for (const pct_change of [1e-8, '0.00000001']) {
+    const rows = project([{...sample,pct_change}], 'market_indices')
+    assert.equal(rows[0].label,'+0.00000001%')
+    assert.equal(rows[0].name,'上证指数')
+  }
+  for (const pct_change of [1e-9, '1e-8', '0.000000001']) {
+    assert.deepEqual(project([{...sample,pct_change}], 'market_indices'), [])
+  }
+  const sector = project([{sector_name:'芯片', thscode:'881001.TI',pct_change:-1.005}])
+  assert.equal(sector[0].name,'芯片')
+  assert.equal(sector[0].label,'-1.01%')
+})

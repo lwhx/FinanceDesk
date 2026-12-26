@@ -5,7 +5,7 @@ import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
 import { api } from '../api'
 import { sideLabels, errorText, beijingToday, type Trade, type TradePage } from '../portfolio'
 
-const emit=defineEmits<{stock:[market:string,code:string,name:string]}>()
+const emit=defineEmits<{stock:[market:string,code:string,name:string,assetType?:string]}>()
 const today=beijingToday()
 const day=ref(today),clock=ref('09:30:00'),market=ref('SZ'),code=ref(''),name=ref('')
 const assetType=ref('stock'),industry=ref('')
@@ -88,7 +88,7 @@ onMounted(()=>void load())
     <div class="table-tools"><div class="journal-tools"><select v-model="queryMarket" aria-label="市场"><option>SH</option><option>SZ</option><option>BJ</option></select><n-input v-model:value="queryCode" size="small" placeholder="六位股票代码，可留空" maxlength="6" clearable/><n-button size="small" @click="load(true)" :loading="loading">查询</n-button><label><input type="checkbox" v-model="showVoid" @change="load(true)">显示作废</label></div></div>
     <div v-if="voidId!==null" class="void-box"><strong>作废交易 #{{voidId}}</strong><p class="muted small">不会删除原始记录，但会重新计算本地账本；若后续持仓不足，将拒绝作废。</p><n-input v-model:value="voidReason" maxlength="500" placeholder="请输入作废原因"/><div class="journal-tools"><n-button size="small" type="error" :loading="saving" :disabled="!voidReason.trim()" @click="confirmVoid">确认作废</n-button><n-button size="small" @click="voidId=null">取消</n-button></div></div>
     <div v-if="rows.length" class="table-scroll"><table><thead><tr><th>时间</th><th>证券</th><th>方向</th><th>数量</th><th>价格</th><th>费用</th><th>备注</th><th>状态 / 操作</th></tr></thead><tbody><tr v-for="t in rows" :key="t.id">
-      <td>{{t.trade_date}} {{t.trade_time}}</td><td><button class="text-link" @click="emit('stock',t.market,t.code,t.name)">{{t.name||t.code}}<br>{{t.market}}{{t.code}} · {{t.asset_type==='etf'?'ETF':'股票'}}</button></td><td>{{sideLabels[t.side]}}</td><td><FinanceValue field="quantity" :value="t.quantity"/> {{t.asset_type==='etf'?'份':'股'}}</td><td><FinanceValue field="unit_price_cny" :row="t" :value="t.unit_price_cny"/></td><td><FinanceValue field="fee_cny" :value="t.fee_cny"/></td><td>{{t.note||'—'}}</td><td><template v-if="t.voided_at"><n-tag size="small">已作废</n-tag><p class="muted small">{{t.void_reason}}</p></template><n-button v-else size="tiny" secondary @click="chooseVoid(t)" :disabled="saving">作废</n-button></td>
+      <td>{{t.trade_date}} {{t.trade_time}}</td><td><button class="text-link" @click="emit('stock',t.market,t.code,t.name,t.asset_type)">{{t.name||t.code}}<br>{{t.market}}{{t.code}} · {{t.asset_type==='etf'?'ETF':'股票'}}</button></td><td>{{sideLabels[t.side]}}</td><td><FinanceValue field="quantity" :value="t.quantity"/> {{t.asset_type==='etf'?'份':'股'}}</td><td><FinanceValue field="unit_price_cny" :row="t" :value="t.unit_price_cny"/></td><td><FinanceValue field="fee_cny" :value="t.fee_cny"/></td><td>{{t.note||'—'}}</td><td><template v-if="t.voided_at"><n-tag size="small">已作废</n-tag><p class="muted small">{{t.void_reason}}</p></template><n-button v-else size="tiny" secondary @click="chooseVoid(t)" :disabled="saving">作废</n-button></td>
     </tr></tbody></table></div>
     <div v-else class="empty">{{loading?'正在加载':'暂无交易记录'}}</div>
     <div class="pager"><n-button size="small" :disabled="page===0||loading" @click="page--;load()">上一页</n-button><span>第 {{page+1}} 页</span><n-button size="small" :disabled="!more||loading" @click="page++;load()">下一页</n-button></div>

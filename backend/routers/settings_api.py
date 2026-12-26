@@ -69,6 +69,8 @@ class StageRestoreInput(BaseModel):
 
 
 class NotifySettingsUpdate(BaseModel):
+    revision: str | None = Field(default=None, min_length=1, max_length=64)
+    impact_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     enabled: bool | None = None
     serverchan_sendkey: str | None = Field(default=None, max_length=250)
     clear_serverchan: bool = False
@@ -372,21 +374,14 @@ def get_notify_settings(ctx: AppContext = Depends(get_ctx)):
     return ctx.settings_store.get_notify_public()
 
 
+@router.post("/api/v1/settings/notifications/preview", dependencies=[Depends(require_session), Depends(browser_write)])
+def preview_notify_settings(body: NotifySettingsUpdate, ctx: AppContext = Depends(get_ctx)):
+    return ctx.settings_store.update_notify(**body.model_dump(), preview=True)
+
+
 @router.put("/api/v1/settings/notifications", dependencies=[Depends(require_session), Depends(browser_write)])
 def put_notify_settings(body: NotifySettingsUpdate, ctx: AppContext = Depends(get_ctx)):
-    return ctx.settings_store.update_notify(
-        enabled=body.enabled,
-        serverchan_sendkey=body.serverchan_sendkey,
-        clear_serverchan=body.clear_serverchan,
-        telegram_bot_token=body.telegram_bot_token,
-        telegram_chat_id=body.telegram_chat_id,
-        clear_telegram=body.clear_telegram,
-        daily_limit=body.daily_limit,
-        events=body.events,
-        report_sessions=body.report_sessions,
-        report_updates=body.report_updates,
-        report_excerpt=body.report_excerpt,
-    )
+    return ctx.settings_store.update_notify(**body.model_dump())
 
 
 @router.get("/api/v1/settings/monitor", dependencies=[Depends(require_session)])

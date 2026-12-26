@@ -4,7 +4,7 @@ import { NCard, NInput, NButton, NTag } from 'naive-ui'
 import { fieldLabel, fieldValue, qualityLabels } from '../sections'
 import type { Quality } from '../api'
 import GroupedValue from './GroupedValue.vue'
-import { groupFields, layoutFields } from '../archiveFields'
+import { groupFields, isStockLink, layoutFields } from '../archiveFields'
 import { articleFields } from '../reportFields'
 import { formatFinance } from '../financeFormat'
 
@@ -19,10 +19,13 @@ const ResearchReader = defineAsyncComponent({
     ])
   },
 })
-const props=defineProps<{title:string;data:unknown;quality?:Quality;section?:string;archive?:string}>()
+const props=defineProps<{
+  title:string; data:unknown; quality?:Quality; section?:string; archive?:string
+  onStock?: (market:string, code:string, name:string, assetType?:string) => void
+}>()
 const article = computed(() => articleFields(props.data,props.section))
-const emit=defineEmits<{stock:[market:string,code:string]}>()
 const filter=ref(''), page=ref(1), size=20
+const tableBox=ref<HTMLElement>()
 function obj(v:unknown):v is Record<string,unknown>{return !!v&&typeof v==='object'&&!Array.isArray(v)}
 const isList=computed(()=>Array.isArray(props.data))
 const rows = computed(() => (Array.isArray(props.data) ? props.data.filter(obj) : [])
@@ -41,10 +44,15 @@ const filtered=computed(()=>{
 const visible=computed(()=>filtered.value.slice((page.value-1)*size,page.value*size))
 const pages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/size)))
 watch([filter,()=>props.data],()=>{page.value=1})
+watch([page,filter,()=>props.data],()=>{if (tableBox.value) tableBox.value.scrollTop=0},{flush:'post'})
 const marketGrid = computed(() => ['market_summary','market_sentiment','market_funds'].includes(props.section || ''))
 const raw = ref(false)
 watch(()=>props.data,()=>{raw.value=false;expanded.value=false})
-function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-9]{6}$/.test(r.code)&&['SH','SZ','BJ'].includes(String(r.market))}
+function openStock(row:Record<string,unknown>){
+  const type = row.asset_type ?? row.security_type ?? row.type
+  const asset = typeof type === 'string' && /^(stock|etf)$/i.test(type) ? type : undefined
+  props.onStock?.(String(row.market),String(row.code),typeof row.name === 'string' ? row.name : '',asset)
+}
 </script>
 <template>
   <n-card class="panel" :bordered="true" size="small">
@@ -54,9 +62,10 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
     <p v-if="quality?.source_ids?.length" class="muted small">来源：{{quality.source_ids.join(' · ')}}</p>
     <ResearchReader v-if="article" :source="article.source" :summary="article.summary"
       :title="article.title || title" :archive="archive"/>
-    <p v-if="layout.combined || layout.disputed" class="muted small">
+    <p v-if="layout.combined || layout.disputed || layout.incomplete" class="muted small">
       <span v-if="layout.combined">已合并 {{layout.combined}} 组兼容字段，可在原始数据中核对。</span>
       <strong v-if="layout.disputed">有 {{layout.disputed}} 组数值或单位冲突，已并列保留原值。</strong>
+      <span v-if="layout.incomplete">有 {{layout.incomplete}} 组同义字段缺值，仅展示原值，请核实后再统计。</span>
     </p>
     <template v-if="isList&&rows.length">
       <div class="table-tools">
@@ -66,15 +75,15 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
           {{expanded ? '只看主要指标' : '显示全部列'}}
         </n-button>
       </div>
-      <div class="table-scroll"><table>
+      <div ref="tableBox" class="table-scroll archive-list" tabindex="0" role="region" :aria-label="title+' · 归档记录'"><table>
         <thead><tr>
           <th v-for="key in columns" :key="key" :title="[...layout.headers.get(key)!].join(' / ')">{{fieldLabel(key)}}</th>
           <th v-if="!expanded && layout.extra.length">更多指标</th>
         </tr></thead>
         <tbody><tr v-for="{row,groups,i} in visible" :key="i">
           <td v-for="key in columns" :key="key">
-            <button v-if="['code','name'].includes(key)&&symbol(row)&&row[key]&&!groups.get(key)?.conflict"
-              class="text-link" @click="emit('stock',String(row.market),String(row.code))">{{row[key]}}</button>
+            <button v-if="onStock&&['code','name'].includes(key)&&isStockLink(row,section)&&row[key]&&!groups.get(key)?.conflict"
+              type="button" class="text-link" @click="openStock(row)">{{row[key]}}</button>
             <GroupedValue v-else :group="groups.get(key)" :row="row"/>
           </td>
           <td v-if="!expanded && layout.extra.length">
@@ -97,7 +106,7 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
     </template>
     <dl v-else-if="record && pairs.length" :class="marketGrid ? 'market-facts' : 'facts'">
       <div v-for="group in pairs" :key="group.key" class="fact"
-        :class="{ metric: marketGrid && !group.conflict && formatFinance(group.fields[0],record[group.fields[0]],record) }">
+        :class="{ metric: marketGrid && !group.conflict && !group.incomplete && formatFinance(group.fields[0],record[group.fields[0]],record) }">
         <dt :title="group.fields.join(' / ')">{{fieldLabel(group.key)}}</dt>
         <dd><GroupedValue :group="group" :row="record"/></dd>
       </div>
@@ -112,6 +121,10 @@ function symbol(r:Record<string,unknown>){return typeof r.code==='string'&&/^[0-
 </template>
 
 <style scoped>
+.archive-list{max-height:max(240px,65vh);scroll-padding-top:48px}
+.archive-list th{position:sticky;top:0;z-index:1;box-shadow:0 1px var(--border)}
+.archive-list tr:focus-within td,.archive-list tbody tr:hover td{background:var(--bg)}
+.archive-list:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .extra{display:grid;grid-template-columns:110px minmax(110px,1fr);margin:6px 0;gap:6px;white-space:normal}
 .extra dt{color:var(--muted)}
 .extra dd{margin:0}

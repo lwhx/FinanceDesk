@@ -28,6 +28,14 @@ SUCCESS=("created","duplicate","updated")
 MIB=1024**2
 
 
+def future_calendar_gaps(conn, today):
+    """The next 14 site dates must have a known open or closed state, independent of the view range."""
+    dates = [(today + timedelta(days=n)).isoformat() for n in range(1, 15)]
+    known = set(conn.scalars(select(calendar.c.trade_date).where(
+        calendar.c.trade_date.between(dates[0], dates[-1]), calendar.c.is_open.in_((0, 1)))))
+    return [day for day in dates if day not in known]
+
+
 @dataclass(frozen=True)
 class MonitorConfig:
     enabled: bool=False
@@ -45,6 +53,7 @@ class MonitorConfig:
     mcp_enabled: bool=True
     pre_market_deadline: clock=clock(9,15)
     intraday_deadline: clock=clock(10,15)
+    notify_revision: str="initial"
 
     @classmethod
     def from_settings(cls, snap):
@@ -62,6 +71,7 @@ class MonitorConfig:
             daily_limit=noti.daily_limit,
             rules=dict(mon.rules),
             notify_events=tuple(noti.events),
+            notify_revision=noti.revision,
             report_sessions=noti.report_sessions,
             report_updates=noti.report_updates,
             report_excerpt=noti.report_excerpt,
@@ -514,6 +524,7 @@ class Monitor:
             checked,error,disk=self.last_check,self.last_error,self.last_disk
         with self.engine.connect() as conn:
             conn.exec_driver_sql("BEGIN")
+            future_missing = future_calendar_gaps(conn, now.astimezone(tz).date())
             active_count=conn.execute(select(func.count()).select_from(incidents).where(incidents.c.state=="active")).scalar_one()
             incident_rows=[dict(r) for r in conn.execute(select(incidents).order_by(
                 (incidents.c.state=="active").desc(),incidents.c.id.desc()).limit(100)).mappings()]
@@ -545,6 +556,7 @@ class Monitor:
                 row["eligible_at"] = max(row["next_attempt"], reset_at if blocked else ts)
                 row["expires_at"] = row["created_at"] + QUEUE_TTL
         return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
+                "future_missing":future_missing,"notify_revision":cfg.notify_revision,
                 "report_sessions":list(cfg.report_sessions),"report_updates":cfg.report_updates,
                 "worker_running":bool(self.thread and self.thread.is_alive()),
                 "pre_market_deadline":cfg.pre_market_deadline.strftime("%H:%M"),

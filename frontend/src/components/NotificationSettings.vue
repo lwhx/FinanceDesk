@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
-import { api, apiPut } from '../api'
+import { api, apiPut, ApiError } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 import { sessions } from '../marketSessions'
 
@@ -20,7 +20,15 @@ const EVENT_LABELS: Record<string, string> = {
   backup_retention: 'WebDAV 保留策略异常',
 }
 
+interface NotifyImpact {
+  impact_revision: string
+  affected: number
+  reports: number
+  sending: number
+}
+
 interface NotifyForm {
+  revision: string
   enabled: boolean
   serverchan_configured: boolean
   telegram_bot_token_set: boolean
@@ -34,6 +42,7 @@ interface NotifyForm {
 }
 
 const form = ref<NotifyForm>({
+  revision: '',
   enabled: false,
   serverchan_configured: false,
   telegram_bot_token_set: false,
@@ -53,6 +62,10 @@ const clearTelegram = ref(false)
 const monitorData = ref<MonitorStatus | null>(null)
 const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
+const loading = ref(false)
+const conflict = ref(false)
+const stale = computed(() => conflict.value || !!(monitorData.value?.notify_revision &&
+  monitorData.value.notify_revision !== form.value.revision))
 const saved = ref('')
 const saving = ref(false)
 const dirty = computed(() => JSON.stringify(form.value)!==saved.value || !!sendkey.value.trim()
@@ -68,6 +81,7 @@ const error = ref('')
 const notice = ref('')
 
 const errorLabels: Record<string, string> = {
+  notification_queue_changed: '待发批次已发生变化，本次未保存。请重新保存并核对最新影响。',
   invalid_serverchan_sendkey: 'Server酱 SendKey 格式不正确（支持 SCT、sctp 和 scx-）',
   invalid_report_sessions: '请重新选择报告时段。',
   invalid_telegram_bot_token: 'Telegram Bot Token 格式不正确',
@@ -81,21 +95,39 @@ function fmtErr(e: unknown, fallback: string) {
   return errorLabels[msg] || errorLabel(msg)
 }
 
+function acceptConfig(cfg:NotifyForm) {
+  form.value = cfg
+  saved.value = JSON.stringify(cfg)
+  conflict.value = false
+  testId.value = undefined
+  sendkey.value = tgToken.value = tgChatId.value = ''
+  clearServerchan.value = clearTelegram.value = false
+}
+
 async function load() {
-  error.value = ''
+  if (loading.value || saving.value || testing.value) return
+  if (loaded.value && dirty.value && !window.confirm('重新载入将放弃当前页面尚未保存的修改，包括新填写的凭据。继续吗？')) return
+  loading.value = true
+  error.value = notice.value = ''
+  clearTimeout(pollTimer)
+  ++sequence
   try {
     const [cfg, mon] = await Promise.all([
       api<NotifyForm>('/settings/notifications'),
       api<MonitorStatus>('/monitor'),
     ])
     if(!Array.isArray(cfg.report_sessions)) throw new Error('后端尚不支持报告订阅。请核对系统健康页中的版本，升级后重新加载。')
-    form.value = cfg
-    saved.value = JSON.stringify(cfg)
+    if(!cfg.revision) throw new Error('服务端暂不支持通知配置版本核对，请前往系统健康检查当前版本。')
+    if(disposed)return
+    acceptConfig(cfg)
+    refreshError.value = ''
     loaded.value = true
     monitorData.value = mon
-    scheduleRefresh()
   } catch (e) {
     error.value = fmtErr(e, '加载消息通知配置失败')
+  } finally {
+    loading.value = false
+    if(loaded.value) scheduleRefresh()
   }
 }
 
@@ -123,7 +155,8 @@ async function refresh() {
 }
 
 function blocked(channel:string) {
-  if(!loaded.value) return '正在读取配置'
+  if(!loaded.value || loading.value) return '正在读取配置'
+  if(stale.value) return '请重新载入最新配置后再测试'
   if(dirty.value) return '请先保存更改，再测试当前配置'
   return testBlock(monitorData.value,channel)
 }
@@ -136,12 +169,13 @@ function toggleEvent(key: string, checked: boolean) {
 }
 
 async function save() {
-  if(saving.value || !loaded.value)return
+  if(saving.value || testing.value || !loaded.value || loading.value || stale.value)return
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
     const payload: Record<string, unknown> = {
+      revision: form.value.revision,
       enabled: form.value.enabled,
       daily_limit: Number(form.value.daily_limit),
       report_sessions: form.value.report_sessions,
@@ -154,18 +188,25 @@ async function save() {
     if (sendkey.value.trim()) payload.serverchan_sendkey = sendkey.value.trim()
     if (tgToken.value.trim()) payload.telegram_bot_token = tgToken.value.trim()
     if (tgChatId.value.trim()) payload.telegram_chat_id = tgChatId.value.trim()
-    form.value = await apiPut<NotifyForm>('/settings/notifications', payload)
-    saved.value = JSON.stringify(form.value)
-    testId.value=undefined
-    sendkey.value = ''
-    tgToken.value = ''
-    tgChatId.value = ''
-    clearServerchan.value = false
-    clearTelegram.value = false
+    const impact = await api<NotifyImpact>('/settings/notifications/preview',payload)
+    if (!impact.impact_revision) throw new Error('未能核对队列状态，请刷新后重试。')
+    if (disposed || stale.value) return
+    if (impact.affected) {
+      const prompt = '本次修改会让 '+impact.affected+' 批通知过期并停止重试，其中报告通知 '+impact.reports+' 批。'
+        + (impact.sending ? '已有 '+impact.sending+' 批正在发送，可能仍会送达。' : '')
+        + '确定保存吗？'
+      if (!window.confirm(prompt)) return
+    }
+    acceptConfig(await apiPut<NotifyForm>('/settings/notifications', {...payload,impact_revision:impact.impact_revision}))
     notice.value = '消息通知配置已保存并即时生效。'
     await refresh()
   } catch (e) {
-    error.value = fmtErr(e, '保存通知配置失败')
+    if(e instanceof ApiError && e.detail==='notification_settings_changed') {
+      conflict.value=true
+      await refresh()
+    } else {
+      error.value = fmtErr(e, '保存通知配置失败')
+    }
   } finally {
     saving.value = false
   }
@@ -203,13 +244,17 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
     <span v-if="currentTest?.last_error"> · {{errorLabel(currentTest.last_error)}}</span>
     <span v-if="currentTest?.status==='accepted'">。请在微信或 App 确认是否收到。</span>
   </n-alert>
-  <n-button v-if="!loaded && error" @click="load">重新加载</n-button>
+  <n-button v-if="!loaded && error" :loading="loading" @click="load">重新加载</n-button>
+  <n-alert v-if="loaded && stale" type="warning" title="其他页面已更改通知配置">
+    当前表单已过期，未覆盖新设置。请重新载入并核对最新订阅，再修改和保存。
+    <n-button size="small" :loading="loading" :disabled="saving || !!testing" @click="load">重新载入最新配置</n-button>
+  </n-alert>
   <n-card v-if="loaded" title="消息通知配置" class="panel">
     <template #header-extra>
       <n-tag size="small" :type="dirty ? 'warning' : form.enabled ? 'success' : 'default'">{{ dirty ? '有未保存的更改' : form.enabled ? '已启用' : '已停用' }}</n-tag>
     </template>
     <form @submit.prevent="save">
-      <fieldset class="form-grid" :disabled="saving || !!testing">
+      <fieldset class="form-grid" :disabled="saving || !!testing || loading">
       <label class="toggle-row">
         <input type="checkbox" v-model="form.enabled" />
         <span>启用外发通知</span>
@@ -302,8 +347,11 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         </div>
       </div>
 
+      <p class="muted small" v-if="stale" role="alert">配置已更新，重新载入后才能保存。</p>
+      <p class="muted small" v-else>保存前将核对待发队列。如果更换凭据、停用外发或更改订阅会使通知过期，系统会列出影响批数供确认。</p>
       <div class="actions">
-        <n-button type="primary" size="small" attr-type="submit" :loading="saving">保存通知配置</n-button>
+        <n-button type="primary" size="small" attr-type="submit" :disabled="stale || loading || !!testing" :loading="saving">保存通知配置</n-button>
+        <n-button size="small" :loading="loading" :disabled="saving || !!testing" @click="load">重新载入配置</n-button>
         <n-button size="small" @click="refresh">刷新发送记录</n-button>
       </div>
       </fieldset>

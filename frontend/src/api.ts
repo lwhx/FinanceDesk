@@ -7,7 +7,7 @@ export interface Report {
 }
 export interface ReportEnvelope {report_type:MarketSession;quality:ReportQuality;is_test:boolean;version:number; latest_version:number; saved_at:string; history:{version:number;saved_at:string}[]; report:Report}
 export interface ReportIndex {trade_date:string; report_type:MarketSession; latest_version:number}
-export interface Stock {market:string;code:string;name:string}
+export interface Stock {market:string;code:string;name:string;asset_type?:string}
 export interface StockEntry {report_type:MarketSession;trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
 export class ApiError extends Error {constructor(public status:number, public detail:string){super(detail)}}
 let sessionGeneration=0
@@ -54,7 +54,7 @@ export interface ReportQuality {
     warning?: string
     guidance: Record<string,string>
   }
-  exclusions?: Array<{section:string; reason:string; field:string; indices:number[]; count:number}>
+  exclusions?: Array<{section:string; reason:string; field:string; indices:number[]; count:number; hint?:string; missing_count?:number; missing_indices?:number[]}>
 }
 export interface Receipt {
   report_type: MarketSession

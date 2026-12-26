@@ -9,6 +9,16 @@ import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
 const props = defineProps<{ quality: ReportQuality }>()
 const verification = computed(()=>verificationCoverage(props.quality))
+const missing = computed(()=>(props.quality.exclusions||[]).filter(item=>item.missing_count))
+function exportIssues(){
+  const data = {session:props.quality.session, warnings:props.quality.warnings, index_base:0, exclusions:props.quality.exclusions}
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+  const a=document.createElement('a')
+  a.href=url
+  a.download='financedesk-'+props.quality.session+'-quality.json'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
 const zero = computed(() => props.quality.preflight?.zero_usable || [])
 const coverage = computed(() => {
   const s = props.quality.statistics
@@ -55,16 +65,19 @@ function explain(code:string) {
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code" :title="code">{{ explain(code) }}</li></ul>
     <details v-if="quality.exclusions?.length">
       <summary>查看排除原因、字段与行号（{{ quality.exclusions.length }} 组）</summary>
+      <button type="button" @click="exportIssues">导出本报告核对清单</button> <span class="muted small">仅含字段诊断，JSON 行号从 0 开始。</span>
+      <p v-if="missing.length">其中 {{missing.length}} 组存在缺失项，建议先补齐来源和日期，再复核数值及单位。</p>
       <p class="muted small">行号按各模块原始顺序从 1 开始。同一行可有多个问题，独立报价与持仓核对分别判定。</p>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>模块</th><th>字段</th><th>排除原因</th><th>原始行号</th></tr></thead>
+          <thead><tr><th>模块</th><th>字段</th><th>排除原因</th><th>原始行号</th><th>核对与补全建议</th></tr></thead>
           <tbody>
             <tr v-for="item in quality.exclusions" :key="[item.section,item.field,item.reason].join('.')">
               <td :title="item.section">{{ fieldLabel(item.section) }}</td>
               <td>{{ qualityFieldLabel(item.field) }}<code class="muted">{{ item.field }}</code></td>
               <td :title="item.reason">{{ reasonLabels[item.reason] || item.reason }}</td>
               <td><div class="coordinates">{{ ['market_funds','market_sentiment'].includes(item.section) ? '模块整体' : rowRanges(item.indices) }}</div></td>
+              <td class="actions"><div v-if="item.missing_count">缺失 {{item.missing_count}} 条{{ item.missing_indices?.length && !['market_funds','market_sentiment'].includes(item.section) ? ' · '+rowRanges(item.missing_indices) : '' }}</div>{{ item.hint || '请根据原始来源核对该字段。' }}</td>
             </tr>
           </tbody>
         </table>
@@ -85,6 +98,8 @@ function explain(code:string) {
 <style scoped>
 .coverage { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:10px }
 .n-alert + .coverage { margin-top:12px }
+.actions{white-space:normal;min-width:220px;max-width:360px;overflow-wrap:anywhere;line-height:1.6}
+button{color:var(--accent);background:none;border:1px solid var(--border);padding:6px 10px;border-radius:6px;cursor:pointer}
 .coordinates { max-height:9em; overflow:auto }
 code { display:block; font-size:12px; white-space:normal; overflow-wrap:anywhere }
 .coverage div { background:var(--bg);padding:10px 14px;border-radius:8px }

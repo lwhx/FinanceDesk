@@ -6,6 +6,7 @@ from sqlalchemy import insert, select, update
 from backend.archive import publish
 from backend.db import calendar, legacy_tests, logs, notification_batches, reports, stock_refs, versions
 from backend.main import create_app
+from backend.report_quality import mcp_exclusions
 from backend.report_spaces import SESSIONS
 from backend.schemas import DailyReport
 from backend.security import password_hash
@@ -150,6 +151,46 @@ def test_legacy_alias_conflicts_match_preview_recheck_and_period_without_rewriti
         "advance_count": None, "decline_count": None, "limit_up_count": None, "limit_down_count": 0}
     assert summary["funds"]["turnover_cny"]["covered_days"] == 0
     assert snapshot(engine) == before
+
+
+def test_repair_hints_localize_missing_inputs_without_exposing_records_or_rewriting(client, engine):
+    login(client)
+    body = fixture_payload()
+    body["market_sentiment"] = {"up_count": 12, "trade_date": "2026-01-02",
+                                "verification_status": "partial", "source_ids": ["private-source"]}
+    body["data_quality"]["market_sentiment"] = {"status": "verified", "source_ids": ["example"]}
+    body["sector_rankings"] = [{"series_id": f"series:{i}"} for i in range(24)]
+    body["sector_rankings"].extend([{"series_id": "bad", "pct_change": "private-price"},
+                                    {"series_id": "zero", "pct_change": 0}, {"pct_change": 1}])
+    body["market_funds"] = {"net_inflow_cny": 0}
+    body["stock_daily"][0].pop("price_basis")
+    model = DailyReport.model_validate(body)
+    before = snapshot(engine)
+    preview = publish(engine, model, ORIGIN, dry_run=True)["quality"]
+    assert snapshot(engine) == before
+    assert publish(engine, model, ORIGIN)["quality"] == preview
+    saved = snapshot(engine)
+    response = client.get(URL)
+    assert "private" not in response.text and response.json()["items"][0]["quality"] == preview
+    fields = {(e["section"], e["reason"]): e for e in preview["exclusions"]}
+    for item in fields.values():
+        assert item["hint"] and item["missing_count"] == len(item["missing_indices"])
+    for reason, field in (("unverified", "verification_status"), ("unverified_source", "source_ids"),
+                          ("wrong_day", "trade_date")):
+        item = fields["market_sentiment", reason]
+        assert item["indices"] == [0] and item["field"] == field and not item["missing_indices"]
+    prices = fields["sector_rankings", "invalid_value"]
+    assert prices["indices"] == list(range(25)) and prices["missing_indices"] == list(range(24))
+    assert fields["sector_rankings", "missing_id"]["missing_indices"] == [26]
+    for reason in ("invalid_turnover", "missing_scope", "missing_method"):
+        assert fields["market_funds", reason]["missing_indices"] == [0]
+    assert fields["stock_daily", "invalid_basis"]["missing_indices"] == [0]
+    limited = mcp_exclusions(preview, with_prices=False)
+    assert not any(e["section"] == "stock_daily" for e in limited)
+    group = next(e for e in limited if e["reason"] == "invalid_value")
+    assert group["count"] == 25 and group["missing_count"] == 24
+    assert group["indices"] == group["missing_indices"] == list(range(20))
+    assert snapshot(engine) == saved
 
 
 INDEX = URL + "/index"

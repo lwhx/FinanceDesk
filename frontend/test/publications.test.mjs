@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -77,4 +77,35 @@ test('按时段解释缺报，区分计划外监控与迁移阻塞',()=>{
   assert.deepEqual(summary.migrationDays,['2026-12-23'])
   assert.deepEqual(summary.outsidePlan,['intraday'])
   assert.equal(canBackfill(rows[3]),false)
+})
+
+test('发布计划、推送订阅、缺报规则和异常渠道独立展示',()=>{
+  const data={
+    today:'2026-12-25',
+    plans:{intraday:{enabled:true,start_date:'2026-12-26'}},
+    rows:[{...gap,monitor_enabled:true,deadline:'10:15'}],
+    report_sessions:[],report_updates:true,serverchan_state:'configured',
+    alert_sessions:['intraday'],alert_channels:['serverchan','telegram'],monitor_enabled:true,
+  }
+  assert.deepEqual(sessionSettings(data,'intraday'),{
+    scope:'2026-12-26 起',report:'未订阅',check:'已启用 · 10:15',alert:'Server酱、Telegram',
+    outside:true,unsubscribed:false,
+  })
+  data.plans.intraday.start_date='2026-12-25'
+  data.alert_sessions=[]
+  const active=sessionSettings(data,'intraday')
+  assert.ok(!active.outside && active.unsubscribed)
+  assert.equal(active.alert,'仅站内记录')
+  data.report_sessions=['intraday']
+  data.serverchan_state='disabled'
+  assert.equal(sessionSettings(data,'intraday').report,'已订阅，通道不可用')
+  data.serverchan_state='configured'
+  data.rows[0].monitor_enabled=false
+  assert.equal(sessionSettings(data,'intraday').report,'已订阅，含修订')
+  assert.equal(sessionSettings(data,'intraday').alert,'检查未启用')
+})
+
+test('日历预警包含首个未维护日期和实际天数',()=>{
+  assert.equal(calendarWarning([]),'')
+  assert.match(calendarWarning(['2026-12-30','2027-01-01']),/2 天交易日历.*2026-12-30/)
 })
