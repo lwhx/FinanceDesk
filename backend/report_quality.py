@@ -1,8 +1,10 @@
 """Deterministic publication preflight. No submitted strings or values in diagnostics."""
 from collections import Counter, defaultdict
 
-from .period_reports import amount, daily_flow, turnover_value
-from .report_values import PERCENT_FIELDS, UNIT_FIELDS, identifier, percent, series_readings
+from .period_reports import (
+    TURNOVER_FIELDS, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
+)
+from .report_values import PERCENT_FIELDS, UNIT_FIELDS, identifier, market_scope, percent, series_readings
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
 from .report_spaces import session_name, test_marker
@@ -94,22 +96,36 @@ def assess(payload):
     stats["turnover"] = flow["turnover_cny"] is not None
     stats["net_inflow"] = flow["net_inflow_cny"] is not None
     if funds:
+        bad_units = {key: unit for key in (*TURNOVER_FIELDS, "net_inflow_cny")
+                     if (unit := invalid_amount_unit(funds, key))}
+        if bad_units:
+            problems.append("market_funds.invalid_amount_unit")
+            explain("market_funds", 0, "invalid_amount_unit", " / ".join(dict.fromkeys(bad_units.values())))
         for reason, invalid in (
-            ("missing_scope", not identifier(funds.get("market_scope"))),
+            ("missing_scope", not market_scope(funds.get("market_scope"))),
             ("unverified", modules["market_funds"] != "verified"),
             ("wrong_day", funds.get("trade_date", day) != day),
-            ("invalid_turnover", turnover_value(funds) is None),
+            ("invalid_turnover", bad_units.keys().isdisjoint(TURNOVER_FIELDS) and turnover_value(funds) is None),
         ):
             if invalid:
                 problems.append("market_funds." + reason)
                 field = "data_quality.market_funds.status" if reason == "unverified" else None
                 explain("market_funds", 0, reason, field)
         if "net_inflow_cny" in funds and not stats["net_inflow"]:
-            problems.append("market_funds.invalid_net_inflow")
-            if not identifier(funds.get("net_inflow_method")):
+            missing_method = not identifier(funds.get("net_inflow_method"))
+            invalid_value = amount(funds["net_inflow_cny"]) is None
+            if "net_inflow_cny" not in bad_units or missing_method or invalid_value:
+                problems.append("market_funds.invalid_net_inflow")
+            if missing_method:
                 explain("market_funds", 0, "missing_method")
-            if amount(funds["net_inflow_cny"]) is None:
+            if invalid_value:
                 explain("market_funds", 0, "invalid_net_inflow")
+    _, count_issues = sentiment_counts(payload["market_sentiment"])
+    for reason, field in count_issues:
+        code = "market_sentiment." + reason
+        if code not in problems:
+            problems.append(code)
+        explain("market_sentiment", 0, reason, field)
     session = session_name(payload.get("report_type", "daily_market"))
     # Early reports can carry quotes and reference prices. They never supply an EOD close.
     stats["closes"] = {"total": 0, "usable": 0}

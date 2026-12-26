@@ -25,6 +25,11 @@ export const fields: Record<string, string> = {
   start_date:'起始日期', end_date:'结束日期', range_days:'区间天数', unit:'单位', basis:'计算口径',
   scope:'范围', note:'备注', url:'原文', source_url:'来源链接', report_url:'报告链接',
 
+  archive_note:'归档说明', background_url:'背景资料链接', source_time:'来源时间', source_name:'来源名称',
+  source_type:'来源类型', link:'链接', href:'链接', published_time:'发布时间', time:'时间',
+  items:'条目', rows:'记录', data:'数据', count:'数量', total:'合计', details:'详情', value:'数值',
+  label:'名称', method:'统计口径', as_of_date:'截至日期', remarks:'备注', codes:'代码列表',
+
   // Articles, research and events
   report_markdown:'复盘正文', markdown:'正文', content_markdown:'正文', analysis_markdown:'分析正文',
   body_markdown:'正文', report_md:'报告正文', report_title:'报告标题', abstract:'摘要', text:'正文',
@@ -52,6 +57,11 @@ export const fields: Record<string, string> = {
   pct_change:'涨跌幅', change_pct:'涨跌幅（兼容字段）', price_change_ratio_pct:'价格涨跌幅',
   pct_change_unit:'涨跌幅单位', change_pct_unit:'涨跌幅单位', price_change_ratio_pct_unit:'价格涨跌幅单位',
   change:'变动', price_change:'涨跌额', amplitude_pct:'振幅', median_change_pct:'涨跌幅中位数',
+  volume_unit:'成交量单位', volume_shares:'成交股数', amount_change_pct:'成交额变化幅度',
+  turnover_unit:'成交额单位', turnover_cny_unit:'成交额单位', amount_cny_unit:'成交额单位',
+  net_inflow_cny_unit:'净流入单位', sh_turnover_cny:'沪市成交额', sz_turnover_cny:'深市成交额',
+  bj_turnover_cny:'北交所成交额', turnover_change_cny:'成交额变化', change_amount_cny:'成交额变化',
+  turnover_change_cny_approx:'成交额变化估算', turnover_change_pct_approx:'成交额变化幅度估算',
   volume:'成交量', volume_ratio:'量比', amount:'成交额', amount_cny:'成交额', turnover:'成交额',
   turnover_cny:'成交额', turnover_pct:'换手率', turnover_rate_pct:'换手率', turnover_change_pct:'成交额变化幅度',
   turnover_sh_sz:'沪深成交额', turnover_sh_sz_cny:'沪深成交额', turnover_sh_sz_change_pct:'沪深成交额变化幅度',
@@ -63,13 +73,29 @@ export const fields: Record<string, string> = {
   limit_down_count:'跌停家数', limit_up:'涨停', limit_down:'跌停', broken_limit_count:'炸板家数',
   broken_limit_rate_pct:'炸板率', break_rate_pct:'炸板率', limit_up_break_pct:'炸板率', max_streak:'最高连板数',
 
+  // Historical sentiment, stock pools and nested rankings
+  excluded_count:'排除统计家数', limit_break_count:'炸板家数', broken_limit_up_count:'炸板家数',
+  open_board_count:'开板家数', touched_limit_up_count:'触及涨停家数', limit_up_pool_count:'涨停池家数',
+  limit_down_pool_count:'跌停池家数', non_st_limit_up_count:'非 ST 涨停家数',
+  non_st_limit_down_count:'非 ST 跌停家数', non_st_seal_rate_pct:'非 ST 封板率', seal_rate_pct:'封板率',
+  first_board_count:'首板家数', continuous_board_count:'连板家数', max_consecutive_boards:'最高连板高度',
+  limit_scope:'涨跌停统计口径', limit_up_ladder:'涨停梯队', limit_up_pool:'涨停池',
+  broken_limit_up_pool:'炸板池', limit_down_pool:'跌停池', consecutive_boards:'连板数', board_count:'涨停板数',
+  first_limit_up_time:'首次涨停时间', last_limit_up_time:'最后涨停时间', limit_up_reason:'涨停原因',
+  hot_rankings:'热度排行', hot_lists:'热门榜单', rank_change:'排名变化', stocks:'股票列表', sectors:'板块列表',
+  ths:'同花顺', eastmoney:'东方财富', ashareapi:'A 股行情接口', hot_stocks:'热门股票', hot_sectors:'热门板块',
+  ice_stock_prior_session_margin_balance_approx:'个股前一交易日融资余额估算',
+  ice_stock_prior_session_margin_net_repayment_approx:'个股前一交易日融资净偿还额估算',
+  ice_stock_margin_data_date:'个股融资数据日期', ice_stock_current_margin_balance:'个股当日融资余额',
+  margin_balance_cny:'融资余额', margin_net_repayment_cny:'融资净偿还额', margin_data_date:'融资数据日期',
+
   // Portfolio and ledger
   asset_type:'资产类型', security_type:'证券类型', positions:'持仓', position_count:'持仓数量',
   quantity:'持仓数量', share_count:'股数', available_qty:'可用数量', archive_quantity:'归档数量', ledger_quantity:'账本数量',
   quantity_difference:'数量差异', entry_count:'记录数', ending_quantity:'期末持仓数量',
   cost_cny:'成本', cost_price:'成本价', unit_cost:'单位成本', cost_basis:'成本口径', avg_cost:'平均成本',
   average_cost_cny:'平均成本', net_unit_cost_cny:'摊薄成本', broker_reported_diluted_cost:'券商摊薄成本',
-  cost_difference_cny:'成本差额', static_change_cny:'静态变动', valuation_date:'估值日', valuation_coverage:'估值覆盖情况',
+  daily_price_difference_cny:'当日价差', cost_difference_cny:'成本差额', static_change_cny:'静态变动', valuation_date:'估值日', valuation_coverage:'估值覆盖情况',
   market_value:'市值', market_value_cny:'市值', daily_pnl:'当日盈亏', daily_pnl_cny:'当日盈亏',
   unrealized_pnl:'浮动盈亏', unrealized_pnl_cny:'浮动盈亏', unrealized_pnl_pct:'浮动盈亏率', realized_pnl:'已实现盈亏',
   realized_pnl_cny:'已实现盈亏', realized_return_pct:'已实现收益率', total_pnl_cny:'总盈亏', total_return_pct:'总收益率',
@@ -86,6 +112,9 @@ export const fields: Record<string, string> = {
 
   // Dragon and Tiger List
   ths_rank:'同花顺排名', eastmoney_rank:'东方财富排名', lhb_status:'龙虎榜状态', seats:'席位明细',
+  buy_top5:'买入前五席位', sell_top5:'卖出前五席位', buy_top5_cny:'前五席位买入额', sell_top5_cny:'前五席位卖出额',
+  seat:'席位', branch:'营业部', branch_name:'营业部名称', seat_type:'席位类型', institution:'机构',
+  buy_amount_cny:'买入额', sell_amount_cny:'卖出额', net_amount_cny:'净买入额',
   seat_name:'席位名称', seat_amount_note:'席位金额说明', range_note:'区间说明',
   buy_amount:'买入额', sell_amount:'卖出额', net_amount:'净买入额', net_pct_of_turnover:'净买入占成交额',
   buy_cny:'买入额', sell_cny:'卖出额', net_buy_cny:'净买入', net_to_turnover_pct:'净额占成交额',
@@ -112,7 +141,12 @@ const enumLabels: Record<string, Record<string, string>> = {
   price_status:{ verified:'已核实', unavailable:'暂无报价', conflict:'报价冲突' },
   price_source:{ report:'日报', supplement:'补充行情' },
   unit:percentUnit, pct_change_unit:percentUnit, change_pct_unit:percentUnit, price_change_ratio_pct_unit:percentUnit,
-  market_scope:{ SH_SZ:'沪深两市', SH_SZ_BJ:'沪深京三市', 'a-share':'A 股' },
+  market_scope:{
+    SH_SZ:'沪深两市', 'CN:SSE-SZSE':'沪深两市', SH_SZ_BJ:'沪深京三市', 'CN:SSE-SZSE-BSE':'沪深京三市',
+    'a-share':'A 股',
+  },
+  scope:{ THS_881_SAMPLE:'同花顺 881 样本' },
+  volume_unit:{ shares:'股', lots:'手' },
   cost_basis:{ broker_reported_diluted_cost:'券商摊薄成本' },
   source:{ mcp:'MCP 投递', manual:'网页导入', scheduled:'站内定时', unknown:'未知来源', ledger:'交易账本', report:'日报快照', synced:'同步快照', provided:'外部提供' },
   field:{ close:'收盘价' }, op:{ gte:'大于或等于', lte:'小于或等于' }, side:{ opening:'期初', buy:'买入', sell:'卖出' },
@@ -120,10 +154,15 @@ const enumLabels: Record<string, Record<string, string>> = {
   sentiment:{ positive:'正面', negative:'负面', neutral:'中性' },
 }
 
-// Unknown keys stay available in the raw record and in the field's tooltip.
+// Preserve the original identifier for new provider fields, including on touch screens.
 export function fieldLabel(key:string):string {
   if (Object.hasOwn(fields, key)) return fields[key]
-  return /\p{Script=Han}/u.test(key) ? key : '其他字段'
+  if (/\p{Script=Han}/u.test(key)) return key
+  const extension = /^(.+)_(unit|approx)$/.exec(key)
+  if (extension && Object.hasOwn(fields, extension[1])) {
+    return fields[extension[1]] + (extension[2] === 'unit' ? '单位' : '估算')
+  }
+  return key.trim() ? '扩展字段（' + key + '）' : '未命名字段'
 }
 
 // Quality diagnostics use dotted paths and slash-separated aliases. The UI also

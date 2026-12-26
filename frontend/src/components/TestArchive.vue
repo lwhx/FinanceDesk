@@ -19,7 +19,7 @@ const page = ref(0)
 const size = 50
 const day = ref('')
 const version = ref('')
-const emit = defineEmits<{ migrated: [] }>()
+const emit = defineEmits<{ migrated: []; backup: [] }>()
 
 async function open(date:string, v='') {
   busy.value = true
@@ -88,7 +88,11 @@ onMounted(async()=>{
   <n-alert v-if="error" type="error">{{error}}</n-alert>
   <n-alert v-if="message" type="success">{{message}}</n-alert>
   <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
-    <p>以下版本已按原文中的测试标记暂停参与正式统计。请按日期确认，迁移后该日恢复接收新报告。</p>
+    <n-alert type="warning" title="迁移前请备份并核对测试标记">
+      这些版本已暂停参与正式统计，对应日期的盘后正式报告暂不能入库。迁移只移动下列测试版本，保留原文、时间及版本号。
+      迁移后可另行补录正式报告，不会自动补报或发送日报。
+      <n-button size="tiny" :disabled="busy" @click="emit('backup')">查看备份与恢复</n-button>
+    </n-alert>
     <div v-for="p in plans" :key="p.trade_date" class="table-tools">
       <strong>{{p.trade_date}}</strong><span>V{{p.versions.join('、V')}}</span>
       <n-button :disabled="busy" size="small" @click="move(p)">确认迁移</n-button>
@@ -109,7 +113,7 @@ onMounted(async()=>{
       <n-button v-if="page" size="small" :disabled="busy" @click="page--;load()">上一页</n-button>
       <n-button v-if="rows.length>size" size="small" :disabled="busy" @click="page++;load()">下一页</n-button>
     </div>
-    <p v-if="!rows.length&&!busy" class="muted">暂无测试日报</p>
+    <p v-if="!rows.length&&!busy" class="muted">{{plans.length && session==='post_market' ? '测试区暂无已迁入的日报，待迁移版本见上方预览。' : '暂无测试日报'}}</p>
     <details v-if="detail"><summary>查看归档原文</summary><pre>{{JSON.stringify(detail.report,null,2)}}</pre></details>
   </n-card>
   <ReportQuality v-if="detail" :quality="detail.quality"/>

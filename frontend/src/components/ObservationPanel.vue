@@ -94,9 +94,9 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
         <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
         <div v-if="row.condition_check" class="rule">
           <strong>条件验证 · {{checkLabels[row.condition_check.status]}}</strong>
-          <span v-if="row.condition_check.op"> {{row.condition_check.within_days}} 个交易日内收盘 {{row.condition_check.op==='gte'?'≥':'≤'}} <FinanceValue field="price_cny" :value="row.condition_check.price"/></span>
-          <span v-if="row.condition_check.cancel_price"> · 失效价 <FinanceValue field="price_cny" :value="row.condition_check.cancel_price"/></span>
-          <span v-if="row.condition_check.event_date"> · {{row.condition_check.event_date}} <FinanceValue field="price_cny" :value="row.condition_check.event_close"/></span>
+          <span v-if="row.condition_check.op"> {{row.condition_check.within_days}} 个交易日内收盘 {{row.condition_check.op==='gte'?'≥':'≤'}} <FinanceValue field="price_cny" :row="row" :value="row.condition_check.price"/></span>
+          <span v-if="row.condition_check.cancel_price"> · 失效价 <FinanceValue field="price_cny" :row="row" :value="row.condition_check.cancel_price"/></span>
+          <span v-if="row.condition_check.event_date"> · {{row.condition_check.event_date}} <FinanceValue field="price_cny" :row="row" :value="row.condition_check.event_close"/></span>
           <span v-if="row.condition_check.missing_date"> · 缺口 {{row.condition_check.missing_date}}</span>
           <div v-if="row.condition_check.results" class="result-grid">
             <div v-for="(o,h) in row.condition_check.results" :key="h" class="result-cell">
@@ -105,11 +105,11 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
             </div>
           </div>
         </div>
-        <div class="muted small">基准收盘价：<FinanceValue field="price_cny" :value="row.base_close"/> <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
+        <div class="muted small">基准收盘价：<FinanceValue field="price_cny" :row="row" :value="row.base_close"/> <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
         <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
           <span>{{h}} 个交易日</span><strong><FinanceValue field="return_pct" :value="row.results[String(h)].return_pct"/></strong>
           <small>{{row.results[String(h)].target_date||'目标日未确定'}}</small><small>{{detail(row.results[String(h)])}}</small>
-          <small v-if="row.results[String(h)].target_close!==null">收盘 <FinanceValue field="price_cny" :value="row.results[String(h)].target_close"/> · {{row.results[String(h)].target_version?'V'+row.results[String(h)].target_version:'补充日线'}}</small>
+          <small v-if="row.results[String(h)].target_close!==null">收盘 <FinanceValue field="price_cny" :row="row" :value="row.results[String(h)].target_close"/> · {{row.results[String(h)].target_version?'V'+row.results[String(h)].target_version:'补充日线'}}</small>
         </div></div>
       </article>
     </div>

@@ -4,6 +4,24 @@ import { webUrl } from './reportFields.ts'
 
 const md = new MarkdownIt({ html: false, breaks: true, linkify: true, maxNesting: 32 })
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
+
+// CommonMark treats a sign or percent symbol next to Han text as punctuation.
+// Handle only compact numeric emphasis at the inline cursor. Escapes, code,
+// link destinations and the original copy/export text stay with the parser.
+md.inline.ruler.before('emphasis', 'han-amount', (state, silent) => {
+  const { src, pos, posMax } = state
+  if (silent || !src.startsWith('**', pos) || src[pos - 1] === '*') return false
+  const match = /^\*\*([\p{Script=Han}\d.,，+−%％¥￥()（） -]{1,64})\*\*(?!\*)/u.exec(src.slice(pos, Math.min(posMax, pos + 69)))
+  if (!match || match[1].trim() !== match[1] || !/\d/.test(match[1])) return false
+  const end = pos + match[0].length
+  if (!/\p{Script=Han}/u.test(src[pos - 1] || '') && !/\p{Script=Han}/u.test(src[end] || '')) return false
+  state.push('strong_open', 'strong', 1)
+  state.push('text', '', 0).content = match[1]
+  state.push('strong_close', 'strong', -1)
+  state.pos = end
+  return true
+})
+
 const allowed = new Set(['p', 'strong', 'em', 's', 'blockquote', 'ol', 'ul', 'li',
   'table', 'thead', 'tbody', 'tr', 'th', 'td', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
 
@@ -52,22 +70,52 @@ function plain(tokens: Token[]) {
   return tokens.map(t => t.tag === 'br' ? ' ' : t.content).join('').trim()
 }
 
-// Older reports use a bold line, or a short bold label followed by a sentence.
-// Limit this convention to top-level paragraphs, never bullets or table cells.
-function heading(block: Token, inline: Token) {
-  const children = inline.children || []
-  if (block.type === 'heading_open') return { label: children, level: Number(block.tag[1]), rest: [] }
-  const first = children.findIndex(t => t.type !== 'text' || t.content.trim())
-  if (children[first]?.type !== 'strong_open') return
-  const end = children.findIndex(t => t.type === 'strong_close' && t.level === children[first].level)
+// A real document outline wins. For older reports, recognize short section
+// labels only at the start of a line outside lists, tables and quotes.
+function legacyMark(line: Token[], first: boolean, structured: boolean) {
+  const start = line.findIndex(t => t.type !== 'text' || t.content.trim())
+  if (line[start]?.type !== 'strong_open') return
+  const end = line.findIndex(t => t.type === 'strong_close' && t.level === 0)
   if (end < 0) return
-  const label = children.slice(first + 1, end)
+  const label = line.slice(start + 1, end)
   const text = plain(label)
-  if (!text || text.length > 120 || label.some(t => t.type.endsWith('break'))) return
-  const next = children.findIndex((t, i) => i > end && (t.type !== 'text' || t.content.trim()))
-  const breakLine = next >= 0 && children[next].type.endsWith('break')
-  if (next >= 0 && !breakLine && !(text.length <= 16 && /[。:：]$/.test(text))) return
-  return { label, level: 2, rest: next < 0 ? [] : children.slice(next + Number(breakLine)) }
+  if (!text || label.some(t => t.type.endsWith('break'))) return
+  const rest = line.slice(end + 1)
+  const standalone = rest.every(t => t.type === 'text' && !t.content.trim())
+  if (first && standalone && /复盘|简报|分析|日报|周报|月报/.test(text)
+    && text.length <= 80 && !/[：:。！？]/.test(text)) return { label, level: 1, rest: [] }
+  if (structured || text.length > 32) return
+  const known = /^(?:你的|我的|当前|明日|今日|盘后)?(?:持仓|仓位|风险|市场温度|大盘|龙虎榜|资金流向|板块|盘后重点|明日观察|观察池|投资组合|预警|止损|警示|数据边界)/.test(text)
+  if (/[：:。！？；]/.test(text.slice(0, -1)) || /[\d,.]+\s*(?:%|％|元|股|份|万|亿)|披露时间|合计市值/.test(text)) return
+  if (!known && (text.length > 16 || /[。，！？：:]/.test(text) || !standalone)) return
+  if (!standalone && !/[。:：]$/.test(text)) {
+    if (rest[0]?.type !== 'text' || !/^\s*[：:]/.test(rest[0].content)) return
+    rest[0].content = rest[0].content.replace(/^\s*[：:]\s*/, '')
+  }
+  return { label, level: 2, rest: standalone ? [] : rest }
+}
+
+type Part = { label?: Token[]; level: number; rest: Token[] }
+
+function legacyParagraph(children: Token[], first: boolean, structured: boolean) {
+  const parts: Part[] = []
+  let start = 0
+  for (let i = 0; i <= children.length; i++) {
+    if (i < children.length && (children[i].level !== 0 || !children[i].type.endsWith('break'))) continue
+    const line = children.slice(start, i)
+    const mark = legacyMark(line, first && !start, structured)
+    if (mark) parts.push(mark)
+    else {
+      const part = parts.at(-1)
+      if (!part) parts.push({ level: 0, rest: line })
+      else {
+        if (part.rest.length) part.rest.push(children[start - 1])
+        part.rest.push(...line)
+      }
+    }
+    start = i + 1
+  }
+  return parts
 }
 
 export type Chapter = { id: string; text: string; level: number; tone: string }
@@ -80,37 +128,53 @@ export function parseReport(source: string, title: string, prefix: string): Repo
     const tokens = md.parse(source, {})
     if (tokens.reduce((sum, token) => sum + 1 + (token.children?.length || 0), 0) > 30_000) return fallback
     const view: ReportView = { title, chapters: [], body: [] }
-    let chapter: Chapter | undefined
+    const structured = tokens.some((t, i) => t.level === 0 && t.type === 'heading_open' && (i > 0 || t.tag !== 'h1'))
+    const stack: { level: number; tone: string; content: VNodeArrayChildren }[] = []
     let pending: Token[] = []
-    let content: VNodeArrayChildren = []
+    function add(children: VNodeArrayChildren) {
+      const parent = stack.at(-1)
+      if (parent) parent.content.push(...children)
+      else view.body.push(h('section', { class: 'reader-chapter' }, children))
+    }
     function flush() {
-      if (!pending.length && !content.length) return
-      view.body.push(h('section', { class: ['reader-chapter', chapter?.tone] }, [...content, ...nodes(pending)]))
+      if (pending.length) add(nodes(pending))
       pending = []
-      content = []
+    }
+    function section(label: Token[], level: number, first: boolean) {
+      const text = plain(label)
+      if (first && level === 1) {
+        view.title = text
+        view.headline = nodes(label)
+        return
+      }
+      while (stack.length && stack.at(-1)!.level >= level) stack.pop()
+      const parent = stack.at(-1)
+      const tone = /风险|预警|止损|警示/.test(text) ? 'risk' : /持仓|仓位|投资组合/.test(text) ? 'positions' : ''
+      const id = prefix + '-' + (view.chapters.length + 1)
+      view.chapters.push({ id, text, level, tone })
+      const content: VNodeArrayChildren = [h('h' + Math.max(2, level), { id, tabindex: -1 }, nodes(label))]
+      const block = h('section', { class: ['reader-chapter', tone !== parent?.tone && tone] }, content)
+      if (parent) parent.content.push(block)
+      else view.body.push(block)
+      stack.push({ level, tone: tone || parent?.tone || '', content })
     }
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
-      const mark = token.level === 0 && ['paragraph_open', 'heading_open'].includes(token.type)
-        ? heading(token, tokens[i + 1]) : undefined
-      const text = mark && plain(mark.label)
-      if (!mark || !text) {
+      const inline = tokens[i + 1]?.children
+      if (token.level === 0 && token.type === 'heading_open' && inline && plain(inline)) {
+        flush()
+        section(inline, Number(token.tag[1]), i === 0)
+      } else if (token.level === 0 && token.type === 'paragraph_open' && inline
+        && (!structured || !i) && inline.some(t => t.type === 'strong_open')) {
+        flush()
+        for (const part of legacyParagraph(inline, i === 0, structured)) {
+          if (part.label) section(part.label, part.level, i === 0)
+          if (part.rest.length) add([h('p', nodes(part.rest))])
+        }
+      } else {
         pending.push(token)
         continue
       }
-      flush()
-      const tone = /风险|预警|止损|警示/.test(text) ? 'risk' : /持仓|仓位|投资组合/.test(text) ? 'positions' : ''
-      const boldTitle = token.type === 'paragraph_open' && !mark.rest.length && (!tone || /复盘|简报|分析/.test(text))
-      if (i === 0 && (mark.level === 1 || boldTitle)) {
-        view.title = text
-        view.headline = nodes(mark.label)
-      } else {
-        const id = prefix + '-' + (view.chapters.length + 1)
-        chapter = { id, text, level: mark.level, tone }
-        view.chapters.push(chapter)
-        content.push(h('h' + Math.max(2, mark.level), { id, tabindex: -1 }, nodes(mark.label)))
-      }
-      if (mark.rest.length) content.push(h('p', nodes(mark.rest)))
       i += 2
     }
     flush()

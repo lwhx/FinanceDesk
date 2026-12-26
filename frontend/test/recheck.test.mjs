@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { finding, moduleCoverage, percentage, scan, summarize } from '../src/recheck.ts'
+import { finding, moduleCoverage, verificationCoverage, percentage, scan, summarize } from '../src/recheck.ts'
 
 function row(day, kind = 'post_market') {
   return { trade_date: day, report_type: kind, version: 1, quality: {
@@ -57,4 +57,13 @@ test('stale replies are discarded and malformed or partial pages cannot report s
     { items: [{ quality: {} }], more: false }]) {
     await assert.rejects(scan(task, async () => result, () => true, assert.fail), /inconsistent_recheck_page/)
   }
+})
+
+test('内容齐全并不保证所有来源已核实或行情可用',()=>{
+  const report=row('2026-12-25')
+  report.quality.empty_modules=[]
+  report.quality.statistics.sector_rankings={usable:0,total:94}
+  assert.equal(percentage(moduleCoverage(report.quality)),'100%')
+  assert.equal(percentage(verificationCoverage(report.quality)),'33.3%')
+  assert.equal(percentage(summarize([finding(report,0)]).data.sector_rankings),'0%')
 })

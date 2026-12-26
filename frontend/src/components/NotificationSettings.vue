@@ -285,6 +285,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         <label class="event-check"><input type="checkbox" v-model="form.report_updates" />所选报告更新版本时也通知</label>
         <label class="event-check"><input type="checkbox" v-model="form.report_excerpt" />附上已核实的市场结论（最多 120 字）</label>
         <p class="muted small">正式报告归档后发送市场统计和登录链接。预检、测试、重复提交均不推送。请核对站点访问地址，启用结论前请确认文字适合外发。</p>
+        <n-alert v-if="!form.report_sessions.length && form.enabled" type="warning">当前表单未选择报告时段。若需要收盘复盘通知，请勾选「盘后复盘发布」并保存。仅开启异常告警不会订阅报告。</n-alert>
         <n-alert v-if="form.report_sessions.length && !form.enabled" type="warning">请打开「启用外发通知」后保存。</n-alert>
         <n-alert v-else-if="form.report_sessions.length && (clearServerchan || (!form.serverchan_configured && !sendkey.trim()))" type="warning">请填写 Server酱 SendKey，Telegram 不会收到报告内容。</n-alert>
         <n-alert v-if="form.report_sessions.length>form.daily_limit" type="warning">本地每日上限低于所选时段数，超限消息会延后发送。</n-alert>

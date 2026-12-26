@@ -2,7 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 
 const RULE_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="field">
-        <p class="muted small">使用站点时区 {{data?.timezone || 'Asia/Shanghai'}}。盘前和盘中缺报检查默认关闭，请在投递任务就绪后勾选。修改截止时间不会创建或变更投递任务。</p>
+        <p class="muted small">使用站点时区 {{data?.timezone || 'Asia/Shanghai'}}。盘前和盘中缺报检查默认关闭，请在投递任务就绪后勾选。缺报检查与「自动发布中心」的统计范围独立。若只投递盘后复盘，请核对是否仍需盘前、开盘缺报告警。修改截止时间不会创建或变更投递任务。</p>
         <label>启用的告警检查规则</label>
         <div class="rules-grid">
           <label v-for="(label, key) in RULE_LABELS" :key="key" class="rule-item">
@@ -196,6 +196,9 @@ onBeforeUnmount(() => {
   <template v-if="data">
     <n-card title="通知渠道状态" class="panel">
       <p class="muted">通知渠道凭据可在“系统管理 → 消息通知”中配置，网页不会回传密钥或接收者 ID。</p>
+      <n-alert v-if="data.channels.serverchan?.state==='configured' && !data.report_sessions?.length" type="warning">
+        {{reportReadiness(data)}}。请到「消息通知」勾选所需时段并保存。
+      </n-alert>
       <div class="channel-grid">
         <article v-for="(channel, key) in data.channels" :key="key">
           <div class="monitor-row">

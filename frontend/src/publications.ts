@@ -128,3 +128,25 @@ export function retryRequest(row: Slot) {
   if (!row.delivery?.can_retry || !id || !row.version) return null
   return { id, trade_date:row.trade_date, report_type:row.report_type, version:row.version }
 }
+
+// Current configuration must never be used to infer a historical delivery decision.
+export function subscriptionWarning(state:string, subscriptions:MarketSession[]) {
+  if (state==='disabled') return '外发通知已关闭，报告归档后不会推送。'
+  if (state==='not_configured' || state==='invalid') return '请先在消息通知中配置有效的 Server酱 凭据，再选择报告时段。'
+  if (state!=='configured') return '暂时无法确认 Server酱 状态，请核对消息通知设置。'
+  if (!subscriptions.length) return 'Server酱 已配置，但未订阅任何报告时段。告警和测试可以独立发送，日报不会自动推送。'
+  return ''
+}
+
+export function gapSummary(rows:Slot[]) {
+  const gaps = rows.filter(hasGap)
+  const bySession = {pre_market:0, intraday:0, post_market:0}
+  for (const row of gaps) bySession[row.report_type]++
+  return {
+    bySession,
+    count:gaps.length,
+    days:new Set(gaps.map(r=>r.trade_date)).size,
+    migrationDays:[...new Set(rows.filter(r=>r.migration_pending).map(r=>r.trade_date))].sort(),
+    outsidePlan:[...new Set(rows.filter(r=>r.monitor_enabled && r.historical_gap).map(r=>r.report_type))],
+  }
+}

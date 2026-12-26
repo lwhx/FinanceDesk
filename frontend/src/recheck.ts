@@ -16,8 +16,13 @@ export function percentage(value: Counts) {
 
 export function moduleCoverage(quality: Review['quality']) {
   if (!quality) return counts()
-  const total = Object.keys(quality.modules).length - (quality.counts.not_applicable ?? 0)
+  const { total } = verificationCoverage(quality)
   return { usable: total - quality.empty_modules.length, total }
+}
+
+export function verificationCoverage(quality: ReportQuality) {
+  const total = Object.keys(quality.modules).length - (quality.counts.not_applicable ?? 0)
+  return { usable: quality.counts.verified ?? 0, total }
 }
 
 export function finding(row: Review, offset: number): Finding {
@@ -49,8 +54,9 @@ export function summarize(rows: Finding[]) {
     daily.total += coverage.total
     complete.usable += coverage.usable
     complete.total += coverage.total
-    verified.usable += q.counts.verified ?? 0
-    verified.total += coverage.total
+    const checked = verificationCoverage(q)
+    verified.usable += checked.usable
+    verified.total += checked.total
     for (const key of metrics) {
       if (key === 'closes' && row.report_type !== 'post_market') continue
       data[key].total += q.statistics[key].total

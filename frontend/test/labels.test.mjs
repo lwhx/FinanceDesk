@@ -57,13 +57,43 @@ test('enum translations are scoped to the declared field', () => {
 
 test('unknown fields and protocol codes cannot inherit object properties', () => {
   for (const key of ['unfamiliar_column', 'constructor', 'toString', '__proto__', '<img src=x>']) {
-    assert.equal(fieldLabel(key), '其他字段')
+    assert.equal(fieldLabel(key), '扩展字段（' + key + '）')
     assert.equal(fieldValue(key, 'verified'), undefined)
   }
   assert.equal(fieldLabel('自定义指标'), '自定义指标')
+  assert.notEqual(fieldLabel('future_rate'), fieldLabel('future_count'))
+  assert.equal(fieldLabel('turnover_change_pct_approx_unit'), '成交额变化幅度估算单位')
+  assert.equal(fieldLabel('net_inflow_cny_approx'), '净流入估算')
   assert.equal(scopeLabel('portfolio.sync'), '同步持仓')
   for (const [code, title] of mcpScopeOptions) assert.equal(scopeLabel(code), title)
   assert.equal(scopeLabel('unknown.scope'), '其他权限')
   assert.equal(oauthErrorLabel('invalid_grant'), '授权无效或已失效')
   assert.equal(oauthErrorLabel('constructor'), '其他授权错误')
+})
+
+test('historical daily reports and secondary pages use specific labels, including nested fields', () => {
+  const daily = [
+    'hot_rankings', 'archive_note', 'limit_up_pool_count', 'broken_limit_up_count', 'touched_limit_up_count',
+    'limit_up_ladder', 'limit_up_pool', 'broken_limit_up_pool', 'limit_down_pool',
+    'ice_stock_prior_session_margin_balance_approx', 'ice_stock_prior_session_margin_net_repayment_approx',
+    'ice_stock_margin_data_date', 'ice_stock_current_margin_balance', 'ashareapi',
+    'open_board_count', 'seal_rate_pct', 'first_board_count', 'continuous_board_count',
+    'max_consecutive_boards', 'change_amount_cny', 'excluded_count', 'limit_break_count',
+    'non_st_limit_up_count', 'non_st_limit_down_count', 'non_st_seal_rate_pct', 'limit_scope', 'hot_lists',
+    'turnover_change_cny_approx', 'turnover_change_pct_approx', 'sh_turnover_cny', 'sz_turnover_cny',
+  ]
+  const other = [
+    'buy_top5', 'sell_top5', 'buy_top5_cny', 'sell_top5_cny', 'background_url', 'source_time',
+    'volume_unit', 'daily_price_difference_cny', 'volume_shares', 'amount_change_pct',
+  ]
+  assert.equal(new Set([...daily, ...other]).size, 41)
+  for (const key of [...daily, ...other, 'first_limit_up_time', 'seat_name', 'branch_name', 'items', 'stocks',
+    'turnover_cny_unit', 'amount_cny_unit', 'net_inflow_cny_unit']) {
+    assert.ok(Object.hasOwn(fields, key), key)
+    assert.match(fieldLabel(key), /\p{Script=Han}/u)
+    assert.doesNotMatch(fieldLabel(key), /其他字段|扩展字段/)
+  }
+  assert.equal(fieldValue('market_scope', 'CN:SSE-SZSE'), '沪深两市')
+  assert.equal(fieldValue('market_scope', 'CN:SSE-SZSE-BSE'), '沪深京三市')
+  assert.equal(fieldValue('scope', 'THS_881_SAMPLE'), '同花顺 881 样本')
 })
