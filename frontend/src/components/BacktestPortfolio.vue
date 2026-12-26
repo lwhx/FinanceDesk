@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import FinanceValue from './FinanceValue.vue'
 import {computed, ref, watch} from 'vue'
 import {NAlert, NButton, NCard} from 'naive-ui'
 import {api} from '../api'
-import {amount, pnlClass} from '../portfolio'
 import {errorMessage, strategyLabels, type PortfolioResult, type RunRecord} from '../backtest'
 import BacktestChart from './BacktestChart.vue'
 
@@ -73,21 +73,21 @@ async function analyze(){
     <template v-if="result">
       <h3>组合表现</h3>
       <dl>
-        <div><dt>组合收益率</dt><dd :class="pnlClass(result.metrics.total_return_pct)">{{result.metrics.total_return_pct}}%</dd></div>
-        <div><dt>最大收盘回撤</dt><dd>{{result.metrics.max_drawdown_pct}}%</dd></div>
-        <div><dt>期末权益（元）</dt><dd>{{amount(result.metrics.ending_equity_cny)}}</dd></div>
-        <div><dt>累计费用（元）</dt><dd>{{amount(result.metrics.total_fees_cny)}}</dd></div>
+        <div><dt>组合收益率</dt><dd><FinanceValue field="total_return_pct" :value="result.metrics.total_return_pct"/></dd></div>
+        <div><dt>最大收盘回撤</dt><dd><FinanceValue field="max_drawdown_pct" :value="result.metrics.max_drawdown_pct"/></dd></div>
+        <div><dt>期末权益</dt><dd><FinanceValue field="ending_equity_cny" :value="result.metrics.ending_equity_cny"/></dd></div>
+        <div><dt>累计费用</dt><dd><FinanceValue field="total_fees_cny" :value="result.metrics.total_fees_cny"/></dd></div>
       </dl>
       <div class="table-scroll"><table>
-        <thead><tr><th>策略</th><th>权重</th><th>本金</th><th>期末权益</th><th>收益率</th><th>贡献（百分点）</th><th>费用</th><th>成交 / 受阻</th></tr></thead>
+        <thead><tr><th>策略</th><th>权重</th><th>本金</th><th>期末权益</th><th>收益率</th><th>收益贡献</th><th>费用</th><th>成交 / 受阻</th></tr></thead>
         <tbody><tr v-for="c in result.components" :key="c.run_id">
           <td>{{c.market}}{{c.code}} · {{strategyLabels[c.strategy]}} · {{c.run_id.slice(0,8)}}</td>
-          <td>{{c.weight_pct}}%</td><td>{{amount(c.initial_cash_cny)}}</td><td>{{amount(c.ending_equity_cny)}}</td>
-          <td>{{c.total_return_pct}}%</td><td>{{c.contribution_pct}}</td><td>{{amount(c.total_fees_cny)}}</td>
-          <td>{{c.fill_count}} / {{c.blocked_count}}</td>
+          <td><FinanceValue field="weight_pct" :value="c.weight_pct"/></td><td><FinanceValue field="initial_cash_cny" :value="c.initial_cash_cny"/></td><td><FinanceValue field="ending_equity_cny" :value="c.ending_equity_cny"/></td>
+          <td><FinanceValue field="total_return_pct" :value="c.total_return_pct"/></td><td><FinanceValue field="contribution_pct" :value="c.contribution_pct"/></td><td><FinanceValue field="total_fees_cny" :value="c.total_fees_cny"/></td>
+          <td><FinanceValue field="fill_count" :value="c.fill_count"/> / <FinanceValue field="blocked_count" :value="c.blocked_count"/></td>
         </tr></tbody>
       </table></div>
-      <p class="muted small">分配余款 {{result.metrics.residual_cash_cny}} 元已计入组合权益，区间内不再平衡。</p>
+      <p class="muted small">分配余款 <FinanceValue field="residual_cash_cny" :value="result.metrics.residual_cash_cny"/>已计入组合权益，区间内不再平衡。</p>
       <div class="charts"><BacktestChart :data="result.equity" mode="equity" :dark="dark"/><BacktestChart :data="result.equity" mode="drawdown" :dark="dark"/></div>
     </template>
   </n-card>
@@ -103,6 +103,6 @@ label,fieldset,input,select,.part span{min-width:0;box-sizing:border-box;overflo
 dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:10px}
 dt,small{font-size:12px;color:var(--muted)}
 dd{font-size:18px;margin:0;font-weight:600;overflow-wrap:anywhere}
-.up{color:#d84c4c}.down{color:#29966f}
+
 @media(max-width:600px){fieldset{grid-template-columns:minmax(0,1fr)}.part{font-size:12px}}
 </style>

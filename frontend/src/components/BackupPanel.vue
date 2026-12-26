@@ -85,11 +85,28 @@ const errorLabels: Record<string, string> = {
   list_http_403: 'WebDAV 拒绝访问（403），请检查目录权限',
   list_http_404: 'WebDAV 目标目录不存在（404），请先在远端创建专用目录',
   backup_authentication_failed: '解密失败：当前备份加密密钥与该文件不匹配',
+  backup_not_configured:'尚未完成备份配置', backup_busy:'已有备份任务正在执行',
+  backup_internal_error:'备份任务异常', interrupted:'备份任务中断',
+  database_missing:'未找到数据库文件', snapshot_timeout:'创建快照超时', snapshot_failed:'创建快照失败',
+  database_integrity_failed:'数据库完整性检查失败', not_financedesk_database:'无法识别 FinanceDesk 数据库',
+  unsupported_backup_schema:'暂不支持此备份数据库版本', invalid_backup_format:'备份格式无效',
+  invalid_backup_name:'备份文件名无效', remote_verification_failed:'远端备份校验失败',
+  unexpected_content_encoding:'下载内容编码异常', download_timeout:'下载备份超时',
+  list_response_too_large:'远端备份列表过大', invalid_list_response:'无法解析远端备份列表',
+  retention_current_missing:'远端列表未找到本次备份，已停止清理旧文件',
+}
+
+function backupError(code:string) {
+  if (Object.hasOwn(errorLabels, code)) return errorLabels[code]
+  const failure = /^(upload|download|move|delete|list)_(http_(\d{3})|transport_failed)$/.exec(code)
+  if (!failure) return undefined
+  const actions:Record<string,string> = { upload:'上传', download:'下载', move:'移动文件', delete:'删除', list:'读取目录' }
+  return actions[failure[1]] + (failure[3] ? '失败，HTTP ' + failure[3] : '时连接失败')
 }
 
 function fmtErr(e: unknown, fallback: string) {
   const raw = e instanceof Error ? e.message : fallback
-  return errorLabels[raw] || raw
+  return backupError(raw) ?? raw
 }
 
 async function loadSettings() {
@@ -365,16 +382,16 @@ onBeforeUnmount(() => {
         <tbody>
           <tr v-for="item in status.runs" :key="item.id">
             <td>{{ stamp(item.started_at) }}</td>
-            <td>{{ item.trigger === 'scheduled' ? '自动' : '手动' }}</td>
-            <td>
+            <td :title="item.trigger">{{ item.trigger === 'scheduled' ? '自动' : '手动' }}</td>
+            <td :title="item.status">
               <n-tag size="small" :type="item.status === 'success' ? 'success' : item.status === 'failed' ? 'error' : 'default'">
                 {{ names[item.status] || item.status }}
               </n-tag>
             </td>
             <td>
               <div class="backup-filename">{{ item.filename || '—' }}</div>
-              <div v-if="item.error_code" class="muted small">{{ item.error_code }}</div>
-              <div v-if="item.warning_code" class="muted small">保留策略警告：{{ item.warning_code }}</div>
+              <div v-if="item.error_code" class="muted small">{{ backupError(item.error_code) }} <code>{{ item.error_code }}</code></div>
+              <div v-if="item.warning_code" class="muted small">保留策略警告 · {{ backupError(item.warning_code) }} <code>{{ item.warning_code }}</code></div>
               <details v-if="item.sha256"><summary>SHA-256</summary><pre>{{ item.sha256 }}</pre></details>
             </td>
             <td>{{ size(item.size_bytes) }}</td>

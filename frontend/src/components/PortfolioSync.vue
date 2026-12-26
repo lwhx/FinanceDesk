@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FinanceValue from './FinanceValue.vue'
 import { ref, watch, computed } from 'vue'
 import { NCard, NButton, NAlert, NTag } from 'naive-ui'
 import { api } from '../api'
@@ -87,7 +88,7 @@ async function submit(save:boolean){
   finally{busy.value=false}
 }
 function describe(p:Holding|null){
-  return p ? [p.name,p.asset_type==='etf'?'ETF':'股票',p.industry,amount(p.quantity)+(p.asset_type==='etf'?' 份':' 股'),p.average_cost_cny===null?'成本未知':'成本 '+p.average_cost_cny+' 元'].filter(Boolean).join(' · ') : '—'
+  return p ? [p.name,p.asset_type==='etf'?'ETF':'股票',p.industry,amount(p.quantity)+(p.asset_type==='etf'?' 份':' 股'),p.average_cost_cny===null?'成本未知':'成本 '+amount(p.average_cost_cny)+' 元'].filter(Boolean).join(' · ') : '—'
 }
 watch(body,reset,{deep:true})
 watch(()=>props.asOf,()=>{empty.value=false;reset();void load()},{immediate:true})
@@ -106,8 +107,8 @@ watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.l
         <n-tag size="small" :type="current.quantity_comparison==='different'?'warning':'default'">{{comparison[current.quantity_comparison]}}</n-tag>
       </div>
       <div v-if="current.positions?.length" class="table-scroll"><table>
-        <thead><tr><th>市场与代码</th><th>类型</th><th>行业或类别</th><th>名称</th><th>数量</th><th>平均成本（元）</th></tr></thead>
-        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.asset_type==='etf'?'ETF':'股票'}}</td><td>{{p.industry||'—'}}</td><td>{{p.name||'—'}}</td><td>{{amount(p.quantity)}}</td><td>{{amount(p.average_cost_cny)}}</td></tr></tbody>
+        <thead><tr><th>市场与代码</th><th>类型</th><th>行业或类别</th><th>名称</th><th>数量</th><th>平均成本</th></tr></thead>
+        <tbody><tr v-for="p in current.positions" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td>{{p.asset_type==='etf'?'ETF':'股票'}}</td><td>{{p.industry||'—'}}</td><td>{{p.name||'—'}}</td><td><FinanceValue field="quantity" :value="p.quantity"/> {{p.asset_type==='etf'?'份':'股'}}</td><td><FinanceValue field="average_cost_cny" :value="p.average_cost_cny"/></td></tr></tbody>
       </table></div>
       <p v-else>此版本已确认为空仓。</p>
     </template>

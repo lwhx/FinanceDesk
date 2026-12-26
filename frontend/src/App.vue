@@ -115,6 +115,8 @@ function clearSession(){
 }
 function sessionExpired(){if(logged.value){clearSession();error.value='登录已失效，请重新登录。'}}
 const r=computed(()=>detail.value?.report)
+const archiveLabel = computed(() => detail.value && r.value
+  ? [r.value.trade_date, session.value.title, 'V' + detail.value.version].join(' · ') : '')
 const indices=computed(()=>dailySeries(r.value,'market_indices',detail.value?.quality))
 const sectors=computed(()=>dailySeries(r.value,'sector_rankings',detail.value?.quality))
 const currentTitle=computed(()=>nav.flatMap(x=>x.items).find(x=>x.id===menu.value)?.label||'市场总览')
@@ -468,7 +470,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
               <MarketChart :data="indices" section="market_indices" :quality="detail?.quality" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
               <MarketChart :data="sectors" section="sector_rankings" :quality="detail?.quality" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
             </div>
-            <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
+            <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :section="key" :archive="archiveLabel" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>
         </template>
         <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
@@ -519,7 +521,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <n-card title="交易日历" class="panel"><div class="table-tools"><n-input v-model:value="year" size="small" placeholder="年份"/><n-button size="small" @click="loadCalendar">查询</n-button></div><SectionPanel title="已维护日期" :data="calendar"/></n-card>
           </template>
         </template>
-        <template v-else-if="menu!=='history'&&menu!=='governance'"><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="sectionTitle(key)" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
+        <template v-else-if="menu!=='history'&&menu!=='governance'"><template v-if="r"><SectionPanel v-for="key in pageSections[menu]||[]" :key="key" :title="sectionTitle(key)" :section="key" :archive="archiveLabel" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/></template><n-card v-else class="panel"><div class="empty">暂无所选交易日的数据</div></n-card></template>
         <footer>FinanceDesk · 仅展示归档资料与数据提供方的核验声明，不代表实时行情或独立验证结果。</footer>
       </section>
       <div class="mobile-links" aria-label="常用页面">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatFinance } from '../financeFormat'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type { ReportQuality } from '../api'
 import type { DailySection } from '../marketSeries'
@@ -39,12 +40,13 @@ function render(){
     observer.observe(el.value)
   }
   const color=props.dark?'#aab7c8':'#566579'
+  const up=props.dark?'#ff9191':'#be333c',down=props.dark?'#57d7ac':'#087652'
   chart.setOption({
     grid:{top:12,bottom:26,left:112,right:20},
-    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},valueFormatter:(v:unknown)=>String(v)+'%',renderMode:'richText'},
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},valueFormatter:(v:unknown)=>formatFinance('pct_change',v)?.text ?? '—',renderMode:'richText'},
     xAxis:{type:'value',axisLabel:{color,formatter:'{value}%'},splitLine:{lineStyle:{color:props.dark?'#2c394a':'#e4e9ef'}}},
     yAxis:{type:'category',inverse:true,data:points.value.map(x=>x.name),axisLabel:{color,width:105,overflow:'truncate'}},
-    series:[{type:'bar',barMaxWidth:18,data:points.value.map(x=>({value:x.value,itemStyle:{color:x.value>=0?'#d84c4c':'#29966f'}}))}]
+    series:[{type:'bar',barMaxWidth:18,data:points.value.map(x=>({value:x.value,itemStyle:{color:x.value>0?up:x.value<0?down:color}}))}]
   },true)
 }
 onMounted(render)

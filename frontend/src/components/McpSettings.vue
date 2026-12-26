@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { scopeLabel } from '../mcpScopes'
+import { fieldValue } from '../sections'
 import McpScopePicker from './McpScopePicker.vue'
 import OAuthSettings from './OAuthSettings.vue'
 import { ref, onMounted } from 'vue'
@@ -250,7 +252,7 @@ onMounted(() => void load())
         </thead>
         <tbody>
           <tr v-for="t in tokens" :key="t.id">
-            <td>{{ t.name }}</td><td><div v-for="s in t.scopes" :key="s"><code>{{s}}</code></div></td>
+            <td>{{ t.name }}</td><td><div v-for="s in t.scopes" :key="s">{{scopeLabel(s)}} <code class="muted small">{{s}}</code></div></td>
             <td><code>{{ t.token_prefix }}...</code></td>
             <td>
               <n-tag size="small" :type="t.status === 'active' && !t.expired ? 'success' : t.expired ? 'warning' : 'default'">
@@ -274,15 +276,16 @@ onMounted(() => void load())
   <n-card title="最近 MCP 投递日志" class="panel">
     <div v-if="logs.length" class="table-scroll">
       <table>
-        <thead><tr><th>时间</th><th>分区</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误码</th></tr></thead>
+        <thead><tr><th>时间</th><th>分区</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误详情</th></tr></thead>
         <tbody>
           <tr v-for="r in logs" :key="r.id">
             <td>{{ fmtTime(r.saved_at) }}</td>
             <td>{{ r.is_test?'测试':'正式' }}</td><td>{{ r.trade_date }}</td>
-            <td><n-tag size="small" :type="['created', 'updated', 'duplicate'].includes(r.status) ? 'success' : 'error'">{{ r.status }}</n-tag></td>
+            <td :title="r.status"><n-tag size="small" :type="['created', 'updated', 'duplicate'].includes(r.status) ? 'success' : 'error'">{{ fieldValue('status', r.status) ?? r.status }}</n-tag></td>
             <td>{{ r.version ? 'V' + r.version : '—' }}</td>
             <td>{{ r.token_name || '—' }}</td>
-            <td>{{ r.error_code || '—' }}</td>
+            <td v-if="r.error_code">{{ fieldValue('error_code', r.error_code) }} <code class="muted small">{{ r.error_code }}</code></td>
+            <td v-else>—</td>
           </tr>
         </tbody>
       </table>

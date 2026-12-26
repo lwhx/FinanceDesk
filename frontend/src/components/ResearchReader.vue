@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import { computed, h, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { inlineText, parseReport } from '../reader'
+
+const props = defineProps<{ source: string; title: string; summary?: string; archive?: string }>()
+const prefix = 'article-' + useId()
+const view = computed(() => parseReport(props.source, props.title, prefix))
+const Headline = () => h('h1', view.value.headline || view.value.title)
+const Summary = () => h('div', { class: 'reader-summary' }, inlineText(props.summary || ''))
+const Body = () => h('div', { class: 'reader-body' }, view.value.body)
+const full = ref(false), original = ref(false), notice = ref('')
+const frame = ref<HTMLElement>(), toggle = ref<HTMLButtonElement>(), raw = ref<HTMLTextAreaElement>()
+const preview = computed(() => original.value || view.value.raw)
+let overflow = ''
+let generation = 0
+
+function close() {
+  if (!full.value) return
+  full.value = false
+  document.body.style.overflow = overflow
+  nextTick(() => toggle.value?.focus({ preventScroll: true }))
+}
+async function fullscreen() {
+  if (full.value) return close()
+  overflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+  full.value = true
+  await nextTick()
+  if (!full.value || !frame.value) return
+  const dialog = frame.value as HTMLDialogElement
+  if (dialog.showModal) dialog.showModal()
+  else dialog.setAttribute('open', '')
+  toggle.value?.focus()
+}
+onBeforeUnmount(() => { generation++; close() })
+watch(() => [props.source, props.title, props.archive], () => {
+  generation++
+  close()
+  original.value = false
+  notice.value = ''
+})
+
+function jump(id: string) {
+  if (!id) return
+  const target = document.getElementById(id)
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'start' })
+}
+async function copy() {
+  const seq = generation
+  try {
+    await navigator.clipboard.writeText(props.source)
+    if (seq === generation) notice.value = '已复制 Markdown 原文'
+  } catch {
+    if (seq !== generation) return
+    original.value = true
+    notice.value = '已选中原文，请使用系统复制功能'
+    await nextTick()
+    raw.value?.focus()
+    raw.value?.select()
+  }
+}
+function download() {
+  const name = (props.archive || view.value.title).replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 90)
+  const a = document.createElement('a')
+  const url = URL.createObjectURL(new Blob([props.source], { type: 'text/markdown;charset=utf-8' }))
+  a.href = url
+  a.download = 'FinanceDesk-' + name + '.md'
+  try { a.click() } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
+}
+</script>
+
+<template>
+  <component :is="full ? 'dialog' : 'div'" ref="frame" class="research-reader"
+    :aria-label="view.title" @close="close" @keydown.esc="close">
+    <div class="reader-tools">
+      <span class="reader-meta">{{ archive || title }}</span>
+      <button v-if="!view.raw" type="button" @click="original = !original; notice = ''">{{ original ? '返回阅读' : '查看原文' }}</button>
+      <button type="button" @click="copy">复制全文</button>
+      <button type="button" @click="download">导出 Markdown</button>
+      <button ref="toggle" type="button" class="reader-expand" @click="fullscreen">{{ full ? '退出全屏' : '全屏阅读' }}</button>
+      <span v-if="notice" class="reader-note" role="status">{{ notice }}</span>
+    </div>
+    <div class="reader-layout" :class="{ 'with-index': !preview && view.chapters.length }">
+      <div v-if="!preview && view.chapters.length" class="reader-index" role="navigation" aria-label="报告目录">
+        <strong>报告目录</strong>
+        <button v-for="item in view.chapters" :key="item.id" type="button" :class="{ sub: item.level > 2 }"
+          @click="jump(item.id)">{{ item.text }}</button>
+      </div>
+      <article>
+        <Headline />
+        <Summary v-if="summary" />
+        <select v-if="!preview && view.chapters.length" aria-label="跳转到章节" class="reader-jump"
+          @change="jump(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).selectedIndex = 0">
+          <option value="">报告目录 · 快速跳转</option>
+          <option v-for="item in view.chapters" :key="item.id" :value="item.id">{{ item.text }}</option>
+        </select>
+        <template v-if="preview">
+          <p v-if="view.raw" class="muted">正文较长或格式复杂，已切换到原文阅读。</p>
+          <textarea ref="raw" aria-label="Markdown 原文" readonly :value="source" spellcheck="false"/>
+        </template>
+        <Body v-else/>
+      </article>
+    </div>
+  </component>
+</template>
+
+<style>
+.research-reader{color:var(--text);background:var(--panel);min-width:0;overflow-wrap:anywhere}
+dialog.research-reader{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;border:0;margin:0;padding:0 clamp(12px,4vw,64px) 50px;overflow:auto;overscroll-behavior:contain}
+.reader-tools,.reader-layout{max-width:1140px;margin:auto}
+.reader-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 0;background:var(--panel);border-block:1px solid var(--border)}
+dialog .reader-tools{position:sticky;top:0;z-index:1}
+.reader-meta{color:var(--muted);margin-right:auto;font-size:13px}
+.research-reader :is(button,select,textarea){border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--panel);color:var(--text)}
+.research-reader button:hover,.research-reader .reader-expand{color:var(--accent);border-color:var(--accent)}
+.reader-note{flex-basis:100%;color:var(--accent)}
+.reader-layout{margin-block:24px;display:grid;gap:32px;justify-content:center;grid-template-columns:minmax(0,860px)}
+.reader-layout.with-index{grid-template-columns:minmax(150px,21%) minmax(0,860px)}
+.reader-index{position:sticky;top:108px;align-self:start;max-height:calc(100vh - 145px);overflow:auto;padding-right:14px;border-right:1px solid var(--border)}
+.reader-index strong{display:block;padding:4px 9px 10px;color:var(--muted);font-size:13px}
+.reader-index button{display:block;border:0;width:100%;text-align:left;line-height:1.55;margin-bottom:4px}
+.reader-index button:hover{background:var(--bg)}
+.reader-index button.sub{padding-left:24px;font-size:13px}
+.reader-jump{display:none}
+.reader-layout article{min-width:0;font-size:16px;line-height:1.9;letter-spacing:.01em}
+.reader-layout :is(h1,h2,h3,h4,h5,h6){margin:0 0 .65em;line-height:1.5;text-wrap:pretty;scroll-margin-top:120px}
+.reader-layout h1{font-size:clamp(21px,2vw,28px);letter-spacing:.015em}
+.reader-layout h2{font-size:20px}
+.reader-layout h3{font-size:18px}
+.reader-summary{border-left:3px solid var(--accent);padding:12px 18px;margin:18px 0;background:var(--bg);border-radius:0 7px 7px 0}
+.reader-chapter{margin:24px 0}
+.reader-chapter:is(.positions,.risk){border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:8px;padding:16px 20px}
+.reader-chapter.risk{border-left-color:#d99532;background:color-mix(in srgb,#dc9426 6%,var(--panel))}
+.reader-chapter>:first-child{margin-top:0}
+.reader-chapter>:last-child{margin-bottom:0}
+.reader-chapter :is(ul,ol){padding-left:1.6em}
+.reader-chapter li+li{margin-top:.6em}
+.reader-chapter blockquote{border-left:3px solid var(--border);color:var(--muted);padding-left:1em;margin:1em 0}
+.reader-chapter hr{border:0;border-top:1px solid var(--border);margin:1.8em 0}
+.reader-chapter code{font-size:.92em;padding:.1em .3em;border-radius:4px;background:var(--bg)}
+.reader-chapter pre,.research-reader textarea{background:var(--bg);white-space:pre-wrap;padding:16px;line-height:1.7}
+.research-reader textarea{display:block;resize:vertical;width:100%;height:60vh;font:14px/1.8 monospace}
+.reader-table{max-width:100%;overflow:auto;font-size:14px}
+.reader-table td{min-width:100px}
+.research-reader a{color:var(--accent);text-underline-offset:3px;text-decoration:underline}
+@media(max-width:960px){
+  .reader-layout.with-index{grid-template-columns:minmax(0,860px)}
+  .reader-index{display:none}
+  .reader-jump{display:block;width:100%;font:inherit;font-size:14px;min-height:42px}
+  .reader-meta{flex-basis:100%}
+  .reader-tools{gap:5px}
+  .reader-tools button{min-height:40px;flex:auto;padding:6px;font-size:13px}
+  .reader-layout article{font-size:15px}
+  .reader-chapter:is(.positions,.risk){padding:12px}
+  .reader-layout :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:190px}
+}
+</style>

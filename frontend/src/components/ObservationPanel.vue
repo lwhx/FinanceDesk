@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import FinanceValue from './FinanceValue.vue'
 import { ref,computed,watch,onMounted,onBeforeUnmount } from 'vue'
 import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
 import { api } from '../api'
 import SessionTabs from './SessionTabs.vue'
 import { sessionInfo, type MarketSession } from '../marketSessions'
-import { beijingToday,pnlClass } from '../portfolio'
+import { beijingToday } from '../portfolio'
 import { qualityLabels } from '../sections'
 import { directionLabels,timingLabels,horizonLabels,scoreLabels,scoreReasonLabels,minusDays,type Verification,type HorizonResult,type Observation } from '../observations'
 const props=defineProps<{fixedDate?:string;defaultDate?:string;session:MarketSession}>()
@@ -35,7 +36,6 @@ async function load(reset=false){
 watch(()=>props.fixedDate,(value)=>{if(value){start.value=value;end.value=value;kind.value='watch';code.value='';if(asOf.value<value)asOf.value=today;void load(true)}else if(value===''){sequence++;busy.value=false;data.value=null}})
 onMounted(()=>void load(true))
 onBeforeUnmount(()=>{sequence++})
-function pct(v:string|null){if(v===null)return '—';return (Number(v)>0?'+':'')+Number(v).toFixed(2)+'%'}
 const checkLabels:Record<string,string>={waiting:'等待触发',triggered:'已触发',cancelled:'触发前失效',expired:'到期未触发',unsupported:'缺少可验证的结构化条件',not_prospective:'非事前归档',price_missing:'缺日线',price_conflict:'价格冲突',calendar_missing:'缺少日历',calendar_closed:'报告日已改为休市'}
 function detail(result:HorizonResult){
   if(result.direction_result)return scoreLabels[result.direction_result]
@@ -65,10 +65,10 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
     <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
     <n-alert v-if="stale" type="warning" :show-icon="false">查询条件已改变，以下暂为上次查询结果。</n-alert>
     <template v-if="data">
-      <div class="verify-kpis"><div><span>首版日报</span><strong>{{data.report_count}}</strong></div><div><span>原始观点条目</span><strong>{{data.total}}</strong></div><div><span>次日已取得价格</span><strong>{{data.summary['1'].evaluated}}</strong></div><div><span>次日方向一致率</span><strong>{{data.summary['1'].hit_rate_pct===null?'—':data.summary['1'].hit_rate_pct+'%'}}</strong></div></div>
+      <div class="verify-kpis"><div><span>首版日报</span><strong>{{data.report_count}}</strong></div><div><span>原始观点条目</span><strong>{{data.total}}</strong></div><div><span>次日已取得价格</span><strong>{{data.summary['1'].evaluated}}</strong></div><div><span>次日方向一致率</span><strong><FinanceValue field="hit_rate_pct" :value="data.summary['1'].hit_rate_pct"/></strong></div></div>
       <p class="muted small">{{data.start_date}} 至 {{data.end_date}} · 验证截至 {{data.effective_as_of}}（北京时间） · 按观点条目计数，价格使用当前最新归档版本。</p>
       <div class="table-scroll"><table><thead><tr><th>周期</th><th>已统计</th><th>未到期</th><th>缺数据</th><th>不适用</th><th>一致 / 相反 / 持平</th><th>仅价格统计</th><th>方向一致率</th></tr></thead><tbody>
-        <tr v-for="h in data.horizons" :key="h"><td>{{h}} 日</td><td>{{data.summary[String(h)].evaluated}}</td><td>{{data.summary[String(h)].not_due}}</td><td>{{data.summary[String(h)].missing}}</td><td>{{data.summary[String(h)].unsupported}}</td><td>{{data.summary[String(h)].match}} / {{data.summary[String(h)].opposite}} / {{data.summary[String(h)].flat}}</td><td>{{data.summary[String(h)].not_scored}}</td><td>{{data.summary[String(h)].hit_rate_pct===null?'—':data.summary[String(h)].hit_rate_pct+'%'}}</td></tr>
+        <tr v-for="h in data.horizons" :key="h"><td>{{h}} 日</td><td>{{data.summary[String(h)].evaluated}}</td><td>{{data.summary[String(h)].not_due}}</td><td>{{data.summary[String(h)].missing}}</td><td>{{data.summary[String(h)].unsupported}}</td><td>{{data.summary[String(h)].match}} / {{data.summary[String(h)].opposite}} / {{data.summary[String(h)].flat}}</td><td>{{data.summary[String(h)].not_scored}}</td><td><FinanceValue field="hit_rate_pct" :value="data.summary[String(h)].hit_rate_pct"/></td></tr>
       </tbody></table></div>
       <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅在{{sessionInfo(selected).cutoff}} 前生成并入库、明确涨跌方向且声明无条件的观点参与。条件观点在下方单独统计，补录和方向不明的观点只展示价格。</p>
     </template>
@@ -80,7 +80,7 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
       <thead><tr><th>起点</th><th>方向</th><th>周期</th><th>样本</th><th>一致 / 相反 / 持平</th><th>一致率</th><th>平均涨跌</th></tr></thead>
       <tbody><tr v-for="g in data.performance" :key="g.mode+g.direction+g.horizon">
         <td>{{g.mode==='conditional'?'触发日':'报告日'}}</td><td>{{directionLabels[g.direction]}}</td><td>{{g.horizon}} 日</td><td>{{g.total}}</td>
-        <td>{{g.match}} / {{g.opposite}} / {{g.flat}}</td><td>{{pct(g.hit_rate_pct)}}</td><td>{{pct(g.mean_change_pct)}}</td>
+        <td>{{g.match}} / {{g.opposite}} / {{g.flat}}</td><td><FinanceValue field="hit_rate_pct" :value="g.hit_rate_pct"/></td><td><FinanceValue field="mean_change_pct" :value="g.mean_change_pct"/></td>
       </tr></tbody>
     </table></div>
   </n-card>
@@ -94,22 +94,22 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
         <div v-if="row.trigger" class="muted small">触发条件：{{row.trigger}}</div><div v-if="row.invalidation" class="muted small">失效条件：{{row.invalidation}}</div>
         <div v-if="row.condition_check" class="rule">
           <strong>条件验证 · {{checkLabels[row.condition_check.status]}}</strong>
-          <span v-if="row.condition_check.op"> {{row.condition_check.within_days}} 个交易日内收盘 {{row.condition_check.op==='gte'?'≥':'≤'}} {{row.condition_check.price}} 元</span>
-          <span v-if="row.condition_check.cancel_price"> · 失效价 {{row.condition_check.cancel_price}}</span>
-          <span v-if="row.condition_check.event_date"> · {{row.condition_check.event_date}} {{row.condition_check.event_close}}</span>
+          <span v-if="row.condition_check.op"> {{row.condition_check.within_days}} 个交易日内收盘 {{row.condition_check.op==='gte'?'≥':'≤'}} <FinanceValue field="price_cny" :value="row.condition_check.price"/></span>
+          <span v-if="row.condition_check.cancel_price"> · 失效价 <FinanceValue field="price_cny" :value="row.condition_check.cancel_price"/></span>
+          <span v-if="row.condition_check.event_date"> · {{row.condition_check.event_date}} <FinanceValue field="price_cny" :value="row.condition_check.event_close"/></span>
           <span v-if="row.condition_check.missing_date"> · 缺口 {{row.condition_check.missing_date}}</span>
           <div v-if="row.condition_check.results" class="result-grid">
             <div v-for="(o,h) in row.condition_check.results" :key="h" class="result-cell">
-              <span>触发后 {{h}} 日</span><strong :class="pnlClass(o.return_pct)">{{pct(o.return_pct)}}</strong>
+              <span>触发后 {{h}} 日</span><strong><FinanceValue field="return_pct" :value="o.return_pct"/></strong>
               <small>{{o.target_date||'目标日未确定'}} · {{detail(o)}}</small>
             </div>
           </div>
         </div>
-        <div class="muted small">基准收盘价：{{row.base_close??'—'}} 元 <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
+        <div class="muted small">基准收盘价：<FinanceValue field="price_cny" :value="row.base_close"/> <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
         <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
-          <span>{{h}} 个交易日</span><strong :class="pnlClass(row.results[String(h)].return_pct)">{{pct(row.results[String(h)].return_pct)}}</strong>
+          <span>{{h}} 个交易日</span><strong><FinanceValue field="return_pct" :value="row.results[String(h)].return_pct"/></strong>
           <small>{{row.results[String(h)].target_date||'目标日未确定'}}</small><small>{{detail(row.results[String(h)])}}</small>
-          <small v-if="row.results[String(h)].target_close!==null">收盘 {{row.results[String(h)].target_close}} · {{row.results[String(h)].target_version?'V'+row.results[String(h)].target_version:'补充日线'}}</small>
+          <small v-if="row.results[String(h)].target_close!==null">收盘 <FinanceValue field="price_cny" :value="row.results[String(h)].target_close"/> · {{row.results[String(h)].target_version?'V'+row.results[String(h)].target_version:'补充日线'}}</small>
         </div></div>
       </article>
     </div>
@@ -121,5 +121,5 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
 </template>
 <style scoped>
 .rule{margin:12px 0;padding:12px;border-left:3px solid #229980;background:var(--bg);border-radius:6px}
-.verify-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0}.verify-form label{display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:110px}.verify-form input,.verify-form select{height:34px;max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px}.verify-form .n-input{max-width:150px}.verify-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}.verify-kpis>div{background:var(--bg);border:1px solid var(--border);padding:12px;border-radius:8px}.verify-kpis span{display:block;font-size:12px;color:var(--muted)}.verify-kpis strong{display:block;font-size:22px;margin-top:5px}.observation-item{border:1px solid var(--border);border-radius:9px;padding:15px;margin-bottom:12px}.observation-item header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}.item-title,.item-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.item-title{font-weight:600}.reason{white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0;line-height:1.6}.observation-item>.small{margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}.result-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:10px}.result-cell{border-radius:6px;background:var(--bg);padding:9px;min-width:0}.result-cell span,.result-cell small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}.result-cell strong{display:block;font-size:19px;margin:4px 0;overflow-wrap:anywhere}.up{color:#d84c4c}.down{color:#29966f}@media(max-width:720px){.verify-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.result-cell strong{font-size:17px}.observation-item{padding:10px}}
+.verify-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0}.verify-form label{display:flex;flex-direction:column;gap:5px;font-size:12px;min-width:110px}.verify-form input,.verify-form select{height:34px;max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px}.verify-form .n-input{max-width:150px}.verify-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}.verify-kpis>div{background:var(--bg);border:1px solid var(--border);padding:12px;border-radius:8px}.verify-kpis span{display:block;font-size:12px;color:var(--muted)}.verify-kpis strong{display:block;font-size:22px;margin-top:5px}.observation-item{border:1px solid var(--border);border-radius:9px;padding:15px;margin-bottom:12px}.observation-item header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}.item-title,.item-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.item-title{font-weight:600}.reason{white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0;line-height:1.6}.observation-item>.small{margin-top:5px;white-space:pre-wrap;overflow-wrap:anywhere}.result-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:10px}.result-cell{border-radius:6px;background:var(--bg);padding:9px;min-width:0}.result-cell span,.result-cell small{display:block;color:var(--muted);font-size:11px;overflow-wrap:anywhere}.result-cell strong{display:block;font-size:19px;margin:4px 0;overflow-wrap:anywhere}@media(max-width:720px){.verify-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.result-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.result-cell strong{font-size:17px}.observation-item{padding:10px}}
 </style>

@@ -2,6 +2,8 @@
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, type Receipt } from '../api'
+import { rejectionHints } from '../publications'
+import { fieldValue } from '../sections'
 import ReportQuality from './ReportQuality.vue'
 import { sessionTitle, type MarketSession } from '../marketSessions'
 
@@ -17,7 +19,11 @@ const receipt = ref<Receipt>()
 const pending = shallowRef<unknown>()
 const emit = defineEmits<{ saved:[r:Receipt] }>()
 const status: Record<string,string> = { created:'新建', updated:'补更', duplicate:'重复，不新增版本' }
+function statusText(code:string) {
+  return status[code] || fieldValue('status', code) || code
+}
 const problems: Record<string,string> = {
+  ...rejectionHints,
   backfill_target_mismatch:'文件的交易日期或报告时段与所选目标不一致。',
   backfill_requires_first_version:'仅能补录首份正式报告，请核对最新归档状态。',
   schedule_slot_busy: '该时段已有待执行或运行中的预约。请等待完成，或先撤销未到期预约再补录。',
@@ -47,7 +53,9 @@ async function preflight(event:Event) {
     receipt.value=result
     if(result.success) pending.value=report
     else error.value=problems[result.error_code||''] || result.error_code || '预检失败'
-  } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '预检失败' }
+  } catch(e) {
+    error.value=e instanceof SyntaxError ? '请检查日报 JSON 文件格式。' : e instanceof Error ? problems[e.message]||e.message : '预检失败'
+  }
   finally { busy.value=false }
 }
 async function save() {
@@ -59,16 +67,17 @@ async function save() {
     receipt.value=result
     if(result.success) emit('saved',result)
     else error.value=problems[result.error_code||''] || result.error_code || '归档失败'
-  } catch(e) { error.value=e instanceof Error?e.message:'导入失败' }
+  } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '导入失败' }
   finally {busy.value=false}
 }
 </script>
 <template>
   <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy" @change="preflight"></label></div>
-  <n-alert v-if="error" type="error">{{ error }}</n-alert>
+  <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>
   <template v-if="receipt">
     <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}} · {{sessionTitle(receipt.report_type)}}</strong>
-      {{pending?'预检通过，尚未入库':receipt.success?'已处理':'未入库'}} · {{status[receipt.projected_status||receipt.status]||receipt.status}}
+      {{pending?'预检通过，尚未入库':receipt.success?'已处理':'未入库'}} ·
+      <span :title="receipt.projected_status||receipt.status">{{statusText(receipt.projected_status||receipt.status)}}</span>
       <span v-if="receipt.version">V{{receipt.version}}</span></p>
     <ReportQuality :quality="receipt.quality"/>
     <div class="table-tools">
