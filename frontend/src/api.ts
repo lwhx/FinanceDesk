@@ -46,6 +46,7 @@ export interface ReportQuality {
     turnover: boolean
     net_inflow: boolean
   }
+  rows?: Partial<Record<'market_indices'|'sector_rankings', {usable_indices:number[];alias_count:number;reasons:Record<string,number>}>>
   warnings: string[]
 }
 export interface Receipt {

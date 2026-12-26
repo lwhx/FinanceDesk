@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dailySeries } from '../src/marketSeries.ts'
+import { chartSummary } from '../src/qualityHints.ts'
 
 function project(rows, section = 'sector_rankings', status = 'verified') {
   return dailySeries({
@@ -40,4 +41,64 @@ test('invalid values never become a zero-valued sector', () => {
   const changes = [false, true, '', null, '2%', '0x10', -101, 10001, '1.234567891', -100, 10000]
   const rows = changes.map(pct_change => ({ name: '板块', pct_change }))
   assert.deepEqual(project(rows).map(x => x.change), [-100, 10000])
+})
+
+test('provider aliases remain percentage points, never overwrite the original row', () => {
+  const rows = [
+    Object.freeze({ series_id:'s1', sector_name:'板块A', change_pct:'-1.23', unit:'percent' }),
+    { thscode:'881129.TI', price_change_ratio_pct:'1.00', price_change_ratio_pct_unit:'%' },
+    { market:'SH', code:'000001', pct_change:0, change_pct:'0.00' },
+  ]
+  assert.deepEqual(project(rows).map(x => [x.name, x.label]), [
+    ['板块A', '-1.23%'], ['881129.TI', '+1.00%'], ['000001', '0.00%'],
+  ])
+  assert.equal('pct_change' in rows[0], false)
+  assert.equal(project(rows, 'market_indices')[2].displayOnly, false)
+  assert.equal(project([{name:'旧数据',pct_change:0}])[0].displayOnly, true)
+})
+
+test('incompatible aliases, units and wrong-day records cannot enter the daily chart', () => {
+  const bad = [
+    { pct_change:1, change_pct:2 }, { change_pct:null }, { change_pct:3, unit:'ratio' },
+    { change_pct:5, change_pct_unit:'basis points' }, { change_pct:3, pct_change:null },
+    { price_change_ratio_pct:'1.23%' }, { change_pct:'1', trade_date:'2026-01-08' },
+    { pct_change:2, verification_status:'unverified' },
+  ]
+  assert.deepEqual(project(bad.map((row,i)=>({series_id:'s'+i, ...row}))), [])
+})
+
+test('partial sections require the same version’s approved row indexes and explicit dated evidence', () => {
+  const day = '2026-01-09'
+  const accepted = {source_ids:['a'], verification_status:'verified', change_pct:1, trade_date:day}
+  const report = {
+    trade_date:day, data_quality:{market_indices:{status:'partial',source_ids:['a']}},
+    data_sources:[{id:'a', status:'verified', data_date:day}],
+    market_indices:[
+      {...accepted,series_id:'s1',source_ids:['b']},
+      {...accepted,series_id:'s2'},
+      {...accepted,series_id:'s3',trade_date:undefined},
+      {...accepted,series_id:'s4',verification_status:'partial'},
+    ],
+  }
+  assert.deepEqual(dailySeries(report,'market_indices'),[])
+  const quality = {rows:{market_indices:{usable_indices:[1]}}}
+  assert.deepEqual(dailySeries(report,'market_indices',quality).map(x=>x.id),['s2'])
+  report.data_quality.market_indices.status = 'verified'
+  assert.deepEqual(dailySeries(report,'market_indices',quality).map(x=>x.id),['s2'])
+  report.data_quality.market_indices.status = 'unverified'
+  assert.deepEqual(dailySeries(report,'market_indices',quality),[])
+})
+
+test('chart explains aliases, excluded rows and unavailable records', () => {
+  const quality = {
+    rows:{sector_rankings:{alias_count:1,reasons:{unverified_source:2,alias_conflict:1}}},
+    statistics:{sector_rankings:{total:4,usable:1}}, warnings:[],
+  }
+  const message = chartSummary(quality,'sector_rankings')
+  assert.match(message,/可统计 1 \/ 4 条/)
+  assert.match(message,/兼容字段 1 条/)
+  assert.match(message,/2 条缺少与交易日匹配的已核实来源/)
+  assert.match(message,/1 条涨跌幅字段数值冲突/)
+  quality.statistics.sector_rankings = {total:0,usable:0}
+  assert.match(chartSummary(quality,'sector_rankings'),/未收录/)
 })

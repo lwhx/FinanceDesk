@@ -8,6 +8,8 @@ import { nav, labels, pageSections, qualityLabels } from './sections'
 import SectionPanel from './components/SectionPanel.vue'
 import SessionTabs from './components/SessionTabs.vue'
 import { sessions, sessionInfo, sessionTitle, type MarketSession } from './marketSessions'
+import { version as webVersion } from '../package.json'
+const RecheckPanel=defineAsyncComponent(()=>import('./components/RecheckPanel.vue'))
 const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
 const TestArchive=defineAsyncComponent(()=>import('./components/TestArchive.vue'))
@@ -40,11 +42,32 @@ const reports=ref<ReportIndex[]>([]), selectedDate=ref(''), version=ref(''), det
 const search=ref(''),results=ref<Stock[]>([]),stockEntries=ref<StockEntry[]>([]),activeStock=ref<Stock|null>(null)
 const logs=ref<unknown[]>([]), calendar=ref<unknown[]>([]), year=ref(beijingToday().slice(0,4))
 const historyRows=ref<ReportIndex[]>([]),historyPage=ref(0),historyMore=ref(false),historyBusy=ref(false)
-const historyStart=ref(''),historyEnd=ref(''),historySize=50,today=beijingToday()
+const historyStart=ref(''),historyEnd=ref(''),historySize=50,today=ref(beijingToday())
 const stockPage=ref(0),stockMore=ref(false),stockBusy=ref(false),stockSize=30
 const reportBusy=ref(false),searchBusy=ref(false),searchDone=ref(false)
+const serviceVersion=ref(''),versionUnavailable=ref(false)
+const mismatch=computed(()=>serviceVersion.value && serviceVersion.value!==webVersion)
+let probeId=0
+async function checkVersion(){
+  if(!logged.value)return
+  const seq=++probeId
+  try{
+    const data=await api<{version:string}>('/runtime')
+    if(seq!==probeId)return
+    serviceVersion.value=data.version
+    versionUnavailable.value=!data.version
+  }catch{if(seq===probeId)versionUnavailable.value=true}
+}
+function onVisible(){
+  if(document.visibilityState!=='visible'||!logged.value)return
+  today.value=beijingToday()
+  void checkVersion()
+  void refreshIndex()
+}
+function reloadPage(){window.location.reload()}
 let systemRequest=0,reportRequest=0,stockRequest=0,historyRequest=0,searchRequest=0,sessionEpoch=0
 function clearSession(){
+  probeId++;indexRequest++;serviceVersion.value='';versionUnavailable.value=false
   selectedSession.value='post_market';dayRows.value=[];historySession.value='all';logSession.value='';logTest.value=''
   advanceApiSession();sessionEpoch++;reportRequest++;stockRequest++;historyRequest++;searchRequest++
   logged.value=false;detail.value=null;reports.value=[];historyRows.value=[];historyPage.value=0;historyMore.value=false;historyBusy.value=false;historyStart.value='';historyEnd.value=''
@@ -54,8 +77,8 @@ function clearSession(){
 }
 function sessionExpired(){if(logged.value){clearSession();error.value='登录已失效，请重新登录。'}}
 const r=computed(()=>detail.value?.report)
-const indices=computed(()=>dailySeries(r.value,'market_indices'))
-const sectors=computed(()=>dailySeries(r.value,'sector_rankings'))
+const indices=computed(()=>dailySeries(r.value,'market_indices',detail.value?.quality))
+const sectors=computed(()=>dailySeries(r.value,'sector_rankings',detail.value?.quality))
 const currentTitle=computed(()=>nav.flatMap(x=>x.items).find(x=>x.id===menu.value)?.label||'市场总览')
 const summary=computed(()=>{
   const value=r.value?.market_summary
@@ -70,9 +93,12 @@ const headlineMetrics=computed(()=>{
       : [['market_indices','已归档指数'],['portfolio_snapshot','已归档持仓'],['tomorrow_watchlist','明日观察条目']]
   return cards.map(([key,title])=>{
     const values=r.value?.[key]
-    const needsVerification=['market_indices','sector_rankings','portfolio_snapshot'].includes(key)
-    const available=verified(key)||(!needsVerification&&['partial','unverified'].includes(r.value?.data_quality[key]?.status||''))
-    return {title,count:available&&Array.isArray(values)?values.length:'—'}
+    const status=r.value?.data_quality[key]?.status
+    const stats=key==='market_indices'||key==='sector_rankings'?detail.value?.quality.statistics[key]:undefined
+    const count=Array.isArray(values)&&values.length?values.length:verified(key)?0:'—'
+    const hint=stats?'可统计 '+stats.usable+' / '+stats.total:qualityLabels[status||'']||'未核实'
+    const confirmed=selectedSession.value==='intraday'&&stats
+    return {title,count:confirmed?stats.usable:count,hint}
   })
 })
 const highlights=computed(()=>({
@@ -82,7 +108,7 @@ const highlights=computed(()=>({
 })[selectedSession.value])
 const showCharts=computed(()=>selectedSession.value==='post_market'||['market_indices','sector_rankings'].some(key=>{
   const rows=r.value?.[key]
-  return verified(key)&&Array.isArray(rows)&&rows.length>0
+  return Array.isArray(rows)&&rows.length>0
 }))
 function sectionTitle(key:string) {
   if(selectedSession.value!=='post_market'){
@@ -96,8 +122,35 @@ function fail(e:unknown){
   if(e instanceof ApiError&&e.status===401){if(logged.value)clearSession();error.value='登录已失效，请重新登录。';return}
   error.value=e instanceof Error?e.message:'操作失败'
 }
+let indexRequest=0
+const indexError=ref(false)
+async function refreshIndex(){
+  const seq=++indexRequest
+  try{
+    const data=await api<ReportIndex[]>('/reports?limit=200&report_type=all')
+    if(seq!==indexRequest||!logged.value)return
+    indexError.value=false
+    reports.value=data.filter((row,i)=>!i||row.trade_date!==data[i-1].trade_date)
+  }catch{if(seq===indexRequest)indexError.value=true}
+}
+async function goLatest(){
+  const seq=++reportRequest
+  reportBusy.value=true
+  try {
+    await refreshIndex()
+    if(seq!==reportRequest||!logged.value)return
+    if(indexError.value){error.value='最新报告查询失败，请重试。';return}
+    const latest=reports.value[0]
+    if(!latest){error.value='暂无正式报告。';return}
+    selectedDate.value=latest.trade_date
+    selectedSession.value=latest.report_type
+    version.value=''
+    await loadDetail()
+  }finally{if(seq===reportRequest)reportBusy.value=false}
+}
 async function loadReports(preferred?:string, preferredVersion?:string, preferredSession?:MarketSession){
   const seq=++reportRequest
+  indexRequest++;indexError.value=false
   const data=await api<ReportIndex[]>('/reports?limit=200&report_type=all')
   if(seq!==reportRequest||!logged.value)return
   reports.value=data.filter((row,i)=>!i||row.trade_date!==data[i-1].trade_date)
@@ -140,6 +193,7 @@ function openReport(day:string, v?:number, session:MarketSession='post_market'){
   void loadDetail()
 }
 function loadLinkedReport(){
+  void checkVersion()
   const q=new URLSearchParams(location.search)
   if(q.get('test')==='1'){
     menu.value='test'
@@ -268,6 +322,7 @@ function exportReport(){
 onMounted(async()=>{
   window.addEventListener('financedesk:unauthorized',sessionExpired)
   window.addEventListener('keydown',closeMobileNav)
+  document.addEventListener('visibilitychange',onVisible)
   try{
     const st=await api<{initialized:boolean;require_setup_token:boolean;site_name?:string;detected_origin?:string}>('/setup/status')
     if(st.site_name){siteName.value=st.site_name;document.title=st.site_name}
@@ -285,7 +340,7 @@ onMounted(async()=>{
   catch(e){if(!(e instanceof ApiError&&e.status===401))fail(e)}
   finally{checking.value=false}
 })
-onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessionExpired);window.removeEventListener('keydown',closeMobileNav)})
+onBeforeUnmount(()=>{document.removeEventListener('visibilitychange',onVisible);window.removeEventListener('financedesk:unauthorized',sessionExpired);window.removeEventListener('keydown',closeMobileNav)})
 </script>
 <template>
 <n-config-provider :theme="dark?darkTheme:null"><n-global-style/>
@@ -304,7 +359,7 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
     <aside id="main-navigation" aria-label="主要导航" :class="{open:mobileNav}">
       <div class="brand"><span class="brand-mark">FD</span><div><strong>{{siteName}}</strong><small>个人投研工作台</small></div></div>
       <nav v-for="group in nav" :key="group.group"><h4>{{group.group}}</h4><button v-for="item in group.items" :key="item.id" :class="{active:menu===item.id}" :aria-current="menu===item.id?'page':undefined" @click="navigate(item.id)">{{item.label}}</button></nav>
-      <div class="aside-note">本地归档 · 非实时行情</div>
+      <div class="aside-note">v{{webVersion}} · 本地归档 · 非实时行情</div>
     </aside>
     <button v-if="mobileNav" class="overlay" aria-label="关闭导航" @click="mobileNav=false"></button>
     <main>
@@ -317,16 +372,24 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
       <section class="content">
         <div class="heading"><div><p class="eyebrow">FINANCEDESK / RESEARCH ARCHIVE</p><h1>{{currentTitle}}</h1></div><n-tag size="small">历史归档</n-tag></div>
         <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert>
+        <n-alert v-if="mismatch||versionUnavailable" type="warning" class="panel">
+          {{versionUnavailable?'未能核对服务版本，请确认后端可用及部署版本。':'网页 v'+webVersion+' 与服务 v'+serviceVersion+' 不一致。请保存编辑内容后重新加载。'}}
+          <n-button size="tiny" @click="checkVersion">重新核对</n-button>
+          <n-button size="tiny" @click="reloadPage">重新加载</n-button>
+        </n-alert>
         <n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
         <template v-if="!['stock','system','trades','verification','period','backtest','monitor','history','test'].includes(menu)">
         <SessionTabs :active="selectedSession" :rows="dayRows" :busy="reportBusy" @select="selectSession"/>
         <div class="datebar">
           <label>报告日期 <select v-model="selectedDate" @change="chooseDate"><option v-if="!reports.length" value="">暂无日报</option><option v-if="selectedDate&&!reports.some(x=>x.trade_date===selectedDate)" :value="selectedDate">{{selectedDate}}</option><option v-for="d in reports" :key="d.trade_date" :value="d.trade_date">{{d.trade_date}}</option></select></label>
-          <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新最新版本</n-button>
+          <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新当日版本</n-button>
+          <n-button size="small" type="primary" secondary :disabled="reportBusy" @click="goLatest">查看最新报告</n-button>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
           <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:siteTimezone})}} ({{siteTimezone}})</span>
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
         </div>
+        <p v-if="indexError" class="muted">日期列表更新失败，可点击「查看最新报告」重试。</p>
+        <p v-else-if="reports[0] && (reports[0].trade_date>selectedDate || (reports[0].trade_date===selectedDate && reports[0].report_type===selectedSession && detail && reports[0].latest_version>detail.version))" class="muted">当前为历史版本。最新报告为 {{reports[0].trade_date}} · {{sessionTitle(reports[0].report_type)}} V{{reports[0].latest_version}}。</p>
         <p v-if="menu!=='home'&&!detail&&!reportBusy&&selectedDate&&!error" class="muted">{{selectedDate}} · {{session.title}} 尚未归档</p>
         </template>
         <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
@@ -337,13 +400,13 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
             <section class="hero"><div class="eyebrow">{{session.title}} · 核心结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · 北京时间 {{new Date(r.generated_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}} 生成 · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
             <div class="metrics">
               <div v-for="card in headlineMetrics" :key="card.title">
-                <span>{{card.title}}</span><strong>{{card.count}}</strong>
+                <span>{{card.title}}</span><strong>{{card.count}}</strong><small class="muted">{{card.hint}}</small>
               </div>
             </div>
             <MarketOverview :key="r.trade_date+selectedSession+version" :indices="indices" :sectors="sectors"/>
             <div v-if="showCharts" class="charts">
-              <MarketChart :data="indices" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
-              <MarketChart :data="sectors" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
+              <MarketChart :data="indices" section="market_indices" :quality="detail?.quality" title="指数涨跌幅" :dark="dark" :verified="verified('market_indices')"/>
+              <MarketChart :data="sectors" section="sector_rankings" :quality="detail?.quality" title="板块涨跌幅" :dark="dark" :verified="verified('sector_rankings')"/>
             </div>
             <SectionPanel v-for="key in highlights" :key="key" :title="sectionTitle(key)" :data="r[key]" :quality="r.data_quality[key]" @stock="openStock"/>
           </template>
@@ -351,7 +414,9 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <template v-else-if="menu==='history'"><n-card title="历史日报" class="panel">
           <form class="history-tools" @submit.prevent="loadHistory(true)"><label>报告时段 <select class="archive-date" v-model="historySession" @change="loadHistory(true)"><option value="all">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label><label>开始日期 <input class="archive-date" type="date" v-model="historyStart" :max="today"></label><label>结束日期 <input class="archive-date" type="date" v-model="historyEnd" :max="today"></label><n-button size="small" attr-type="submit" :loading="historyBusy">筛选</n-button><n-button size="small" @click="resetHistory">全部日期</n-button></form>
           <div class="table-scroll"><table><thead><tr><th>交易日</th><th>报告时段</th><th>最新版本</th><th>操作</th></tr></thead><tbody><tr v-for="item in historyRows" :key="item.trade_date+item.report_type"><td>{{item.trade_date}}</td><td>{{sessionTitle(item.report_type)}}</td><td>V{{item.latest_version}}</td><td><n-button size="tiny" @click="openReport(item.trade_date,undefined,item.report_type)">查看日报</n-button></td></tr></tbody></table></div><div v-if="!historyRows.length" class="empty">{{historyBusy?'正在查询':error?'查询失败，请重新筛选':'没有符合条件的历史报告'}}</div>
-          <div class="pager"><n-button size="small" :disabled="historyPage===0||historyBusy" @click="historyPage--;loadHistory()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||historyBusy" @click="historyPage++;loadHistory()">下一页</n-button></div><p class="muted small">每页 50 份日报，可按日期查询全部历史归档。</p></n-card></template>
+          <div class="pager"><n-button size="small" :disabled="historyPage===0||historyBusy" @click="historyPage--;loadHistory()">上一页</n-button><span>第 {{historyPage+1}} 页</span><n-button size="small" :disabled="!historyMore||historyBusy" @click="historyPage++;loadHistory()">下一页</n-button></div><p class="muted small">每页 50 份日报，可按日期查询全部历史归档。</p></n-card>
+          <RecheckPanel :start-date="historyStart" :end-date="historyEnd" :report-type="historySession" @open="openReport"/>
+        </template>
         <template v-else-if="menu==='stock'"><n-card class="panel" title="查询已归档个股"><p class="muted">按名称或代码查找已归档证券，也可用六位代码查找已补充日线。</p><div v-if="searchBusy" class="empty">正在查询…</div><div v-else-if="searchDone&&!results.length" class="empty">没有符合条件的已归档股票</div><div class="stock-results"><n-button v-for="s in results" :key="s.market+s.code+s.name" @click="openStock(s.market,s.code,s.name)">{{s.name||s.code}} · {{s.market}}{{s.code}}</n-button></div></n-card><CandlePanel v-if="activeStock" :stock="activeStock" :dark="dark"/><n-card v-if="activeStock" class="panel" :title="activeStock.name||activeStock.market+activeStock.code"><p class="muted">最新有效报告中的历史记录 · 每页 30 条</p><div v-if="!stockEntries.length" class="empty">{{stockBusy?'正在查询':'暂无归档记录'}}</div><SectionPanel v-for="(entry,i) in stockEntries" :key="i" :title="entry.trade_date+' · '+sessionTitle(entry.report_type)+' · '+(labels[entry.section]||entry.section)+' · V'+entry.version" :data="[entry.data]" :quality="entry.quality"/><div class="pager"><n-button size="small" :disabled="stockPage===0||stockBusy" @click="stockPage--;loadStockPage()">上一页</n-button><span>第 {{stockPage+1}} 页</span><n-button size="small" :disabled="!stockMore||stockBusy" @click="stockPage++;loadStockPage()">下一页</n-button></div></n-card></template>
         <template v-else-if="menu==='watch'"><SectionPanel v-if="r" title="所选日报的明日观察" :data="r.tomorrow_watchlist" :quality="r.data_quality.tomorrow_watchlist" @stock="openStock"/><ObservationPanel :key="selectedSession" :session="selectedSession" :fixed-date="selectedDate" @stock="openStock" @report="openReport" @history="navigate('verification')"/></template>
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
@@ -359,7 +424,14 @@ onBeforeUnmount(()=>{window.removeEventListener('financedesk:unauthorized',sessi
         <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
         <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
-        <template v-else-if="menu==='monitor'"><MonitorPanel/></template>
+        <template v-else-if="menu==='monitor'">
+          <n-card title="部署诊断" class="panel" size="small">
+            <template #header-extra><n-button size="small" @click="checkVersion">重新核对</n-button></template>
+            网页 v{{webVersion}} · 后端 {{versionUnavailable?'未能读取':serviceVersion?'v'+serviceVersion:'检查中'}}
+            <p class="muted small">{{mismatch?'若重新加载后仍不一致，请核对运行中的容器版本，并检查代理的首页缓存。':versionUnavailable?'请检查容器与反向代理。':'此处对照当前页面与运行中的服务，不访问外部更新源。'}}</p>
+            <n-button size="small" @click="systemTab='notify';navigate('system')">查看 Server酱 订阅与投递状态</n-button>
+          </n-card><MonitorPanel/>
+        </template>
         <template v-else-if="menu==='system'">
           <div class="system-tabs">
             <n-button size="small" :type="systemTab==='general'?'primary':'default'" @click="systemTab='general'">基础设置</n-button>

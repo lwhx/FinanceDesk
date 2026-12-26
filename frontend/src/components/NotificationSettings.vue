@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 import { sessions } from '../marketSessions'
 
 const EVENT_LABELS: Record<string, string> = {
@@ -51,6 +51,7 @@ const tgChatId = ref('')
 const clearTelegram = ref(false)
 
 const monitorData = ref<MonitorStatus | null>(null)
+const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
 const saved = ref('')
 const saving = ref(false)
@@ -87,6 +88,7 @@ async function load() {
       api<NotifyForm>('/settings/notifications'),
       api<MonitorStatus>('/monitor'),
     ])
+    if(!Array.isArray(cfg.report_sessions)) throw new Error('后端尚不支持报告订阅。请核对系统健康页中的版本，升级后重新加载。')
     form.value = cfg
     saved.value = JSON.stringify(cfg)
     loaded.value = true
@@ -268,6 +270,12 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
 
       <section class="subscriptions">
         <strong>报告发布通知 · 仅 Server酱</strong>
+        <div v-if="monitorData" class="summary-live">
+          <b>当前生效</b> · {{reportReadiness(monitorData)}}
+          <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>
+          <p v-if="lastReport">最近一条报告通知 · {{noticeType(lastReport)}} · {{stateLabels[lastReport.status]}}</p>
+          <p v-else>最近 50 条记录中没有报告通知。上线前的历史报告和重复提交不会自动补发。</p>
+        </div>
         <div class="events-grid">
           <label v-for="s in sessions" :key="s.id" class="event-check">
             <input type="checkbox" v-model="form.report_sessions" :value="s.id" />
@@ -288,7 +296,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         <div class="events-grid">
           <label v-for="(label, key) in EVENT_LABELS" :key="key" class="event-check" :class="{inactive: !monitorData?.rules[key]}">
             <input type="checkbox" :checked="form.events.includes(key)" @change="toggleEvent(key, ($event.target as HTMLInputElement).checked)" />
-            <span>{{ label }}</span>
+            <span>{{ label }}<small v-if="form.events.includes(key)&&monitorData&&(!monitorData.enabled||!monitorData.rules[key])">（检查未开启）</small></span>
           </label>
         </div>
       </div>
@@ -314,7 +322,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
             <td data-label="状态"><n-tag size="small" :type="r.status === 'accepted' ? 'success' : r.status === 'failed' ? 'error' : 'default'">{{ stateLabels[r.status] || r.status }}</n-tag></td>
             <td data-label="尝试次数">{{ r.attempts }}</td>
             <td data-label="结果">{{ r.last_error ? errorLabel(r.last_error) : '—' }}
-              <div v-if="r.status==='pending'" class="muted small">不早于 {{ stamp(r.next_attempt,monitorData.timezone) }}</div>
+              <div v-if="r.status==='pending'" class="muted small">{{ pendingLabel(r,monitorData) }}</div>
             </td>
           </tr>
         </tbody>
@@ -325,6 +333,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
 </template>
 
 <style scoped>
+.summary-live { padding:12px;border-left:3px solid var(--accent);line-height:1.8;font-size:13px;overflow-wrap:anywhere }
 .subscriptions { border-block: 1px solid var(--border); display:grid; gap:10px; padding:16px 0 }
 .subscriptions p,.field p { margin:0; line-height:1.6 }
 .usage { margin:0 0 8px; font-size:13px; font-variant-numeric:tabular-nums }

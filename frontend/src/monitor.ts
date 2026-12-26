@@ -7,10 +7,11 @@ export interface Incident {
 export interface Notice {
   id:number;channel:string;kind:string;status:string;created_at:number;attempts:number;
   trade_date?:string;report_type?:string;version?:number
-  next_attempt:number;last_error:string|null;finished_at:number|null
+  next_attempt:number;eligible_at?:number;expires_at?:number;last_error:string|null;finished_at:number|null
 }
-export interface Channel {state:string;attempts_today:number;daily_limit:number;test_pending:boolean;test_available_at:number|null}
+export interface Channel {resets_at?:number;state:string;attempts_today:number;daily_limit:number;test_pending:boolean;test_available_at:number|null}
 export interface MonitorStatus {
+  report_sessions?:string[];report_updates?:boolean;
   enabled:boolean;notify_enabled:boolean;worker_running:boolean;config_error:string|null;report_deadline:string;timezone:string;
   disk_used_threshold_pct:number;min_free_mib:number;last_check:number|null;last_error:string|null;
   disk:{total_bytes:number;free_bytes:number;used_pct:number|null}|null;database:string;
@@ -70,3 +71,23 @@ export function testBlock(data:MonitorStatus|null, key:string) {
 }
 export function stamp(value:number|null,tz='Asia/Shanghai'){return value===null?'—':new Date(value*1000).toLocaleString('zh-CN',{timeZone:tz||'Asia/Shanghai',hour12:false})}
 export function bytes(value:number|undefined){if(value===undefined)return '—';return value>=1073741824?(value/1073741824).toFixed(2)+' GiB':(value/1048576).toFixed(1)+' MiB'}
+
+export function pendingLabel(r:Notice, data:MonitorStatus) {
+  const channel=data.channels[r.channel]
+  const when=r.eligible_at??r.next_attempt
+  if(r.expires_at && when>=r.expires_at)
+    return '有效期内没有可用的重试窗口，将于 '+stamp(r.expires_at,data.timezone)+' 到期'
+  const capped=channel && channel.attempts_today>=channel.daily_limit
+  return (capped?'本地额度已用完，':'')+'不早于 '+stamp(when,data.timezone)
+}
+
+export function reportReadiness(data:MonitorStatus) {
+  const c=data.channels.serverchan
+  if (!data.notify_enabled) return '外发通知已关闭'
+  if (!c || c.state!=='configured') return '缺少有效的 Server酱 凭据'
+  if (!data.report_sessions?.length) return '未订阅报告时段，告警和测试不代表收到日报'
+  if (!data.worker_running) return '后台通知服务未运行'
+  if (c.attempts_today>=c.daily_limit)
+    return '本地请求额度已用完'+(c.resets_at?'，重置时间 '+stamp(c.resets_at,data.timezone):'')
+  return '已满足报告推送的本地配置条件'
+}

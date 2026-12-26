@@ -528,16 +528,24 @@ class Monitor:
                     row.update(report_ref(reference))
             channels={}
             ts=int(now.timestamp())
+            reset_at=day_start(now+timedelta(days=1))
             for k in CHANNELS:
                 last_test=conn.execute(select(batches.c.created_at,batches.c.status).where(
                     batches.c.channel==k,batches.c.kind=="test").order_by(batches.c.id.desc()).limit(1)).first()
                 channels[k]={"state":channel_states[k],"attempts_today":self.used_today(conn,k,now),
-                    "daily_limit":cfg.daily_limit,
+                    "daily_limit":cfg.daily_limit,"resets_at":reset_at,
                     "test_pending":bool(last_test and last_test.status in ("pending","sending")),
                     "test_available_at":last_test.created_at+300 if last_test and last_test.created_at+300>ts else None}
             latest = {name:conn.scalar(select(func.max(reports.c.trade_date)).where(
                 reports.c.report_type == storage_key(name))) for name in SESSIONS}
+        for row in notification_rows:
+            if row["status"] == "pending":
+                channel = channels.get(row["channel"])
+                blocked = channel and channel["attempts_today"] >= channel["daily_limit"]
+                row["eligible_at"] = max(row["next_attempt"], reset_at if blocked else ts)
+                row["expires_at"] = row["created_at"] + QUEUE_TTL
         return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
+                "report_sessions":list(cfg.report_sessions),"report_updates":cfg.report_updates,
                 "worker_running":bool(self.thread and self.thread.is_alive()),
                 "pre_market_deadline":cfg.pre_market_deadline.strftime("%H:%M"),
                 "intraday_deadline":cfg.intraday_deadline.strftime("%H:%M"),
