@@ -111,7 +111,7 @@ def build_mcp_gateway(ctx):
     )
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
-    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False,
+    async def publish_daily_report(report: DailyReport, dry_run: StrictBool = False, require_clean: StrictBool = False,
                                    min_completeness: Percent = 0, min_verified: Percent = 0,
                                    min_indices: Percent = 0, min_sectors: Percent = 0,
                                    min_closes: Percent = 0) -> dict:

@@ -58,7 +58,7 @@ onBeforeUnmount(()=>{sequence++})
       <details :open="!home||nOK!==summary.checks.length">
         <summary>查看检查范围</summary>
         <div class="line"><span v-for="c in summary.checks" :key="c.title" :class="{issue:!c.ok}">{{c.title}} · {{c.ok?'通过':'待核对'}}</span></div>
-        <p class="muted small">核对版本、数据库迁移、完整工具目录与权限声明、服务端当天三时段及最新一份复检摘要。客户端授权、外部定时任务、消息实际送达及异机恢复需另行验证。</p>
+        <p class="muted small">核对版本、数据库迁移、完整工具目录与权限声明、服务端近 7 天共 21 个时段及最新一份复检摘要。客户端授权、外部定时任务、消息实际送达及异机恢复需另行验证。</p>
       </details>
       <div v-if="home && summary.todo.length">
         <div class="line task">

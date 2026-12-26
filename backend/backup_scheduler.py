@@ -1,5 +1,7 @@
 """单工作线程、支持动态配置热重载与重启恢复的每日 WebDAV 备份调度器。"""
 import os
+import sqlite3
+from sqlalchemy.exc import OperationalError
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -68,6 +70,7 @@ class BackupManager:
         self.guard = Lock()
         self._queued_revision = None
         self.manual_cancelled_at = None
+        self.manual_error = None
         self.waiting_for_lock = False
         self.running = False
         self.thread = None
@@ -156,6 +159,7 @@ class BackupManager:
                 return False, "backup_busy"
             self._queued_revision = cfg.revision
             self.manual_cancelled_at = None
+            self.manual_error = None
         self.wake.set()
         return True, None
 
@@ -163,6 +167,7 @@ class BackupManager:
         with self.guard:
             queued, running = self._queued_revision is not None, self.running
             cancelled_at = self.manual_cancelled_at
+            manual_error = self.manual_error
             waiting_for_lock = self.waiting_for_lock
             enabled, cfg, config_error, tz_name = self.enabled, self.config, self.config_error, self.tz_name
         with self.engine.connect() as conn:
@@ -183,6 +188,7 @@ class BackupManager:
             "queued": queued,
             "waiting_for_lock": waiting_for_lock,
             "manual_cancelled_at": cancelled_at,
+            "manual_error": manual_error,
             "running": running or any(r["status"] == "running" for r in rows),
             "runs": rows,
         }
@@ -245,7 +251,13 @@ class BackupManager:
         started = int(time.time())
         today = datetime.now(tz).date().isoformat()
         with self.engine.begin() as conn:
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            # Only retry before the claim. Never repeat a possibly completed upload.
+            try:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            except OperationalError as exc:
+                if (getattr(exc.orig, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    return {"status": "busy", "error_code": "database_busy"}
+                raise
             if self.settings_store is not None and backup_revision(conn) != cfg.revision:
                 return {"status": "skipped"}
             cutoff = backup_target_after(conn) if self.settings_store is not None else 0
@@ -286,6 +298,8 @@ class BackupManager:
                     # a second request. Never rebind to a replacement target.
                     self._queued_revision = revision
                     self.waiting_for_lock = True
+                elif outcome is None:
+                    self.manual_error = "manual_result_unknown"
                 elif outcome in ("busy", "skipped"):
                     self.manual_cancelled_at = int(time.time())
         return True

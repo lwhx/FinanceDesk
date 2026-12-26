@@ -1,0 +1,66 @@
+import contract from './publicationTypes.json' with { type:'json' }
+import { publicationFields } from './mcpScopes.ts'
+
+type Node=Record<string,unknown>
+function object(value:unknown):value is Node {
+  return !!value && typeof value==='object' && !Array.isArray(value)
+}
+
+// Read the tool schema locally. Do not dereference URLs or echo arbitrary pasted values.
+export function diagnoseSchema(input:string) {
+  if (!input.trim()) return []
+  try {
+    if (input.length>131072) throw Error()
+    const source:unknown=JSON.parse(input)
+    if (!object(source)) throw Error()
+    const root=source.inputSchema ?? source
+    if (!object(root) || !object(root.properties) || !root.properties.report) throw Error()
+    const paths=new Map<string,string>()
+    const notes:string[]=[]
+    let visited=0
+    function visit(node:unknown,path:string,required=false,depth=0):void {
+      if (!object(node) || !object(root) || depth>12 || ++visited>512) throw Error()
+      if ('$ref' in node) {
+        const name=typeof node.$ref==='string' && /^#\/\$defs\/(\w+)$/.exec(node.$ref)?.[1]
+        if (!name || !object(root.$defs) || !Object.hasOwn(root.$defs,name)) throw Error()
+        const target=root.$defs[name]
+        if (name==='JsonValue' && object(target) && !Object.keys(target).length) {
+          paths.set(path,'json')
+          return
+        }
+        visit(target,path,required,depth+1)
+        return
+      }
+      const kinds=(Array.isArray(node.anyOf)?node.anyOf:[node]).map(t=>object(t)?t.type:'?').sort().join('|')
+      if (path) paths.set(path,kinds+(node.format?':'+node.format:'')+(required?'!':''))
+      if (path==='report.report_type') {
+        const values=node.enum
+        if (!Array.isArray(values) || values.length!==4 ||
+            !['daily_market','pre_market','intraday','post_market'].every(t=>values.includes(t)))
+          notes.push('时段不完整，请刷新目录。旧式 daily_market 仅兼容盘后。')
+      }
+      if (path.startsWith('min_') && !path.includes('.') && (node.minimum!==0 || node.maximum!==100))
+        notes.push('质量门槛应为 0 至 100 的整数。')
+      if (object(node.properties)) {
+        for (const [key,value] of Object.entries(node.properties)) {
+          if (!/^[a-z][a-z0-9_]*$/.test(key)) throw Error()
+          visit(value,path?path+'.'+key:key,Array.isArray(node.required)&&node.required.includes(key),depth+1)
+        }
+      }
+      if (node.items) visit(node.items,path+'[]',false,depth+1)
+      if (object(node.additionalProperties)) visit(node.additionalProperties,path+'.*',false,depth+1)
+    }
+    visit(root,'')
+    if (!paths.has('dry_run') || !paths.has('report.is_test'))
+      notes.unshift('检测到旧版或不完整的客户端目录。请暂停试投，刷新工具列表后再核对。')
+    const missing=Object.keys(contract).filter(k=>!paths.has(k))
+    const mismatch=Object.entries(contract).filter(([k,t])=>paths.has(k)&&paths.get(k)!==t).map(([k])=>k)
+    if (missing.length) notes.push('缺少 '+missing.join('、'))
+    if (mismatch.length) notes.push('类型、格式或必填标记不匹配 · '+mismatch.join('、'))
+    if ([...paths.keys()].some(k=>!Object.hasOwn(contract,k))) notes.push('存在本版未声明的参数或字段。')
+    if (publicationFields.some(k=>!paths.has('report.'+k))) notes.push('报告子字段不完整。')
+    return [...new Set(notes)]
+  } catch {
+    return ['无法解析。请只粘贴 publish_daily_report 的 inputSchema JSON，引用须使用本地 $defs。']
+  }
+}

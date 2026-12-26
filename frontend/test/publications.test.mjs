@@ -305,3 +305,15 @@ test('发布复核按指标展示排除字段和零可用建议，区分无样�
   const empty={total:0,usable:0,minimum:0,met:true}
   assert.deepEqual(archiveGroups({rows:{market_indices:empty,sector_rankings:empty,closes:empty}}),[])
 })
+
+test('缺报检查开启且无投递证据时提醒核对外部任务，不把聊天交付推断为发布',()=>{
+  const ids=['pre_market','intraday','post_market']
+  const center={today:gap.trade_date,plans:Object.fromEntries(ids.map(id=>[id,{enabled:true,start_date:null}])),
+    report_sessions:[],rows:[{...gap,monitor_enabled:true}],diagnostics:{intraday:{running:false,mcp:null,appointment_at:null}}}
+  const check=()=>publicationChecks(center).find(s=>s.id==='intraday').deliveryHint
+  assert.match(check(),/聊天/)
+  center.diagnostics.intraday.running=true
+  assert.equal(check(),'')
+  center.diagnostics.intraday={mcp:{first_day:gap.trade_date}}
+  assert.equal(check(),'')
+})

@@ -489,7 +489,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <KeepAlive :key="marketEpoch">
           <RecheckPanel @changed="centerChanged" v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
-        <MarketTasks v-if="menu==='governance'" @import="openCalendar()"/>
+        <MarketTasks v-if="menu==='governance'" :positions="r?.portfolio_snapshot" :report-date="r?.trade_date" @import="openCalendar()"/>
         <MarketGaps v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>
         <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
         <template v-if="menu==='test'"><TestArchive @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
@@ -516,7 +516,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
         <template v-else-if="menu==='trades'"><TradeJournal :opening-date="openingDate" @stock="openStock"/></template>
-        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :key="marketEpoch" :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades',$event)"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
+        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :market-epoch="marketEpoch" :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades',$event)"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='publications'">
           <div v-if="backfill" ref="fillPanel">
             <n-card class="panel" :title="'补报 · '+backfill.day+' '+sessionTitle(backfill.session)">

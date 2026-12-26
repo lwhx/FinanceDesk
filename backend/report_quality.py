@@ -113,7 +113,7 @@ def preflight(stats, targets=None):
         if section not in stats:
             continue
         usable, total = stats[section]["usable"], stats[section]["total"]
-        rates[section] = round(100 * usable / total, 2) if total else None
+        rates[section] = 100 * usable / total if total else None
         reason = targets["rows"][section]["reason"] if targets else None
         if reason in TARGET_GUIDANCE:
             guidance[section] = TARGET_GUIDANCE[reason]
@@ -237,6 +237,8 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
     if session != "post_market" and payload["stock_daily"]:
         evidence = RowEvidence(payload, "stock_daily", day, saved_at=saved_at)
         for index, row in enumerate(payload["stock_daily"]):
+            if evidence.invalid_quote_refs(row):
+                flag("stock_daily", index, "unverified_source")
             if evidence.early_quote_time_invalid(row):
                 flag("stock_daily", index, "invalid_source_time")
     if session == "post_market":

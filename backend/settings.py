@@ -676,6 +676,11 @@ class SettingsStore:
             updates["system.web_origin"] = validate_origin(web_origin)
         if updates:
             with self.engine.begin() as conn:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                if "system.timezone" in updates:
+                    current = self.read_snapshot(conn)
+                    if current.backup.enabled and current.general.timezone != updates["system.timezone"]:
+                        updates["backup.activated"] = True
                 self._upsert_entries(conn, updates)
             snap = self.reload()
             self._notify("system", snap)

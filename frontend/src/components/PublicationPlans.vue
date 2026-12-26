@@ -121,6 +121,7 @@ async function next() {
         </dl>
         <div v-if="s.activity" class="evidence small">
           <strong>任务与归档对照</strong>
+          <p v-if="s.deliveryHint" class="attention">{{s.deliveryHint}}</p>
           <p>所选期间缺报 {{s.gaps.missing}} · 待核对 {{s.gaps.unconfirmed}}</p>
           <p>站内预约 · {{s.activity.running ? '执行中' : s.activity.appointment_at!=null ? '下次尝试 '+stamp(s.activity.appointment_at,data.timezone) : '无进行中的预约'}}</p>
           <p v-if="s.activity.mcp">最近 MCP 入库 · {{s.activity.mcp.trade_date}} V{{s.activity.mcp.version}}<br>{{stamp(s.activity.mcp.at,data.timezone)}}<br><span class="muted" v-if="revision==='initial'">首次入库报告日 {{s.activity.mcp.first_day}}</span></p>

@@ -30,3 +30,8 @@ export function archiveJson(value:unknown, indent?:number):string {
   },indent)
   return indexed.replace(token,t=>t[0]==='"'?t:values[Number(t)])
 }
+
+// Vue's default object interpolation cannot serialize nested bigints.
+export function conflictValue(value:unknown) {
+  return value!==null && typeof value==='object' ? archiveJson(value) : String(value)
+}

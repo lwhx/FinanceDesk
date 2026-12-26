@@ -295,6 +295,16 @@ export function sitePlan(day:string, planned:string, timeZone='Asia/Shanghai') {
 
 // All three sessions are checked against the current site date even when browsing history.
 // An enabled plan is a local expectation, never evidence that an external job is running.
+export function publicationFailures(rows:Slot[]) {
+  const timeout=(row:Slot)=>row.delivery?.status==='expired' && row.delivery.last_error==='queue_expired'
+  return {
+    failed:rows.filter(row=>row.delivery?.status==='failed').length,
+    expired:rows.filter(timeout).length,
+    appointments:rows.filter(row=>!row.version && row.schedule_failed).length,
+    rejected:rows.filter(row=>!row.version && row.state==='rejected' && !row.schedule_failed).length,
+  }
+}
+
 export function publicationChecks(data:PublicationData) {
   return sessions.map(session=>{
     const id = session.id
@@ -319,7 +329,12 @@ export function publicationChecks(data:PublicationData) {
       else if (!data.alert_channels?.length) issues.push('缺报告警无可用通道')
     }
     if (data.worker_running===false && (subscribed || row?.monitor_enabled)) issues.push('后台服务未运行')
-    return {...session,...settings,planned,issues,localPlan}
+    const activity=data.diagnostics?.[id]
+    const deliveryHint=row?.monitor_enabled && activity && !activity.mcp && !activity.running && !activity.appointment_at
+      ? '已检查缺报，但没有 MCP 正式入库或待执行预约。若任务只在聊天中交付，请核对是否需要本站归档或调整缺报规则。'
+      : ''
+    if (deliveryHint) issues.push('外部任务交付方式待核对')
+    return {...session,...settings,planned,issues,localPlan,deliveryHint}
   })
 }
 

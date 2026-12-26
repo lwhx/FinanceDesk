@@ -12,7 +12,7 @@ import { LineChart } from 'echarts/charts'
 import { GridComponent,TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 echarts.use([LineChart,GridComponent,TooltipComponent,CanvasRenderer])
-const props=defineProps<{reportDate:string;reportVersion?:number;dark:boolean}>()
+const props=defineProps<{marketEpoch:number;reportDate:string;reportVersion?:number;dark:boolean}>()
 const emit=defineEmits<{stock:[market:string,code:string,name:string,assetType?:string];journal:[openingDate?:string]}>()
 const today=beijingToday(),asOf=ref(today),useVersion=ref(false)
 const ledger=ref<Ledger|null>(null),history=ref<Snapshot[]>([]),error=ref(''),historyError=ref(''),busy=ref(false),historyBusy=ref(false)
@@ -57,6 +57,7 @@ function render(){
   chart.resize()
 }
 watch([points,()=>props.dark],render,{flush:'post'})
+watch(()=>props.marketEpoch,()=>{void load();void loadHistory()})
 watch(asOf,()=>void loadHistory())
 watch([()=>props.reportDate,()=>props.reportVersion],()=>{if(useVersion.value)selectReport()})
 onMounted(()=>{if(chartEl.value){chart=echarts.init(chartEl.value);observer=new ResizeObserver(()=>chart?.resize());observer.observe(chartEl.value)}void load();void loadHistory()})
@@ -107,7 +108,7 @@ onBeforeUnmount(()=>{sequence++;historySequence++;observer?.disconnect();chart?.
       <div v-else class="table-scroll"><table><thead><tr><th>股票</th><th>本地数量</th><th>Dot 快照数量</th><th>差额</th><th>状态</th></tr></thead><tbody><tr v-for="p in ledger.archive_comparison.rows" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td><FinanceValue field="ledger_quantity" :value="p.ledger_quantity"/></td><td><FinanceValue field="archive_quantity" :value="p.archive_quantity"/></td><td><FinanceValue field="quantity_difference" :value="p.difference"/></td><td><n-tag size="small" :type="p.status==='matched'?'success':'warning'">{{p.status==='matched'?'一致':'有差异'}}</n-tag></td></tr></tbody></table><p v-if="!ledger.archive_comparison.rows.length" class="muted">双方均无剩余持仓。</p></div>
     </template>
   </n-card>
-  <PortfolioSync :as-of="asOf" />
+  <PortfolioSync :market-epoch="marketEpoch" :as-of="asOf" />
   <n-card title="Dot 历史持仓快照统计" class="panel">
     <template #header-extra><n-button size="small" :loading="historyBusy" @click="loadHistory">刷新</n-button></template>
     <p class="muted">截至 {{asOf||'所选日期'}} 最近 200 个归档日的最新盘后版本。数值缺失时留空。休市或日历待确认的快照只保留在表格中，不进入走势图。市值变化不代表投资收益率。</p>

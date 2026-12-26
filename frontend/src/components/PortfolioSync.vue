@@ -16,7 +16,7 @@ interface Preview {
   confirmation:string; version:number; position_count:number; identical:boolean; report_version:number|null
   changes:{symbol:string;before:Holding|null;after:Holding|null;change:'changed'|'removed'|'added'}[]
 }
-const props=defineProps<{asOf:string}>()
+const props=defineProps<{asOf:string;marketEpoch:number}>()
 const url='/portfolio/sync'
 const source=ref('ledger'), empty=ref(false), busy=ref(false), loading=ref(false)
 const current=ref<Saved>(), preview=ref<Preview>(), error=ref(''), notice=ref('')
@@ -73,6 +73,7 @@ async function loadOlder(){
 }
 async function submit(save:boolean){
   const proof=preview.value?.confirmation
+  const startedAtEpoch=props.marketEpoch
   if(busy.value || loading.value || (save && !proof))return
   const id=++requestId
   busy.value=true
@@ -80,6 +81,7 @@ async function submit(save:boolean){
   try{
     const result=await api<Preview & {status:string}>(url,{...body.value,dry_run:!save,confirmation:save?proof:undefined})
     if(id!==requestId)return
+    if(!save && startedAtEpoch!==props.marketEpoch){notice.value="行情或日历已更新，请重新预览。";return}
     if(!save){preview.value=result;return}
     empty.value=false
     await load()
@@ -90,6 +92,12 @@ async function submit(save:boolean){
 function describe(p:Holding|null){
   return p ? [p.name,p.asset_type==='etf'?'ETF':'股票',p.industry,amount(p.quantity)+(p.asset_type==='etf'?' 份':' 股'),p.average_cost_cny===null?'成本未知':'成本 '+amount(p.average_cost_cny)+' 元'].filter(Boolean).join(' · ') : '—'
 }
+watch(()=>props.marketEpoch,()=>{
+  if (preview.value) {
+    reset()
+    notice.value='行情或日历已更新。已保留草稿，请重新预览。'
+  }
+})
 watch(body,reset,{deep:true})
 watch(()=>props.asOf,()=>{empty.value=false;reset();void load()},{immediate:true})
 watch(source,()=>{empty.value=false;if(source.value==='provided'&&!draft.value.length)add()})

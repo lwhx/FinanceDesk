@@ -7,13 +7,13 @@ import { validTargets } from '../src/api.ts'
 
 import tools from '../src/mcpContract.json' with { type:'json' }
 import { labels } from '../src/sections.ts'
-const web={version:'1.1.9',revision:'a'.repeat(40)}
+const web={version:'1.1.10',revision:'a'.repeat(40)}
 const server={...web,static:web,acceptance:{schema_expected:'0018_oauth_access_scope',schema_current:true,active_by_kind:{},open_tasks:0}}
 const ids=['pre_market','intraday','post_market']
 const center={today:'2026-12-31',plans:Object.fromEntries(ids.map(id=>[id,{enabled:false,start_date:null}])),
   now:Date.parse('2026-12-31T00:00Z')/1000,timezone:'Asia/Shanghai',alert_channels:[],alert_sessions:[],future_missing:[],
-  rows:ids.map(report_type=>({trade_date:'2026-12-31',report_type,calendar:'open',state:'outside_plan',
-    planned:'09:00',deadline:'09:15',monitor_enabled:false,in_plan:false,version:null,overdue:true})),report_sessions:[]}
+  rows:Array.from({length:7},(_,i)=>ids.map(report_type=>({trade_date:'2026-12-'+(31-i),report_type,calendar:'open',state:'outside_plan',
+    planned:'09:00',deadline:'09:15',monitor_enabled:false,in_plan:false,version:null,overdue:true}))).flat(),report_sessions:[]}
 const catalog={...web,tools,publication_schema:{
   fields:publicationFields,types,
   report_types:['daily_market',...ids],test_flag:true,
@@ -119,4 +119,28 @@ test('升级验收通过时仍单独展示报告质量、缺报、后台状态�
   assert.match(check(quality,{...idle,worker_running:false})[2].note,/后台服务未运行/)
   assert.match(check(quality,idle,{...server,acceptance:{...server.acceptance,active_by_kind:{report_missing:2}}})[2].note,/未恢复告警 2 项/)
   assert.deepEqual(check(null,undefined).map(h=>h.level),['error','neutral','neutral'])
+})
+
+test('近一周时段、历史日历、异常退回与过期投递分开诊断',()=>{
+  const state=(patch={},rows=center.rows)=>{
+    const data={...center,worker_running:true,rows:[{...rows[0],...patch},...rows.slice(1)]}
+    return acceptance(web,server,{center:data,catalog,review})
+  }
+  for(const rows of [center.rows.slice(0,3),center.rows.slice(0,-1),[...center.rows.slice(0,-1),{...center.rows.at(-1),trade_date:'2026-12-01'}]]){
+    const r=state({},rows)
+    assert.equal(r.checks[4].ok,false)
+    assert.match(r.health[2].note,/不完整/)
+  }
+  const unknown=state({},center.rows.map((r,i)=>i>=18?{...r,calendar:'unknown'}:r))
+  assert.match(unknown.todo.find(t=>t.action==='calendar').title,/待补 1 天/)
+  for(const [patch,word] of [[{schedule_failed:true},'预约失败'],[{state:'rejected',overdue:false},'退回'],
+      [{version:1,delivery:{status:'expired',last_error:'queue_expired'}},'超时']]){
+    const r=state(patch)
+    assert.equal(r.health[2].level,'error')
+    assert.ok(r.health[2].note.includes(word))
+    assert.ok(r.todo.some(t=>t.title.includes(word)))
+  }
+  for(const reason of ['report_superseded','settings_changed','restored_queue']){
+    assert.equal(state({version:1,schedule_failed:true,delivery:{status:'expired',last_error:reason}}).health[2].level,'neutral')
+  }
 })

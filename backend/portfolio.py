@@ -17,6 +17,7 @@ from sqlalchemy import and_, insert, select, update
 from .db import trades, calendar, market_daily
 from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
+from .report_values import SNAPSHOT_AMOUNTS
 from .report_values import RowEvidence, closing_sources, report_volume
 
 CENT = Decimal("0.01")
@@ -526,8 +527,12 @@ def snapshot_totals(payload, day, version, *, saved_at=None):
     item={"trade_date":day,"version":version,
           "status":payload.get("data_quality",{}).get("portfolio_snapshot",{}).get("status","unverified"),
           "positions":len([q for q in quantity.values() if q>0]) if quantity is not None else None}
-    for field in ("market_value_cny","unrealized_pnl_cny","daily_pnl_cny"):
-        values=[signed_amount(row.get(field)) for row in rows] if quantity is not None else None
+    # Old confirmations establish quantities, not the value of today's close.
+    close_ids = closing_sources(payload, day, saved_at=saved_at)
+    evidence = RowEvidence(payload, "portfolio_snapshot", day, saved_at=saved_at)
+    valued = quantity is not None and not any(evidence.problems(row, close_ids=close_ids) for row in rows)
+    for field in SNAPSHOT_AMOUNTS:
+        values=[signed_amount(row.get(field)) for row in rows] if valued else None
         if values is not None and all(v is not None for v in values):
             if field=="market_value_cny" and any(v<0 for v in values):
                 item[field]=None
