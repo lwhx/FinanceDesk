@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
+import { diagnoseSchema } from '../clientSchema'
 import { api } from '../api'
 import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Catalog={tools:McpTool[];version:string;publication_schema?:PublicationSchema}
@@ -13,6 +14,8 @@ const visible=computed(()=>{
   return catalog.value?.tools.filter(t=>!selection.value||t.scopes.every(x=>allowed.includes(x)))??[]
 })
 const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'))
+const clientSchema=ref('')
+const clientIssues=computed(()=>diagnoseSchema(clientSchema.value))
 const input=ref(''), fields=ref(''), types=ref('')
 const schema=computed(()=>catalog.value?.publication_schema)
 const comparison=computed(()=>comparePublication(schema.value, fields.value, types.value))
@@ -20,7 +23,7 @@ const comparisons=computed(()=>[
   {name:'report 子字段',diff:comparison.value?.nested},
   {name:'report.report_type 可选值',diff:comparison.value?.sessions},
 ])
-function clearInput() { input.value=fields.value=types.value='' }
+function clearInput() { clientSchema.value=input.value=fields.value=types.value='' }
 const issues=computed(()=>[...catalogIssues(catalog.value?.tools),...publicationIssues(schema.value)])
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 async function load(){
@@ -54,13 +57,21 @@ onMounted(load)
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
       <details v-if="publish">
         <summary>对比客户端 publish_daily_report 投递参数</summary>
+        <p>可粘贴客户端工具定义核对完整结构，也可在下方逐项核对名称。所有对比只在当前页面运行。请勿粘贴密钥、令牌或报告内容。</p>
+        <label>客户端 inputSchema JSON
+          <textarea v-model="clientSchema" rows="4" maxlength="131072" autocomplete="off" spellcheck="false" placeholder="粘贴 publish_daily_report 的 inputSchema 或单个工具定义" />
+        </label>
+        <n-alert v-if="clientSchema.trim()" :type="clientIssues.length?'warning':'success'" :show-icon="false">
+          <p v-for="issue in clientIssues" :key="issue">{{issue}}</p>
+          <span v-if="!clientIssues.length">与本版 8 个顶层参数、24 个报告子字段、嵌套类型及四种时段取值一致。请另行确认客户端已授权投递。</span>
+        </n-alert>
         <p>本站参数 · <code>{{publish.parameters.join('、')}}</code></p>
         <label>只粘贴客户端列出的顶层参数名，以逗号、顿号或空格分隔。不要输入令牌或报告。仅在此页面比较，不上传、不保存。
           <textarea v-model="input" maxlength="1024" rows="2" autocomplete="off" spellcheck="false" placeholder="例如 report, dry_run" />
         </label>
         <p v-if="differences?.invalid">格式无法识别，请只填写参数名。</p>
         <template v-else-if="differences">
-          <p v-if="differences.missing.length">客户端缺少 {{differences.missing.join('、')}}。先核对服务地址并刷新工具列表，缺少预检参数时请先在网页预检。</p>
+          <p v-if="differences.missing.length">客户端缺少 {{differences.missing.join('、')}}。可能仍使用旧版目录。先核对服务地址并刷新工具列表，缺少预检参数时请先在网页预检，勿直接正式试投。</p>
           <p v-if="differences.extra.length">本站未声明 {{differences.extra.join('、')}}。请核对版本和客户端参数层级。</p>
           <p v-if="!differences.missing.length&&!differences.extra.length">顶层参数名与本站一致。还需核对子字段、时段、测试标记和投递权限。</p>
         </template>
@@ -84,10 +95,10 @@ onMounted(load)
               <span v-if="!diff.missing.length&&!diff.extra.length">名称一致。</span>
             </p>
           </template>
-          <p class="muted">只比对填入的名称。请另行确认 report.is_test 支持布尔值。扩大 OAuth 权限不能更新客户端缓存的参数。</p>
+          <p class="muted">手动输入区只比对填入的名称。请另行确认 report.is_test 支持布尔值。扩大 OAuth 权限不能更新客户端缓存的参数。</p>
         </template>
         <p v-else>本站投递参数或报告结构不完整，请核对前后端版本，暂停投递。</p>
-        <n-button v-if="input||fields||types" size="tiny" @click="clearInput">清空</n-button>
+        <n-button v-if="input||fields||types||clientSchema" size="tiny" @click="clearInput">清空</n-button>
       </details>
       <details><summary>查看工具、必要权限及参数</summary>
         <div class="table-scroll"><table><thead><tr><th>工具</th><th>需要全部权限</th><th>顶层参数</th></tr></thead>

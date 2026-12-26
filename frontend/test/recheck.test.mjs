@@ -120,3 +120,12 @@ test('快筛整数边界不会显示为已达标，微小正值不会变为零',
     assert.equal(matchesCoverage(a,'coverage:closes',threshold),low)
   }
 })
+
+test('汇总适用报告和无样本数量时排除不适用和损坏行',()=>{
+  const a=row('2026-12-25'), b=row('2026-12-24','intraday')
+  b.quality.modules.sector_rankings='not_applicable'
+  const stats=summarize([a,b,{...a,quality:null}].map(finding))
+  assert.deepEqual(stats.samples.closes,{applicable:1,empty:0})
+  assert.deepEqual(stats.samples.sector_rankings,{applicable:1,empty:1})
+  assert.deepEqual(stats.samples.market_indices,{applicable:2,empty:0})
+})

@@ -134,3 +134,12 @@ export function repairTask(input:TaskScope|string,code?:string,start?:string,end
     '按来源分组用 sync_price_history 预览，每批最多 2000 条。日历和日线都只预览，先向我列出受影响日期、来源与冲突，等待确认后再携带对应的 confirmation 保存并复查。'
   ].join('\n')
 }
+
+export function holdingSymbols(rows:unknown):string[] {
+  if (!Array.isArray(rows)) return []
+  return [...new Set(rows.flatMap(row=>{
+    if (!row || !['SZ','SH','BJ'].includes(row.market) || typeof row.code!=='string' || !/^\d{6}$/.test(row.code)) return []
+    if (row.quantity!=null && !(Number(row.quantity)>0)) return []
+    return [String(row.market)+row.code]
+  }))]
+}

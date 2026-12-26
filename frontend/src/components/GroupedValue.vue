@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { FieldGroup } from '../archiveFields'
 import { rawFieldUnit } from '../financeFormat'
+import { conflictValue } from '../archiveJson'
 import ArchiveValue from './ArchiveValue.vue'
 
 defineProps<{ row: Record<string,unknown>; group?: FieldGroup }>()
@@ -13,7 +14,7 @@ defineProps<{ row: Record<string,unknown>; group?: FieldGroup }>()
     <div v-for="field in group.fields" :key="field">
       <code>{{ field }}</code>
       <span v-if="row[field] == null || String(row[field]).trim() === ''">—</span>
-      <span v-else>{{ row[field] }} {{ rawFieldUnit(row,field) }}</span>
+      <span v-else>{{ conflictValue(row[field]) }} {{ rawFieldUnit(row,field) }}</span>
     </div>
   </div>
   <ArchiveValue v-else :field="group.fields[0]" :value="row[group.fields[0]]" :row="row"/>

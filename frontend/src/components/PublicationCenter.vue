@@ -8,7 +8,7 @@ import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, gapKind, gapBreakdown, gapSummary, deliveryAdvice, subscriptionWarning, canBackfill, failedBatches, slotLabel, type GapFilter, submitLabels, deliveryLabels, rejectionHints,
+  publicationFailures, groupDays, gapKind, gapBreakdown, gapSummary, deliveryAdvice, subscriptionWarning, canBackfill, failedBatches, slotLabel, type GapFilter, submitLabels, deliveryLabels, rejectionHints,
   retryBlockReason, retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
@@ -36,6 +36,7 @@ const totals = computed(()=>gapBreakdown(data.value?.rows ?? []))
 const warning = computed(()=>data.value ? subscriptionWarning(data.value.serverchan_state,data.value.report_sessions) : '')
 const counts = computed(()=>{
   const rows = data.value?.rows ?? []
+  const failures = publicationFailures(rows)
   return [
     ['正式入库',rows.filter(r=>r.version).length],
     ['计划内缺报',totals.value.missing+' 个时段'],
@@ -43,7 +44,10 @@ const counts = computed(()=>{
     ['计划外空档',totals.value.outside],
     ['起始日前空档',totals.value.historical],
     ['日历未覆盖',new Set(rows.filter(r=>r.calendar==='unknown').map(r=>r.trade_date)).size+' 天'],
-    ['最新版本推送失败',rows.filter(r=>r.delivery?.status==='failed').length],
+    ['最新版本推送失败',failures.failed],
+    ['推送超时',failures.expired],
+    ['未归档的预约失败',failures.appointments],
+    ['其他未归档退回',failures.rejected],
     ['全部失败批次',rows.reduce((n,row)=>n+failedBatches(row),0)],
   ]
 })
@@ -221,7 +225,7 @@ async function retry(row:Slot) {
               <small v-if="slot.schedule">{{slot.schedule.status==='running'?'执行中':slot.schedule.retry_at?'待重试':'已预约'}} · {{format(slot.schedule.retry_at??slot.schedule.run_at)}}</small>
               <small v-if="slot.schedule_failed && !slot.version" class="warn">曾有预约失败</small>
               <small v-if="slot.migration_pending" class="warn">测试稿待迁移</small>
-              <small v-if="slotDetail(slot)" :class="{warn:slot.delivery?.status==='failed'}">{{slotDetail(slot)}}</small>
+              <small v-if="slotDetail(slot)" :class="{warn:slot.delivery?.status==='failed'||slot.delivery?.last_error==='queue_expired'}">{{slotDetail(slot)}}</small>
               <small v-if="failedBatches(slot) && slot.delivery?.status!=='failed'" class="warn">曾失败 {{failedBatches(slot)}} 批</small>
             </button>
           </div>

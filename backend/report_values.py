@@ -40,6 +40,9 @@ def closing_sources(payload, day, *, saved_at=None, check_now=True):
                           earliest=closing_time(date.fromisoformat(day)))
 
 
+SNAPSHOT_AMOUNTS = ("market_value_cny", "unrealized_pnl_cny", "daily_pnl_cny")
+
+
 TIMED_SECTIONS = ("market_indices", "sector_rankings", "market_funds", "market_sentiment",
                   "portfolio_snapshot", "dragon_tiger_list")
 
@@ -65,7 +68,18 @@ class RowEvidence:
                               if s["id"] not in self.timely_ids} if section == "stock_daily" else set()
         self.verified_ids = {s["id"] for s in payload.get("data_sources", [])
                              if s["id"] in allowed and s.get("status") == "verified" and s.get("data_date") == day}
+        # Wrong-day sources are already classified as invalid_source_time for early quotes.
+        self.quote_refs = {s["id"] for s in payload.get("data_sources", [])
+                           if s["id"] in allowed and s.get("status") == "verified"} if section == "stock_daily" else set()
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
+
+    def invalid_quote_refs(self, row):
+        if "source_ids" not in row:
+            return not self.allowed or self.allowed != self.quote_refs
+        refs = row["source_ids"]
+        return (not isinstance(refs, list) or not refs or len(refs) > len(self.quote_refs)
+                or not all(isinstance(ref, str) and ref in self.quote_refs for ref in refs)
+                or len(set(refs)) != len(refs))
 
     def early_quote_time_invalid(self, row):
         # Early reports may include reference prices. Check acquisition time
@@ -107,6 +121,8 @@ def dragon_issues(payload, day, *, saved_at=None):
     """Only a whole, verified daily list (including verified zero) establishes coverage."""
     rows = payload.get("dragon_tiger_list", [])
     evidence = RowEvidence(payload, "dragon_tiger_list", day, saved_at=saved_at)
+    if not rows and evidence.status == "partial":
+        yield None, "partial_list"
     if not rows and evidence.status == "verified":
         for reason in evidence.problems({}):
             yield None, reason

@@ -506,9 +506,14 @@ def write_calendar(days: list[CalendarDay], ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         rows = [dict(trade_date=day.trade_date.isoformat(), is_open=int(day.is_open)) for day in days]
-        dates = [row["trade_date"] for row in rows]
-        for i in range(0, len(dates), 900):
-            conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date.in_(dates[i:i + 900])))
+        # Preserve provenance for unchanged days in a mixed calendar import.
+        for i in range(0, len(rows), 900):
+            batch = {r["trade_date"]: r["is_open"] for r in rows[i:i + 900]}
+            existing = conn.execute(select(calendar.c.trade_date, calendar.c.is_open).where(
+                calendar.c.trade_date.in_(batch)))
+            changed = [day for day, opened in existing if batch[day] != opened]
+            if changed:
+                conn.execute(delete(calendar_sources).where(calendar_sources.c.trade_date.in_(changed)))
         stmt = sqlite_insert(calendar)
         updated = conn.execute(stmt.on_conflict_do_update(index_elements=[calendar.c.trade_date],
             set_={"is_open": stmt.excluded.is_open}, where=calendar.c.is_open != stmt.excluded.is_open), rows)

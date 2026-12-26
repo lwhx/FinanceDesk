@@ -7,7 +7,7 @@ md.linkify.set({ fuzzyLink: false, fuzzyEmail: false })
 
 function legacySection(key:string) {
   const title = key.replace(/^(?:[一二三四五六七八九十百\d]{1,3}[、.]|\([一二三四五六七八九十百\d]{1,3}\))\s*/, '').replace(/[。:]$/, '').trim()
-  return /^(?:市场温度|市场概况|市场情绪|板块轮动|资金流向|龙虎榜|你的持仓|我的持仓|明日观察|重要公告|风险提示)$/.test(title)
+  return /^(?:市场温度|市场概况|市场情绪|板块轮动|板块表现|资金流向|北向资金|南向资金|龙虎榜|你的持仓|我的持仓|明日观察|重要公告|风险提示)$/.test(title)
 }
 
 // CommonMark will not close a bold span after Chinese punctuation if the
@@ -16,7 +16,7 @@ function legacySection(key:string) {
 md.inline.ruler.before('emphasis','legacy-section',(state,silent)=>{
   const {src,pos,posMax}=state
   if (silent || (pos && src[pos-1]!=='\n') || !src.startsWith('**',pos)) return false
-  const match=/^\*\*([^*\r\n]{1,31}[。:：])\*\*(?=[^\s*])/.exec(src.slice(pos,Math.min(posMax,pos+37)))
+  const match=/^\*\*([^*\r\n]{1,31}[。:：])\*\*(?=[^\s*]|\*\*[^\s*])/.exec(src.slice(pos,Math.min(posMax,pos+39)))
   if (!match || !legacySection(match[1].normalize('NFKC'))) return false
   state.push('strong_open','strong',1)
   state.push('text','',0).content=match[1]

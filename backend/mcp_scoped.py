@@ -139,7 +139,11 @@ class ScopedMCP(FastMCP):
             result = {"success": False, "error_code": "insufficient_scope"}
         elif name == "publish_daily_report":
             # Never silently publish if a client misspells a safety flag.
-            if set(arguments) - {"report", "dry_run", "require_clean", *Targets.model_fields}:
+            # Check the original JSON before SDK coercion can turn "off" into a write.
+            if any(type(arguments[k]) is not bool for k in ("dry_run", "require_clean") if k in arguments):
+                result = {"success": False, "error_code": "invalid_boolean",
+                          "hint": "Use JSON true or false for dry_run and require_clean."}
+            elif set(arguments) - {"report", "dry_run", "require_clean", *Targets.model_fields}:
                 result = {"success": False, "error_code": "unexpected_parameter",
                           "hint": "Send report, dry_run, require_clean and the following top-level targets: "
                                   + ", ".join(Targets.model_fields) + ". Refresh tools/list."}

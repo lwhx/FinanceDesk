@@ -81,3 +81,15 @@ test('MCP requires all report fields, nested source and quality types and exact 
     {types:{...types,'report.data_sources[].id':'string'}},{types:{...types,dry_run:'string'}}])
     assert.equal(validPublicationSchema({...valid,...diff}),false)
 })
+
+test('旧客户端与不可信结构按原始 JSON 检查，不回显内容或跟随远程引用',async()=>{
+  const {diagnoseSchema}=await import('../src/clientSchema.ts')
+  const legacy={properties:{report:{type:'object',properties:{report_type:{type:'string',enum:['daily_market']}}}}}
+  const errors=diagnoseSchema(JSON.stringify(legacy)).join(' ')
+  for(const key of ['旧版','dry_run','report.is_test','时段不完整'])assert.ok(errors.includes(key))
+  for(const bad of ['{}','{','{"properties":{"report":{"$ref":"https://example.invalid/private"}}}']){
+    const notes=diagnoseSchema(bad).join(' ')
+    assert.match(notes,/无法解析/)
+    assert.doesNotMatch(notes,/private/)
+  }
+})

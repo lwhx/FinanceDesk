@@ -75,6 +75,8 @@ export function summarize(rows: Finding[]) {
   const issues = new Map<string, number>()
   const complete = counts(), verified = counts()
   const data = { market_indices: counts(), sector_rankings: counts(), closes: counts() }
+  const sample=()=>({applicable:0,empty:0})
+  const samples={market_indices:sample(),sector_rankings:sample(),closes:sample()}
   let affected = 0, unreadable = 0
   for (const row of rows) {
     if (row.issues.length) affected++
@@ -94,11 +96,13 @@ export function summarize(rows: Finding[]) {
     for (const key of metrics) {
       const stat=metricCoverage(row,key)
       if (!stat) continue
+      samples[key].applicable++
+      if (!stat.total) samples[key].empty++
       data[key].total += stat.total
       data[key].usable += stat.usable
     }
   }
-  return { complete, verified, data, affected, unreadable,
+  return { complete, verified, data, samples, affected, unreadable,
     days: [...days].sort(([a], [b]) => a.localeCompare(b)),
     issues: [...issues].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])) }
 }

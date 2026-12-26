@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
 from .report_quality import assess
-from .report_values import TIMED_SECTIONS, RowEvidence, aware_timestamp, closing_sources
+from .report_values import SNAPSHOT_AMOUNTS, TIMED_SECTIONS, RowEvidence, aware_timestamp, closing_sources
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
@@ -63,7 +63,7 @@ def _timed_sections(payload, *, legacy_118=False):
         yield "stock_daily"
 
 
-def _evidence_hash(payload, legacy, *, saved_at, legacy_118=False):
+def _evidence_hash(payload, legacy, *, saved_at, legacy_118=False, legacy_119=False):
     """Hash the change in eligibility, not harmless timestamp churn or timezone notation."""
     digest = _quote_hash(payload, legacy, saved_at=saved_at)
     sections = list(_timed_sections(payload, legacy_118=legacy_118))
@@ -82,6 +82,19 @@ def _evidence_hash(payload, legacy, *, saved_at, legacy_118=False):
     # A previously accepted pre-day source can now be repaired. Do not let
     # its stored signature collide with a freshly validated observation.
     namespace = "timed-evidence-v3/" if legacy_118 else "timed-evidence-v4/"
+    if not (legacy_118 or legacy_119) and any(
+        row.get("close") is None and any(row.get(key) is not None for key in SNAPSHOT_AMOUNTS)
+        for row in payload["portfolio_snapshot"]
+    ) and session_name(payload.get("report_type", LIVE)) == "post_market":
+        # Distinguish corrections of amount-only evidence from retries of older versions.
+        namespace = "timed-amount-v1/"
+        day = payload["trade_date"]
+        eligible = closing_sources(payload, day, saved_at=saved_at, check_now=False)
+        evidence = RowEvidence(payload, "portfolio_snapshot", day, check_now=False)
+        for index, row in enumerate(payload["portfolio_snapshot"]):
+            if (row.get("close") is None and any(row.get(key) is not None for key in SNAPSHOT_AMOUNTS)
+                    and "invalid_close_time" in evidence.problems(row, close_ids=eligible)):
+                excluded.append(("snapshot_amount", index))
     return hashlib.sha256((namespace + digest + json.dumps(excluded)).encode()).hexdigest()
 
 
@@ -175,10 +188,11 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if duplicate is not None:
             return result("duplicate", duplicate)
         if digest != legacy and current is not None:
-            # Read pre-v1.1.9 versions in place. Compare the eligibility they
+            # Read pre-v1.1.10 versions in place. Compare the eligibility they
             # actually had at write time, keeping all legacy formats intact.
             old_hashes = {legacy, _quote_hash(payload, legacy),
                           _quote_hash(payload, legacy, saved_at=saved_at),
+                          _evidence_hash(payload, legacy, saved_at=saved_at, legacy_119=True),
                           _evidence_hash(payload, legacy, saved_at=saved_at, legacy_118=True)}
             for old in conn.execute(select(versions.c.version, versions.c.payload, versions.c.saved_at)
                                     .where(version_key, versions.c.content_hash.in_(old_hashes))):

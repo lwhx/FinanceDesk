@@ -27,3 +27,11 @@ test('formal and test report, stock details and migration previews all use the e
     assert.equal((await api(path)).id,9007199254740993n)
   }
 })
+
+test('冲突字段为嵌套对象时可安全展示原始数值',async()=>{
+  const {conflictValue}=await import('../src/archiveJson.ts')
+  const data=parseArchiveJson('{"turnover_cny":{"value":9007199254740993},"amount_cny":9007199254740992}')
+  assert.ok(groupFields(data,'market_funds').get('turnover_cny').conflict)
+  assert.equal(conflictValue(data.turnover_cny),'{"value":9007199254740993}')
+  assert.equal(conflictValue(data.amount_cny),'9007199254740992')
+})

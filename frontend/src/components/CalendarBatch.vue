@@ -54,6 +54,9 @@ onMounted(refresh)
       <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
       <n-button size="small" :disabled="busy" @click="refresh">刷新日历缺口</n-button>
     </div>
+    <n-alert v-if="listing?.missing.some(d=>d.slice(0,4)!==listing?.start_date.slice(0,4))" type="warning">
+      跨年日历待补。请先按交易所公告逐日核对开市与休市，再展开下方批量补入，预览、确认并刷新缺口。未知日期不可直接当作休市。
+    </n-alert>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
     <details>
       <summary>批量补入开休市日期</summary>

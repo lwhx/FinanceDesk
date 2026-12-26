@@ -5,10 +5,12 @@ import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
 import { stamp } from '../time'
 import {
-  repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
+  holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
   type SavedTask, type TaskProgress, type TaskScope,
 } from '../marketRepair'
 
+const props=defineProps<{positions?:unknown;reportDate?:string}>()
+const holdings=computed(()=>holdingSymbols(props.positions))
 const emit=defineEmits<{import:[]}>()
 const path='/market/tasks'
 const today=beijingToday()
@@ -97,6 +99,17 @@ onMounted(()=>void browse(false,0))
 <template>
   <n-card size="small" class="panel" title="历史行情补全任务">
     <p class="muted small">保存查询范围，刷新进度时按本地归档重算。每个任务可跟踪 1 至 20 只证券、最多 366 个自然日，不会自动下载或写入行情。</p>
+    <details>
+      <summary>从持仓补全历史日线</summary>
+      <p>先核对开休市日历，再选取证券和日期。创建任务后核对缺口，使用任务中的补全指引取得未复权行情，预览导入后刷新任务进度。</p>
+      <p v-if="!holdings.length">所选日报暂无可识别的持仓代码。可在每日复盘切换日期，或手动填写证券。</p>
+      <template v-else>
+        <p>{{reportDate}} 所选日报原始快照 · {{holdings.length}} 只。请核对是否仍持有。每次最多 20 只，只预填空白代码栏。</p>
+        <n-button v-for="(_,i) in Math.ceil(holdings.length/20)" :key="i" size="small" :disabled="busy||!!input.trim()" @click="input=holdings.slice(i*20,i*20+20).join(' ')">
+          填入第 {{i*20+1}}–{{Math.min(holdings.length,i*20+20)}} 只
+        </n-button>
+      </template>
+    </details>
     <form class="row" @submit.prevent="create">
       <label class="codes">证券代码
         <input v-model="input" placeholder="SH588710 SZ000823" :disabled="busy" maxlength="500" required>

@@ -276,3 +276,11 @@ test('旧式章节和正文紧贴时识别句号和冒号，保留代码、链�
   assert.match(html,/\*\*市场温度。\*\*代码/)
   assert.doesNotMatch(html,/\*\*市场温度。\*\*正文/)
 })
+
+test('旧版资金和板块小标题允许与加粗正文相邻',async()=>{
+  const parsed=parseReport('**北向资金。**上证\n\n**板块表现。**正文\n\n**市场温度。****上证**走势','测试','x')
+  const html=await render(parsed.body)
+  assert.deepEqual(parsed.chapters.map(c=>c.text),['北向资金。','板块表现。','市场温度。'])
+  assert.match(html,/<strong>上证<\/strong>走势/)
+  assert.doesNotMatch(html,/\*\*/)
+})

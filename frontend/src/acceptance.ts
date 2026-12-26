@@ -5,7 +5,7 @@ import { sessions, sessionTitle } from './marketSessions.ts'
 import { finding, metrics, metricCoverage, verificationCoverage, type Review } from './recheck.ts'
 import { diagnosis, backupReminder } from './deployment.ts'
 import { activeIncidentGroups } from './monitor.ts'
-import { gapBreakdown, publicationChecks, publicationLabels, type PublicationData } from './publications.ts'
+import { publicationFailures, gapBreakdown, publicationChecks, publicationLabels, type PublicationData } from './publications.ts'
 
 export type Probes = {
   center?:PublicationData
@@ -90,6 +90,17 @@ function completeCenter(data:PublicationData|undefined, checkedAt?:number):data 
   })
 }
 
+function fullWeek(center:PublicationData) {
+  const byDay=new Map<string,Set<string>>()
+  for (const row of center.rows) {
+    if (!byDay.has(row.trade_date)) byDay.set(row.trade_date,new Set())
+    byDay.get(row.trade_date)!.add(row.calendar)
+  }
+  return byDay.size===7 && center.rows.length===7*sessionIds.length && Array.from({length:7},(_,i)=>
+    new Date(Date.parse(center.today)-i*86400000).toISOString().slice(0,10)
+  ).every(day=>byDay.get(day)?.size===1)
+}
+
 export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   const checks:{title:string;ok:boolean}[]=[]
   const todo:{title:string;action:Destination;year?:number;urgent:boolean}[]=[]
@@ -115,17 +126,22 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
   const groups=activeIncidentGroups({active_by_kind:info?.active_by_kind,incidents:[]})
   if (groups.length) add('未恢复告警 · '+groups.map(g=>g.title+' '+g.count).join('、'),'monitor',undefined,true)
   const valid=completeCenter(center,info?.checked_at)
-  checks.push({title:'当天三时段发布记录',ok:valid})
+  const week=valid && fullWeek(center)
+  checks.push({title:'近 7 天三时段发布记录',ok:week})
   const publication:Health={title:'自动发布',action:'publications',status:'无法核验',note:'发布中心响应缺失或异常',level:'neutral'}
   if (!valid) add('发布中心响应不完整，请重查','publications',undefined,true)
   else {
     const gaps=gapBreakdown(center.rows)
-    const failed=center.rows.filter(row=>row.delivery?.status==='failed')
+    const {failed,expired,appointments,rejected}=publicationFailures(center.rows)
+    if (!week) add('近 7 天应有 21 个时段且每天日历状态一致，请刷新核对','publications',undefined,true)
+    if (expired) add('近 7 天推送队列超时 '+expired+' 份','publications',undefined,true)
+    if (appointments) add('预约失败且未归档 '+appointments+' 份','publications',undefined,true)
+    if (rejected) add('投递退回且未归档 '+rejected+' 份','publications',undefined,true)
     if (gaps.missing) add('近 7 天计划内超期缺报 '+gaps.missing+' 份','publications',undefined,true)
     if (gaps.unconfirmed) add('近 7 天有 '+gaps.unconfirmed+' 个时段计划待核对','publications')
-    if (failed.length) add('近 7 天最新版本推送失败 '+failed.length+' 份','publications',undefined,true)
+    if (failed) add('近 7 天最新版本推送失败 '+failed+' 份','publications',undefined,true)
     const missing=new Set([...(center.future_missing??[]),...(center.year_boundary?.missing??[])])
-    if (center.rows.some(row=>row.trade_date===center.today && row.calendar==='unknown')) missing.add(center.today)
+    for (const row of center.rows) if (row.calendar==='unknown') missing.add(row.trade_date)
     if (missing.size) {
       const day=[...missing].sort()[0]
       add('日历待补 '+missing.size+' 天（含跨年检查），最早 '+day,'calendar',Number(day.slice(0,4)))
@@ -137,11 +153,15 @@ export function acceptance(web:Build, server:Runtime|null, results:Probes) {
     const due=center.rows.filter(row=>row.in_plan && row.calendar==='open' && (row.overdue || row.version!==null))
     const alarms=[
       gaps.missing && '超期缺报 '+gaps.missing+' 份',
-      failed.length && '推送失败 '+failed.length+' 份',
+      failed && '推送失败 '+failed+' 份',
+      expired && '推送超时 '+expired+' 份',
+      appointments && '预约失败未归档 '+appointments+' 份',
+      rejected && '退回未归档 '+rejected+' 份',
       active && '未恢复告警 '+active+' 项',
       center.worker_running===false && '后台服务未运行',
     ].filter(Boolean)
     const hints=[
+      !week && '近 7 天时段记录不完整或日历不一致',
       gaps.unconfirmed && '计划待核对 '+gaps.unconfirmed+' 个时段',
       missing.size && '日历待补 '+missing.size+' 天',
       issues.length && '配置待核对 '+issues.length+' 个时段',

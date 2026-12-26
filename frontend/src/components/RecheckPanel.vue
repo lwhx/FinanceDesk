@@ -253,8 +253,16 @@ onActivated(() => {
         </template>
         <h3>复检结果 · 内容与统计可用性</h3>
         <div class="coverage">
-          <div v-for="[name,count] in [['模块完整度',stats.complete],['模块核实率',stats.verified], ...metrics.map(k=>[metricName[k]+'可用率',stats.data[k]] as const)] as const" :key="name">
+          <div v-for="[name,count] in [['模块完整度',stats.complete],['模块核实率',stats.verified]] as const" :key="name">
             <span class="muted small">{{name}}</span><strong :class="{missing: count.total && !count.usable}">{{percentage(count)}}</strong><span>{{count.usable}} / {{count.total}}</span>
+          </div>
+          <div v-for="k in metrics" :key="k">
+            <span class="muted small">{{metricName[k]}}可用率</span>
+            <strong :class="{missing:stats.data[k].total && !stats.data[k].usable}">
+              {{stats.data[k].total ? percentage(stats.data[k]) : stats.samples[k].applicable ? '无样本' : stats.unreadable===findings.length ? '无法核验' : '不适用'}}
+            </strong>
+            <span v-if="stats.data[k].total">{{stats.data[k].usable}} / {{stats.data[k].total}}</span>
+            <span class="muted small">适用 {{stats.samples[k].applicable}} 份 · 无样本 {{stats.samples[k].empty}} 份</span>
           </div>
         </div>
         <p class="muted small">仅汇总已复检的报告，收盘价只统计盘后证券。无法解析的报告不进入分母，— 表示没有适用数据。缺报请到自动发布中心查看。</p>

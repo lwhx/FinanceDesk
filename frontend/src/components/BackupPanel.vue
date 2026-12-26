@@ -30,6 +30,7 @@ interface Status {
   keep: number | null
   queued: boolean
   waiting_for_lock?: boolean
+  manual_error?: string | null
   manual_cancelled_at?: number | null
   running: boolean
   runs: Run[]
@@ -330,9 +331,10 @@ onBeforeUnmount(() => {
   </n-alert>
 
   <n-alert v-if="status?.waiting_for_lock" type="info">
-    其他进程正在备份。手动任务已保留，将按原配置自动重试，无需重复提交。排队期间请勿重启服务。
+    备份文件或数据库暂时被占用。手动任务已保留，将按原配置自动重试，无需重复提交。排队期间请勿重启服务。
   </n-alert>
   <n-alert v-else-if="status?.queued && notice !== queuedNotice" type="info">{{ queuedNotice }}</n-alert>
+  <n-alert v-if="status?.manual_error" type="warning">手动备份意外中断，结果未知。请核对执行记录及远端文件，避免重复上传。</n-alert>
   <n-alert v-if="status?.manual_cancelled_at" type="warning">
     {{stamp(status.manual_cancelled_at)}} 因配置已变更，排队中的手动备份已取消。请核对当前目标，按需重新发起备份。
   </n-alert>

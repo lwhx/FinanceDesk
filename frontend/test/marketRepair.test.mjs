@@ -49,3 +49,10 @@ test('单行错误、多条有效报价冲突和部分龙虎榜分别说明',()=
   assert.match(reasonLabels.partial_list,/龙虎榜.*周月报/)
   assert.match(priceConflict(['high']),/多条有效报价.*最高价冲突.*保留一致的收盘价/)
 })
+
+test('从持仓预填只保留有明确市场的唯一代码，不创建任务',async()=>{
+  const {holdingSymbols}=await import('../src/marketRepair.ts')
+  const stock={market:'SZ',code:'000823',quantity:120}
+  assert.deepEqual(holdingSymbols([null,stock,stock,{...stock,market:'SH',code:'588710'},
+    {...stock,code:'000001',quantity:0},{...stock,market:'XX'},{...stock,code:823}]),['SZ000823','SH588710'])
+})

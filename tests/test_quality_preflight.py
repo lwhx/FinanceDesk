@@ -80,6 +80,10 @@ def test_prices_share_evidence_checks_and_conflicts_and_count_unique_securities(
     assert assess(data)["preflight"]["rates_pct"]["closes"] == 25
     data["report_type"] = "intraday"
     assert assess(data)["preflight"]["rates_pct"]["closes"] is None
+    # No EOD price checks intraday, but the explicitly empty source list is invalid.
+    assert [(e["reason"], e["indices"]) for e in assess(data)["exclusions"]
+            if e["section"] == "stock_daily"] == [("unverified_source", [2])]
+    data["stock_daily"][2]["source_ids"] = ["example"]
     assert not any(e["section"] == "stock_daily" for e in assess(data)["exclusions"])
 
 
