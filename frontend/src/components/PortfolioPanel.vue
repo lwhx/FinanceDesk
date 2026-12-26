@@ -13,7 +13,7 @@ import { GridComponent,TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 echarts.use([LineChart,GridComponent,TooltipComponent,CanvasRenderer])
 const props=defineProps<{reportDate:string;reportVersion?:number;dark:boolean}>()
-const emit=defineEmits<{stock:[market:string,code:string,name:string,assetType?:string];journal:[]}>()
+const emit=defineEmits<{stock:[market:string,code:string,name:string,assetType?:string];journal:[openingDate?:string]}>()
 const today=beijingToday(),asOf=ref(today),useVersion=ref(false)
 const ledger=ref<Ledger|null>(null),history=ref<Snapshot[]>([]),error=ref(''),historyError=ref(''),busy=ref(false),historyBusy=ref(false)
 let sequence=0,historySequence=0
@@ -69,7 +69,11 @@ onBeforeUnmount(()=>{sequence++;historySequence++;observer?.disconnect();chart?.
     <div class="ledger-tools"><label>统计截至 <input type="date" v-model="asOf" :max="today" @change="useVersion=false;load()"></label><n-button size="small" @click="selectToday">今天</n-button><n-button size="small" :disabled="!reportDate" @click="selectReport">所选日报日期</n-button><n-button size="small" :loading="busy" @click="load">刷新</n-button></div>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <template v-if="ledger">
-      <n-alert v-if="!ledger.ledger_initialized" type="info" :show-icon="false">尚未建立该日期的本地账本，请先录入期初持仓或成交记录。未录入不代表空仓。</n-alert>
+      <n-alert v-if="!ledger.ledger_initialized" type="info" :show-icon="false">尚未建立该日期的本地账本，请先录入期初持仓或成交记录。未录入不代表空仓。
+        <p>先在交易日志核对已有记录，尤其是统计日之后的成交。已有持仓可逐只录入期初数量和含费单位成本，再记录之后的买卖。已计入期初的成交请勿重复录入。</p>
+        <p>下方持仓同步只保存快照，不会导入本地账本。进入表单仅预选日期和类型，核实后再保存。</p>
+        <n-button size="small" @click="emit('journal',ledger.as_of)">去录入期初持仓</n-button>
+      </n-alert>
       <template v-else>
         <n-alert v-if="ledger.calendar_status!=='open'&&ledger.positions.length" type="warning" :show-icon="false">{{ledger.calendar_status==='closed'?'该日为休市日':'该日的开闭市状态未知'}}，已暂停收盘估值。交易数量和成本按账本保留。</n-alert>
         <div class="ledger-metrics"><div v-for="m in metrics" :key="m.key"><span>{{m.label}}</span><strong><FinanceValue :field="m.key" :value="ledger.totals[m.key]"/></strong></div></div>

@@ -18,7 +18,7 @@ from .notifications import CHANNELS,alert_text,destinations,destinations_from_va
 from .portfolio import LedgerError
 from .settings import MONITOR_RULE_KEYS, default_rules
 from .oauth_activity import checks as oauth_checks
-from .report_notifications import latest_report_delivery, render_report, report_ref
+from .report_notifications import expire_superseded, latest_report_delivery, render_report, report_ref, slot_available
 
 RETRY_SECONDS=900
 MAX_ATTEMPTS=3
@@ -28,12 +28,26 @@ SUCCESS=("created","duplicate","updated")
 MIB=1024**2
 
 
+def _calendar_gaps(conn, start, end):
+    known = set(conn.scalars(select(calendar.c.trade_date).where(
+        calendar.c.trade_date.between(start.isoformat(), end.isoformat()), calendar.c.is_open.in_((0, 1)))))
+    dates = ((start + timedelta(days=n)).isoformat() for n in range((end - start).days + 1))
+    return [day for day in dates if day not in known]
+
+
 def future_calendar_gaps(conn, today):
     """The next 14 site dates must have a known open or closed state, independent of the view range."""
-    dates = [(today + timedelta(days=n)).isoformat() for n in range(1, 15)]
-    known = set(conn.scalars(select(calendar.c.trade_date).where(
-        calendar.c.trade_date.between(dates[0], dates[-1]), calendar.c.is_open.in_((0, 1)))))
-    return [day for day in dates if day not in known]
+    return _calendar_gaps(conn, today + timedelta(days=1), today + timedelta(days=14))
+
+
+def year_boundary_coverage(conn, today):
+    """In Q4 preflight January even before it enters the 14-day window. Never infer holidays."""
+    if 1 < today.month < 10:
+        return None
+    year = today.year if today.month == 1 else today.year + 1
+    start, end = max(today, date(year, 1, 1)), date(year, 1, 31)
+    return dict(year=year, start_date=start.isoformat(), end_date=end.isoformat(),
+                missing=_calendar_gaps(conn, start, end))
 
 
 @dataclass(frozen=True)
@@ -405,11 +419,14 @@ class Monitor:
         ts=int(now.timestamp())
         with self.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
+            # Also handle queues inherited from earlier releases or interrupted sends.
+            if channel == "serverchan":
+                expire_superseded(conn, ts)
             if self.used_today(conn,channel,now)>=self.config.daily_limit:
                 return None
             kinds=("test","report","alert") if self.config.enabled and allow_alerts else ("test","report")
             row=conn.execute(select(batches).where(batches.c.channel==channel,batches.c.status=="pending",
-                batches.c.kind.in_(kinds), batches.c.next_attempt<=ts,batches.c.attempts<MAX_ATTEMPTS,
+                batches.c.kind.in_(kinds), slot_available(), batches.c.next_attempt<=ts,batches.c.attempts<MAX_ATTEMPTS,
                 batches.c.created_at>ts-QUEUE_TTL).order_by(
                     # An explicit user test should not wait behind old automatic messages.
                     (batches.c.kind=="test").desc(),batches.c.id).limit(1)).mappings().one_or_none()
@@ -468,9 +485,12 @@ class Monitor:
         with self.engine.begin() as conn:
             conn.execute(update(attempts).where(attempts.c.id==attempt_id, attempts.c.status=="sending")
                 .values(status="accepted" if code is None else "failed",error_code=code))
-            conn.execute(update(batches).where(batches.c.id==row["id"], batches.c.status=="sending").values(
+            completed = conn.execute(update(batches).where(batches.c.id==row["id"], batches.c.status=="sending").values(
                 status="pending" if retry else "accepted" if code is None else "failed",
                 last_error=code,next_attempt=ts+delay,finished_at=None if retry else ts))
+
+            if completed.rowcount and row["kind"] == "report" and code is None:
+                expire_superseded(conn, ts)
 
         # Multiple simultaneous publications may have shared one wake-up.
         # Recheck immediately after a send, still respecting daily limits and retry times.
@@ -529,8 +549,12 @@ class Monitor:
             checked,error,disk=self.last_check,self.last_error,self.last_disk
         with self.engine.connect() as conn:
             conn.exec_driver_sql("BEGIN")
-            future_missing = future_calendar_gaps(conn, now.astimezone(tz).date())
-            active_count=conn.execute(select(func.count()).select_from(incidents).where(incidents.c.state=="active")).scalar_one()
+            today = now.astimezone(tz).date()
+            future_missing = future_calendar_gaps(conn, today)
+            year_boundary = year_boundary_coverage(conn, today)
+            active_by_kind = dict(conn.execute(select(incidents.c.kind, func.count())
+                .where(incidents.c.state == "active").group_by(incidents.c.kind)).all())
+            active_count = sum(active_by_kind.values())
             incident_rows=[dict(r) for r in conn.execute(select(incidents).order_by(
                 (incidents.c.state=="active").desc(),incidents.c.id.desc()).limit(100)).mappings()]
             # Explicit projection excludes queue contents and recipient credentials.
@@ -561,7 +585,7 @@ class Monitor:
                 row["eligible_at"] = max(row["next_attempt"], reset_at if blocked else ts)
                 row["expires_at"] = row["created_at"] + QUEUE_TTL
         return {"enabled":cfg.enabled,"notify_enabled":cfg.notify,"config_error":self.config_error,
-                "future_missing":future_missing,"notify_revision":cfg.notify_revision,
+                "future_missing":future_missing,"year_boundary":year_boundary,"notify_revision":cfg.notify_revision,
                 "report_sessions":list(cfg.report_sessions),"report_updates":cfg.report_updates,
                 "worker_running":bool(self.thread and self.thread.is_alive()),
                 "pre_market_deadline":cfg.pre_market_deadline.strftime("%H:%M"),
@@ -571,4 +595,4 @@ class Monitor:
                 "rules":dict(cfg.rules),"notify_events":list(cfg.notify_events),
                 "last_check":checked,"last_error":error,"disk":disk,"database":"readable","latest_report_date":latest["post_market"],
                 "latest_by_session":latest,"report_diagnostics":deliveries,
-                "active_count":active_count,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}
+                "active_count":active_count,"active_by_kind":active_by_kind,"incidents":incident_rows,"notifications":notification_rows,"channels":channels}

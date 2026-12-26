@@ -3,13 +3,14 @@ import FinanceValue from './FinanceValue.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
 import { api } from '../api'
-import { sideLabels, errorText, beijingToday, type Trade, type TradePage } from '../portfolio'
+import { sideLabels, errorText, beijingToday, tradeDefaults, type Trade, type TradePage } from '../portfolio'
 
 const emit=defineEmits<{stock:[market:string,code:string,name:string,assetType?:string]}>()
-const today=beijingToday()
-const day=ref(today),clock=ref('09:30:00'),market=ref('SZ'),code=ref(''),name=ref('')
+const props=defineProps<{openingDate?:string}>()
+const today=beijingToday(),initial=tradeDefaults(today,props.openingDate)
+const day=ref(initial.day),clock=ref<string>(initial.clock),market=ref('SZ'),code=ref(''),name=ref('')
 const assetType=ref('stock'),industry=ref('')
-const side=ref<'opening'|'buy'|'sell'>('buy'),quantity=ref(''),price=ref(''),fee=ref('0'),note=ref('')
+const side=ref<Trade['side']>(initial.side),quantity=ref(''),price=ref(''),fee=ref('0'),note=ref('')
 const rows=ref<Trade[]>([]),page=ref(0),more=ref(false),showVoid=ref(true),queryMarket=ref('SZ'),queryCode=ref('')
 const saving=ref(false),loading=ref(false),error=ref(''),notice=ref(''),voidId=ref<number|null>(null),voidReason=ref('')
 const limit=30
@@ -80,7 +81,7 @@ onMounted(()=>void load())
       <label>{{side==='opening'?'期初成本（元/单位）':'成交价（元/单位）'}}<input v-model="price" inputmode="decimal" placeholder="最多四位小数" required></label>
       <label>全部交易费用（元）<input v-model="fee" inputmode="decimal" :disabled="side==='opening'" required></label>
       <label class="wide">交易理由 / 备注（可选）<textarea v-model="note" maxlength="2000" rows="3" placeholder="记录交易依据，方便后续复盘"></textarea></label>
-      <p v-if="side==='opening'" class="muted small wide">仅期初持仓可填负成本。每只证券仅允许第一条有效记录为期初持仓，期初成本需已包含历史费用，不再重复计算。</p>
+      <p v-if="side==='opening'" class="muted small wide">请核实日期及当日零时的持仓数量，收盘快照可能已包含当天成交。每只证券仅允许第一条有效记录为期初持仓。期初成本包含历史费用，允许负值。请勿重复录入已计入期初的成交。</p>
       <div class="wide"><n-button type="primary" attr-type="submit" :disabled="!valid" :loading="saving">保存交易</n-button></div>
     </form>
   </n-card>

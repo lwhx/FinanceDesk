@@ -2,7 +2,34 @@
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date, datetime, time
 from decimal import Decimal
+
+from .schemas import SH
+
+
+def closing_time(day):
+    return datetime.combine(day, time(15), SH)
+
+
+def _aware(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, datetime) and value.utcoffset() is not None else None
+
+
+def closing_sources(payload, day, *, check_now=True):
+    """Only the cited same-session evidence may establish a closing quote."""
+    generated = _aware(payload.get("generated_at"))
+    if generated is None:
+        return set()
+    earliest = closing_time(date.fromisoformat(day))
+    latest = min(generated, datetime.now(SH)) if check_now else generated
+    return {s["id"] for s in payload.get("data_sources", [])
+            if (at := _aware(s.get("acquired_at"))) and earliest <= at <= latest}
 
 
 class RowEvidence:
@@ -17,7 +44,7 @@ class RowEvidence:
                              if s["id"] in allowed and s["status"] == "verified" and s["data_date"] == day}
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
 
-    def problems(self, row, *, require_section=False):
+    def problems(self, row, *, require_section=False, close_ids=None):
         problems = []
         # A partial list can substantiate individual rows. An aggregate (funds or
         # breadth) still needs a verified section for the entire market.
@@ -36,6 +63,11 @@ class RowEvidence:
                     or not all(isinstance(ref, str) and ref in self.verified_ids for ref in refs)
                     or len(set(refs)) != len(refs)):
                 problems.append("unverified_source")
+        # Validate time only for quote fields. A snapshot may independently
+        # document the number of units held before the market closed.
+        if (close_ids is not None and not problems
+                and not close_ids.issuperset(row.get("source_ids", self.verified_ids))):
+            problems.append("invalid_close_time")
         return problems
 
 
@@ -51,6 +83,35 @@ def number(value, minimum, maximum, scale=4):
     if not Decimal(minimum) <= d <= Decimal(maximum) or d.as_tuple().exponent < -scale:
         return None
     return d
+
+
+# Daily bars and the supplemental quote API use individual shares or fund
+# units. Only explicit volume fields can establish the submitted unit.
+VOLUME_FACTORS = {
+    "股": 1, "份": 1, "shares": 1, "units": 1,
+    "手": 100, "lots": 100, "万股": 10000, "万份": 10000,
+}
+
+
+def report_volume(row):
+    """Return the exact integer count and optional (reason, field) diagnostic."""
+    observations = set()
+    for field in ("volume", "volume_shares"):
+        if row.get(field) is None:
+            continue
+        unit = row.get(field + "_unit", "shares" if field == "volume_shares" else None)
+        factor = VOLUME_FACTORS.get(unit) if isinstance(unit, str) else None
+        if (not factor or (field == "volume_shares" and factor != 1)
+                or (factor == 100 and row.get("lot_size", 100) != 100)):
+            return None, ("invalid_volume_unit", field + "_unit")
+        amount = number(row[field], 0, 10**15, 8)
+        count = amount * factor if amount is not None else None
+        if count is None or count > 10**15 or count != count.to_integral_value():
+            return None, ("invalid_volume", field)
+        observations.add(int(count))
+    if len(observations) > 1:
+        return None, ("volume_conflict", "volume / volume_shares")
+    return next(iter(observations), None), None
 
 
 def percent(value):

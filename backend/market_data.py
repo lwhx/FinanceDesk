@@ -11,6 +11,7 @@ from sqlalchemy import and_, bindparam, insert, select, tuple_, update
 from .db import calendar, calendar_sources, market_daily as daily
 from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decimal, report_quotes
 from .report_spaces import live_reports as reports, live_versions as versions
+from .report_values import VOLUME_FACTORS, closing_time
 from .schemas import SH, StrictModel
 
 
@@ -82,7 +83,7 @@ class MarketBatch(StrictModel):
             raise ValueError("missing_verified_data")
         if len({(p.market, p.code, p.trade_date) for p in self.prices}) != len(self.prices):
             raise ValueError("duplicate_price")
-        if any(datetime.combine(p.trade_date, time(15), SH) > self.acquired_at for p in self.prices):
+        if any(closing_time(p.trade_date) > self.acquired_at for p in self.prices):
             raise ValueError("incomplete_session")
         return self
 
@@ -288,12 +289,29 @@ def gaps(query, observation_result):
             "offset": query.offset, "limit": query.limit}
 
 
+def _report_sources(report, section, index, version, sources, values):
+    row = report[section][index]
+    ids = row.get("source_ids") or report["data_quality"][section]["source_ids"]
+    source = dict(section=section, version=version, source_ids=ids, row_index=index)
+    fields = ("provider", "tool", "acquired_at")
+    if len(ids) == 1:
+        source.update({k: sources[ids[0]].get(k) for k in fields})
+    else:
+        source["contributors"] = [{k: sources[ref].get(k) for k in ("id", *fields)} for ref in ids]
+    result = {k: source for k in values}
+    if "volume" in values:
+        field = "volume" if row.get("volume") is not None else "volume_shares"
+        unit = row.get(field + "_unit", "shares")
+        result["volume"] = dict(source, original_unit=unit, multiplier=VOLUME_FACTORS[unit], original_field=field)
+    return result
+
+
 def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=True):
     """Select exact daily closes without inventing intraday extremes or filling missing sessions."""
     dates = list(conn.scalars(select(calendar.c.trade_date).where(
         calendar.c.is_open == 1, calendar.c.trade_date.between(start, end)).order_by(calendar.c.trade_date.desc()).limit(limit)))
     if not dates:
-        return {"items": [], "conflicts": [], "price_basis": "unadjusted"}
+        return {"items": [], "conflicts": [], "volume_conflicts": [], "price_basis": "unadjusted"}
     candidates = {d: [] for d in dates}
     stmt = select(daily).where(daily.c.market == symbol.market, daily.c.code == symbol.code,
                                daily.c.trade_date.in_(dates))
@@ -305,26 +323,33 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
         for section, index, key, values in report_quotes(report, day):
             if (section == 'portfolio_snapshot' and not include_portfolio) or key != (symbol.market, symbol.code):
                 continue
-            source_ids = report[section][index].get("source_ids") or report["data_quality"][section]["source_ids"]
-            source = dict(section=section, version=version, source_ids=source_ids)
-            if len(source_ids) == 1:
-                source.update({k: sources[source_ids[0]].get(k) for k in ("provider", "tool", "acquired_at")})
             candidates[day].append(dict(source="report", version=version,
-                field_sources={k: source for k in values}, **{k: values.get(k) for k in BAR_FIELDS}))
-    conflicts, result = [], []
+                field_sources=_report_sources(report, section, index, version, sources, values),
+                **{k: values.get(k) for k in BAR_FIELDS}))
+    conflicts, volume_conflicts, result = [], [], []
     for ds in reversed(dates):
         bars = candidates[ds]
-        if any(len({b[k] for b in bars if b[k] is not None}) > 1 for k in ("open","high","low","close")):
+        volumes = [b for b in bars if b["volume"] is not None]
+        disputed = len({b["volume"] for b in volumes}) > 1
+        if disputed:
+            volume_conflicts.append(ds)
+        if any(len({b[k] for b in bars if b[k] is not None}) > 1 for k in PRICE_FIELDS):
             conflicts.append(ds)
             bars = []
         best = max(bars, key=lambda b: b["open"] is not None, default=None)
-        if best and best.get("volume") is None:
-            volume = next((b for b in bars if b.get("volume") is not None), None)
-            if volume:
-                best["volume"] = volume["volume"]
-                best["field_sources"]["volume"] = volume["field_sources"]["volume"]
-        result.append({"trade_date":ds, "bar":best})
-    return {"items":result, "conflicts":conflicts, "price_basis":"unadjusted"}
+        item = {"trade_date": ds, "bar": best}
+        # A disagreement on volume alone never invalidates a verified OHLC bar.
+        if len(volumes) > 1:
+            item["volume_sources"] = [b["field_sources"]["volume"] for b in volumes]
+        if best and disputed:
+            best["volume"] = None
+            best["field_sources"].pop("volume", None)
+        elif best and best["volume"] is None and volumes:
+            best["volume"] = volumes[0]["volume"]
+            best["field_sources"]["volume"] = volumes[0]["field_sources"]["volume"]
+        result.append(item)
+    return {"items": result, "conflicts": conflicts, "volume_conflicts": volume_conflicts,
+            "price_basis": "unadjusted"}
 
 
 def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):
@@ -337,6 +362,7 @@ def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):
                    include_portfolio=include_portfolio)
     bars = {item["trade_date"]: item["bar"] for item in result["items"]}
     conflicts = set(result["conflicts"])
+    volume_conflicts = set(result["volume_conflicts"])
     gaps = []
     sessions = complete = 0
     for i in range((end - start).days + 1):
@@ -348,6 +374,8 @@ def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):
         if not known[key] or (day == now.date() and now.time() < time(15)):
             continue
         sessions += 1
+        if key in volume_conflicts:
+            gaps.append({"trade_date": key, "reason": "volume_conflict"})
         if key in conflicts:
             reason = "price_conflict"
         elif not bars.get(key):

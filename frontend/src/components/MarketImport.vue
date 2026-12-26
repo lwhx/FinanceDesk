@@ -65,7 +65,7 @@ onMounted(load)
           <pre>{{JSON.stringify(input,null,2)}}</pre>
         </details>
         <n-alert v-if="result.price_conflict_count" type="error">
-          {{result.price_conflict_count}} 组冲突，整批未写入。请核实日期、来源与复权方式。价格冲突会影响日 K，收盘价冲突还会影响估值。
+          {{result.price_conflict_count}} 组冲突，整批未写入。请核实日期、来源与复权方式。补录的成交量须以股或份为单位。收盘价冲突会影响估值。
           <ul><li v-for="(row,i) in result.price_conflicts" :key="i">
             {{row.trade_date}} · {{row.market}}{{row.code}} · {{row.source==='report'?'盘后归档':'补充行情'}} · {{row.fields.map(k=>quoteLabels[k]||k).join('、')}}
           </li></ul>

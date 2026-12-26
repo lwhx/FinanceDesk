@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select
 
 from .db import calendar, legacy_tests, logs, notification_attempts, reports, scheduled_reports
-from .monitoring import day_start, future_calendar_gaps
+from .monitoring import day_start, future_calendar_gaps, year_boundary_coverage
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .publication_plans import in_plan, read_plans
@@ -135,6 +135,7 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
         markets = dict(conn.execute(select(day, calendar.c.is_open).where(
             day.between(start_iso, end_iso))).all())
         future_missing = future_calendar_gaps(conn, today)
+        year_boundary = year_boundary_coverage(conn, today)
         latest, latest_archive = _latest_external(conn)
         plans, revision = read_plans(conn)
         schedules = _schedules(conn, start_iso, end_iso)
@@ -178,7 +179,7 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
                 plans=plans, plans_revision=revision,
-                timezone=settings.general.timezone, future_missing=future_missing,
+                timezone=settings.general.timezone, future_missing=future_missing, year_boundary=year_boundary,
                 monitor_enabled=mon.enabled, alert_sessions=alert_sessions, alert_channels=list(destinations),
                 latest_mcp_submission=latest, latest_mcp_at=latest["at"] if latest else None,
                 latest_mcp_archive_at=latest_archive, attempts_today=used, daily_limit=notify.daily_limit,

@@ -7,7 +7,7 @@ import { beijingToday } from '../portfolio'
 
 const props=defineProps<{stock?:Stock}>()
 const emit=defineEmits<{import:[]}>()
-const reasons={calendar_missing:'日历未知',close_missing:'缺少有效收盘价',ohlc_missing:'仅有收盘价',price_conflict:'来源冲突'}
+const reasons={calendar_missing:'日历未知',close_missing:'缺少有效收盘价',ohlc_missing:'仅有收盘价',price_conflict:'价格冲突',volume_conflict:'成交量冲突'}
 type Gap={trade_date:string;reason:keyof typeof reasons}
 type Coverage={market:string;code:string;start_date:string;end_date:string;sessions:number;complete:number;items:Gap[]}
 const market=ref('SZ'),code=ref(''),today=beijingToday()
@@ -70,9 +70,9 @@ function download(data:Coverage){
       <div v-if="result.items.length" class="table-scroll gaps">
         <table>
           <thead><tr><th>日期</th><th>待核对</th><th>建议操作</th></tr></thead>
-          <tbody><tr v-for="x in result.items" :key="x.trade_date">
+          <tbody><tr v-for="x in result.items" :key="x.trade_date+x.reason">
             <td>{{x.trade_date}}</td><td>{{reasons[x.reason]}}</td>
-            <td>{{x.reason==='calendar_missing'?'核对完整交易日历后再查':x.reason==='price_conflict'?'核对归档与补充行情，勿重复覆盖':x.reason==='ohlc_missing'?'核实开高低及同口径收盘价':'核对交易状态及当日未复权行情'}}</td>
+            <td>{{x.reason==='calendar_missing'?'核对完整交易日历后再查':x.reason==='volume_conflict'?'核对归档和补录成交量的单位，冲突量不参与日线展示':x.reason==='price_conflict'?'核对归档与补充行情，勿重复覆盖':x.reason==='ohlc_missing'?'核实开高低及同口径收盘价':'核对交易状态及当日未复权行情'}}</td>
           </tr></tbody>
         </table>
       </div>

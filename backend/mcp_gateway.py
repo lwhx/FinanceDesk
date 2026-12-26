@@ -1,6 +1,7 @@
 """进程内独立鉴权的分权 MCP 网关，挂载于 /mcp，与 Web 会话 Cookie 完全隔离。"""
 import contextvars
 from pydantic import StrictBool
+from backend.quality_targets import Percent, Targets
 import hashlib
 import json
 from datetime import datetime
@@ -80,7 +81,7 @@ def _response_indicates_error(raw_body: bytes) -> bool:
     structured = result.get("structuredContent")
     # The SDK may invoke tools in a child task. A strict preflight refusal is
     # an intentional read-only result, not a failed JSON schema submission.
-    return not (isinstance(structured, dict) and structured.get("error_code") == "quality_review_required")
+    return not (isinstance(structured, dict) and structured.get("error_code") in ("quality_review_required", "quality_target_missed"))
 
 
 def build_mcp_gateway(ctx):
@@ -110,7 +111,8 @@ def build_mcp_gateway(ctx):
     )
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
-    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
+    async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False,
+                                   min_completeness: Percent = 0, min_verified: Percent = 0) -> dict:
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
@@ -119,6 +121,7 @@ def build_mcp_gateway(ctx):
                 report,
                 ctx.current_origin(),
                 source="mcp", dry_run=dry_run, require_clean=require_clean,
+                targets=Targets(min_completeness=min_completeness, min_verified=min_verified),
                 token_id=meta.get("id"),
                 token_name=meta.get("name"),
             )

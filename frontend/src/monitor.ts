@@ -1,3 +1,4 @@
+import type { YearBoundary } from './publications'
 import {sessionTitle} from './marketSessions.ts'
 import { stamp } from './time.ts'
 export { stamp }
@@ -13,7 +14,7 @@ export interface Notice {
 }
 export interface Channel {resets_at?:number;state:string;attempts_today:number;daily_limit:number;test_pending:boolean;test_available_at:number|null}
 export interface MonitorStatus {
-  notify_revision?:string;future_missing?:string[];
+  notify_revision?:string;future_missing?:string[];year_boundary?:YearBoundary|null;active_by_kind?:Record<string,number>;
   report_sessions?:string[];report_updates?:boolean;
   enabled:boolean;notify_enabled:boolean;worker_running:boolean;config_error:string|null;report_deadline:string;timezone:string;
   disk_used_threshold_pct:number;min_free_mib:number;last_check:number|null;last_error:string|null;
@@ -32,6 +33,7 @@ export const errors:Record<string,string>={
  notifications_disabled:'请先开启外发通知并保存。',notification_not_configured:'请先配置并保存通道凭据。',
  notification_worker_unavailable:'通知服务未运行，请检查服务状态。',report_unavailable:'对应的正式报告版本不可用。',
  provider_response_too_large:'平台响应过大，无法确认发送结果。',restored_queue:'备份恢复后不重发历史消息。',
+ report_superseded:'平台已受理同日同时段的新版，旧版已停止重试。',
  notification_internal_error:'通知处理失败，请检查应用运行状态。',
  provider_http_400:'平台拒绝消息格式，请检查标题和正文。',provider_http_401:'凭据无效或已被撤销。',
  provider_http_403:'平台拒绝访问，请检查账号、密钥状态及 IP 限制。',
@@ -92,4 +94,25 @@ export function reportReadiness(data:MonitorStatus) {
   if (c.attempts_today>=c.daily_limit)
     return '本地请求额度已用完'+(c.resets_at?'，重置时间 '+stamp(c.resets_at,data.timezone):'')
   return '已满足报告推送的本地配置条件'
+}
+
+// The history table is capped at 100 rows. Counts use the server's full snapshot.
+export function activeIncidentGroups(data:Pick<MonitorStatus,'active_by_kind'|'incidents'>) {
+  const counts:Record<string,number> = {...data.active_by_kind}
+  if (!data.active_by_kind) {
+    for (const row of data.incidents) {
+      if (row.state==='active') counts[row.kind]=(counts[row.kind]??0)+1
+    }
+  }
+  const groups = [
+    {title:'缺报与投递',action:'publications',kinds:['pre_market_missing','intraday_missing','report_missing','mcp_publish'],hint:'核对投递记录、截止时间和正式归档，再决定是否补录。'},
+    {title:'交易日历',action:'calendar',kinds:['calendar_missing'],hint:'核对并补全对应日期的开休市记录。'},
+    {title:'OAuth 授权',action:'',kinds:['oauth_refresh','oauth_expiring','oauth_expired'],hint:'在系统管理中核对授权有效期与最近刷新结果。'},
+    {title:'WebDAV 备份',action:'',kinds:['backup_config','backup_failed','backup_overdue','backup_retention'],hint:'核对最近备份记录、存储空间与保留策略。'},
+    {title:'存储空间',action:'',kinds:['disk_space','disk_probe'],hint:'检查数据库所在磁盘的可用容量与访问权限。'},
+  ]
+  const known = new Set(groups.flatMap(group=>group.kinds))
+  groups.push({title:'其他异常',action:'',kinds:Object.keys(counts).filter(key=>!known.has(key)),hint:'请查看异常记录。'})
+  return groups.map(group=>({...group,count:group.kinds.reduce((n,k)=>n+(counts[k]??0),0)}))
+    .filter(group=>group.count>0)
 }

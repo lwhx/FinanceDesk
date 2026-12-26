@@ -6,13 +6,21 @@ export const quoteLabels: Record<string,string> = {
 
 export type FieldSource = {
   provider?:string; tool?:string; acquired_at?:string; legacy?:boolean
-  section?:string; version?:number; source_ids?:string[]
+  section?:string; version?:number; source_ids?:string[]; row_index?:number
+  original_unit?:string; multiplier?:number; original_field?:string
+  contributors?:{id:string;provider?:string;tool?:string;acquired_at?:string}[]
 }
 export function sourceLabel(source:FieldSource) {
   const kind = source.section === 'portfolio_snapshot' ? '持仓快照' : '个股行情'
-  const origin = source.version ? [kind+' V'+source.version,...(source.source_ids ?? [])]
-    : [source.legacy?'旧记录仅知最后来源':'']
-  return [...origin,source.provider,source.tool,source.acquired_at && archiveStamp(source.acquired_at)]
+  const row=source.row_index===undefined ? '' : '第 '+(source.row_index+1)+' 行'
+  const origin = source.version ? [kind+' V'+source.version,row,...(source.contributors ? [] : source.source_ids ?? [])]
+    : [source.legacy?'旧记录仅知最后来源':'补充日线']
+  const details = source.contributors?.map(c => [c.id,c.provider,c.tool,c.acquired_at && archiveStamp(c.acquired_at)]
+    .filter(Boolean).join(' · ')) ?? []
+  const units:Record<string,string>={shares:'股',units:'份',lots:'手'}
+  const unit = source.original_unit
+  const conversion = unit ? '原单位 '+(units[unit]||unit)+(source.multiplier && source.multiplier>1?' × '+source.multiplier:'') : ''
+  return [...origin,source.provider,source.tool,source.acquired_at && archiveStamp(source.acquired_at),...details,conversion]
     .filter(Boolean).join(' · ')
 }
 
@@ -32,12 +40,73 @@ export function explicitSessions(input:string) {
   })
 }
 
-export function repairTask(market:string,code:string,start_date:string,end_date:string) {
-  const query = {start_date,end_date,symbols:[{market,code}]}
+export type TaskSymbol = {market:string;code:string}
+export type TaskScope = {symbols:TaskSymbol[];start_date:string;end_date:string}
+export type SavedTask = TaskScope & {id:number;archived:boolean;created_at:string}
+export const taskReasons = {
+  calendar_missing:'日历未知', close_missing:'缺收盘价', ohlc_missing:'缺开高低',
+  price_conflict:'价格冲突', volume_conflict:'成交量冲突',
+}
+type TaskReason = keyof typeof taskReasons
+type SymbolIssue = Exclude<TaskReason,'calendar_missing'>
+export type SymbolStatus = TaskSymbol & Record<SymbolIssue,string[]> & {sessions:number;complete:number}
+export type TaskProgress = Omit<SavedTask,'symbols'> & {
+  symbols:SymbolStatus[]; total:number; complete:number; quotes_needed:number
+  conflicts:number; calendar_missing:string[]; next_step:string; waiting:boolean
+}
+
+export function taskScope(text:string,start_date:string,end_date:string,today:string):TaskScope {
+  const valid = (d:string)=>/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d))
+    && new Date(d).toISOString().slice(0,10)===d
+  if(!valid(start_date)||!valid(end_date)||start_date<'1990-01-01'||end_date>today
+    ||end_date<start_date||Date.parse(end_date)-Date.parse(start_date)>=366*86400000)
+    throw new Error('请选择 1990 年以来、截至北京时间今天的连续 1 至 366 个自然日。')
+  const codes = text.toUpperCase().split(/[\s,，、;；]+/).filter(Boolean)
+  if(!codes.length||codes.length>20) throw new Error('每个任务可跟踪 1 至 20 只证券。')
+  if(codes.some(c=>!/^(SH|SZ|BJ)[0-9]{6}$/.test(c)))
+    throw new Error('请输入市场和六位代码，多个证券用空格或逗号分隔，如 SH588710 SZ000823。')
+  if(new Set(codes).size!==codes.length) throw new Error('证券代码重复，请在同一市场仅保留一条。')
+  return {start_date,end_date,symbols:codes.map(c=>({market:c.slice(0,2),code:c.slice(2)}))}
+}
+
+// A complete OHLC count alone says nothing about unknown calendar days,
+// outstanding volume conflicts or today's still-open session.
+export function taskStep(p:TaskProgress) {
+  if(p.calendar_missing.length) return '先核对交易日历'
+  if(p.quotes_needed) return '补录未复权日线'
+  if(p.conflicts) return '复核量价冲突'
+  if(p.waiting) return '等待今日收盘'
+  if(!p.total) return '区间内无开市日'
+  return p.next_step==='complete'&&p.total===p.complete ? '补全完成' : '待复核'
+}
+
+export type TaskIssue = {day:string;symbol:string;reasons:TaskReason[]}
+export function taskIssues(p:TaskProgress):TaskIssue[] {
+  const issues:TaskIssue[]=p.calendar_missing.map(day=>({day,symbol:'',reasons:['calendar_missing']}))
+  for(const s of p.symbols){
+    const days = new Map<string,TaskReason[]>()
+    for(const key of ['close_missing','ohlc_missing','price_conflict','volume_conflict'] as const){
+      for(const day of s[key]){
+        const reasons=days.get(day)??[]
+        reasons.push(key)
+        days.set(day,reasons)
+      }
+    }
+    for(const [day,reasons] of days) issues.push({day,symbol:s.market+s.code,reasons})
+  }
+  return issues.sort((a,b)=>a.day.localeCompare(b.day)||a.symbol.localeCompare(b.symbol))
+}
+
+export function repairTask(scope:TaskScope):string
+export function repairTask(market:string,code:string,start_date:string,end_date:string):string
+export function repairTask(input:TaskScope|string,code?:string,start?:string,end?:string) {
+  const query = typeof input==='string'
+    ? {start_date:start,end_date:end,symbols:[{market:input,code}]}
+    : {start_date:input.start_date,end_date:input.end_date,symbols:input.symbols.map(({market,code})=>({market,code}))}
   return [
     '请用 FinanceDesk 的 get_market_backfill_plan 查询 '+JSON.stringify(query)+'。',
     '先核对未知日历并用 sync_trading_calendar 预览明确的开休市日期，缺失日历补齐后重新查询。',
-    '从可用的同花顺等已授权数据源取得同日未复权行情，核对上市、停牌及成交量单位。无法核实时保留缺口，冲突单独列出。',
-    '按来源分组用 sync_price_history 预览。只预览，先向我列出受影响日期、来源与冲突，等待确认后再携带 confirmation 保存并复查。'
+    '从可用的同花顺等已授权数据源取得已收盘交易日的未复权行情，核对上市、停牌及成交量单位。无法核实时保留缺口，量价冲突单独列出，不覆盖原值。',
+    '按来源分组用 sync_price_history 预览，每批最多 2000 条。日历和日线都只预览，先向我列出受影响日期、来源与冲突，等待确认后再携带对应的 confirmation 保存并复查。'
   ].join('\n')
 }

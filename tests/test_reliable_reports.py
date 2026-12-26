@@ -174,7 +174,7 @@ def test_legacy_0009_quarantine_and_confirmed_migration(tmp_path, formal):
         assert conn.scalars(select(logs.c.error_code).where(logs.c.status == "rejected")).all() == [
             "test_migration_pending"]
     with sqlite3.connect(db) as c:
-        assert check_database(c) == "0016_market_provenance"
+        assert check_database(c) == "0017_market_tasks"
         assert c.execute("SELECT payload FROM report_versions WHERE report_type='daily_market_test' AND version=?", (target,)).fetchone()[0] == raw
     assert publish(engine, DailyReport.model_validate_json(raw), ORIGIN)["status"] == "duplicate"
     if not formal:

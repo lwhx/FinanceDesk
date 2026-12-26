@@ -2,10 +2,10 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
-import { calendarWarning } from '../publications'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
+import CalendarWarnings from './CalendarWarnings.vue'
+import { activeIncidentGroups, type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 
-const emit = defineEmits<{calendar:[]}>()
+const emit = defineEmits<{calendar:[year?:number];publications:[]}>()
 
 const RULE_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -53,6 +53,12 @@ let disposed = false
 const loaded=ref(false)
 
 const stale = computed(() => !data.value?.last_check || Date.now() / 1000 - data.value.last_check > 180)
+const reliable = computed(()=>data.value?.enabled && data.value.worker_running && !stale.value && !data.value.config_error && !data.value.last_error)
+const groups = computed(()=>data.value ? activeIncidentGroups(data.value) : [])
+const calendarYear = computed(()=>{
+  const date = data.value?.incidents.find(r=>r.kind==='calendar_missing' && r.state==='active')?.subject
+  return date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? Number(date.slice(0,4)) : undefined
+})
 const incidents = computed(() => data.value?.incidents.filter(x => !activeOnly.value || x.state === 'active') || [])
 function state(s: string) { return stateLabels[s] || s }
 
@@ -138,19 +144,26 @@ onBeforeUnmount(() => {
     <template v-if="data">
       <n-alert v-if="data.config_error" type="error">监控配置异常：{{ data.config_error }}</n-alert>
       <n-alert v-else-if="!data.enabled" type="info" :show-icon="false">本地监控已停用，可在下方监控配置中随时开启。</n-alert>
-      <n-alert v-else-if="data.last_error || stale" type="warning" :show-icon="false">监控尚无近期成功检查或检查失败，请核查服务。不能据此认为系统健康。</n-alert>
+      <n-alert v-else-if="!data.worker_running || data.last_error || stale" type="warning" :show-icon="false">监控尚无近期成功检查或检查失败，请核查服务。不能据此认为系统健康。</n-alert>
       <div class="monitor-grid">
         <div><span>SQLite 读取</span><strong>{{ data.database === 'readable' ? '可读' : '未知' }}</strong><small>非全库完整性扫描</small></div>
-        <div><span>当前异常</span><strong>{{ data.active_count }}</strong><small>{{ data.enabled && !stale && !data.last_error ? '最近检查结果' : '历史记录，状态待确认' }}</small></div>
+        <div><span>{{reliable?'当前异常':'上次未恢复'}}</span><strong>{{ data.active_count }}</strong><small>{{ reliable ? '最近检查结果' : '历史记录，状态待确认' }}</small></div>
         <div><span>磁盘已用</span><strong>{{ data.disk?.used_pct == null ? '—' : data.disk.used_pct + '%' }}</strong><small>阈值 {{ data.disk_used_threshold_pct }}%</small></div>
         <div><span>磁盘可用</span><strong>{{ bytes(data.disk?.free_bytes) }}</strong><small>最低阈值 {{ data.min_free_mib }} MiB</small></div>
         <div><span>最近盘后交易日</span><strong>{{ data.latest_report_date || '—' }}</strong><small>盘前 {{data.latest_by_session.pre_market || '—'}} · 盘中 {{data.latest_by_session.intraday || '—'}}</small></div>
         <div><span>最近检查（{{ data.timezone }}）</span><strong class="stamp">{{ stamp(data.last_check, data.timezone) }}</strong><small>盘后截止 {{ data.report_deadline }}</small></div>
       </div>
-      <n-alert type="warning" v-if="data.future_missing?.length">
-        {{calendarWarning(data.future_missing)}}
-        <n-button size="tiny" @click="emit('calendar')">前往日历维护</n-button>
+      <n-alert v-if="groups.length" class="active-summary" type="warning" :show-icon="false"
+        :title="reliable?'未恢复异常分类':'上次未恢复记录 · 当前状态待确认'">
+        <div class="incident-group" v-for="group in groups" :key="group.title">
+          <strong>{{group.title}} · {{group.count}} 条</strong>
+          <span>{{group.hint}}</span>
+          <n-button size="small" v-if="group.action==='publications'" @click="emit('publications')">查看自动发布中心</n-button>
+          <n-button size="small" v-if="group.action==='calendar'" @click="emit('calendar',calendarYear)">核对交易日历</n-button>
+        </div>
+        <a href="#incident-log">查看异常记录</a>
       </n-alert>
+      <CalendarWarnings :future="data.future_missing" :boundary="data.year_boundary" @calendar="year=>emit('calendar',year)" />
       <p class="muted small">仅检查本地 SQLite、日报截止与日历、最近一次已记录的 MCP 投递、WebDAV 备份记录及数据库所在磁盘。报告发布通知由「系统管理 → 消息通知」单独订阅。应用或服务器完全宕机时须依赖外部监控。</p>
     </template>
     <div v-else-if="busy" class="empty">正在读取状态…</div>
@@ -219,8 +232,9 @@ onBeforeUnmount(() => {
       </div>
     </n-card>
 
-    <n-card title="异常记录" class="panel">
+    <n-card id="incident-log" title="异常记录" class="panel">
       <template #header-extra><label class="check"><input type="checkbox" v-model="activeOnly">仅未恢复</label></template>
+      <p class="small muted">明细最多显示 100 条，未恢复记录优先。{{reliable?'':'当前无法确认监控状态，以下为历史记录。'}}</p>
       <div v-if="incidents.length" class="table-scroll capped">
         <table>
           <thead><tr><th>异常</th><th>首次检测</th><th>最近检测</th><th>状态</th><th>结束时间</th></tr></thead>
@@ -260,6 +274,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.active-summary { margin: 12px 0; }
+.active-summary a { color: inherit; }
+.incident-group { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; margin: 8px 0; }
+#incident-log { scroll-margin-top: 65px; }
 .monitor-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
 .monitor-grid > div, .channel-grid article { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
 .monitor-grid span, .monitor-grid small { display: block; color: var(--muted); font-size: 12px; }

@@ -1,0 +1,71 @@
+<script setup lang="ts">
+import { ref, computed, shallowRef, watch, onBeforeUnmount } from 'vue'
+import { NButton, NCard } from 'naive-ui'
+import { api } from '../api'
+import { acceptance, type Destination, type Probes } from '../acceptance'
+import type { Build, Runtime } from '../deployment'
+import { stamp } from '../time'
+
+const props=defineProps<{server:Runtime|null;web:Build;checking:boolean;home:boolean;timezone:string}>()
+const emit=defineEmits<{refresh:[];go:[id:string];settings:[tab:string];calendar:[year?:number]}>()
+const results=shallowRef<Probes>({})
+const busy=ref(true)
+const summary=computed(()=>acceptance(props.web,props.server,results.value))
+const nOK=computed(()=>summary.value.checks.filter(c=>c.ok).length)
+const names:Record<Destination,string>={monitor:'系统健康',publications:'发布中心',governance:'数据治理',mcp:'MCP 服务',test:'测试归档',backup:'备份与恢复',calendar:'日历维护'}
+function go(action:Destination,year?:number){
+  if(action==='calendar')emit('calendar',year)
+  else if(action==='mcp'||action==='backup')emit('settings',action)
+  else emit('go',action)
+}
+let sequence=0
+watch(()=>[props.server,props.checking] as const,async ([server,checking])=>{
+  const n=++sequence
+  busy.value=true
+  if(checking)return
+  if(!server){results.value={};busy.value=false;return}
+  const [center,catalog,review]=await Promise.all([
+    api<Probes['center']>('/publications?days=7').catch(()=>undefined),
+    api<Probes['catalog']>('/settings/mcp/catalog').catch(()=>undefined),
+    api<Probes['review']>('/report-recheck?limit=1&summary=true').catch(()=>undefined),
+  ])
+  if(n===sequence){results.value={center,catalog,review};busy.value=false}
+},{immediate:true})
+onBeforeUnmount(()=>{sequence++})
+</script>
+
+<template>
+  <n-card size="small" class="panel acceptance">
+    <div class="line">
+      <strong>升级验收 · v{{web.version}}</strong>
+      <span v-if="busy">正在核对本机服务…</span>
+      <template v-else>
+        <span :class="{issue:nOK!==summary.checks.length}">基础检查 {{nOK}} / {{summary.checks.length}}</span>
+        <span v-if="server?.acceptance" class="muted small">{{stamp(server.acceptance.checked_at,timezone)}}（{{timezone}}）</span>
+      </template>
+      <n-button size="tiny" :loading="busy" @click="emit('refresh')">重新验收</n-button>
+    </div>
+    <template v-if="!busy">
+      <details :open="!home||nOK!==summary.checks.length">
+        <summary>查看检查范围</summary>
+        <div class="line"><span v-for="c in summary.checks" :key="c.title" :class="{issue:!c.ok}">{{c.title}} · {{c.ok?'通过':'待核对'}}</span></div>
+        <p class="muted small">仅核对本机版本、迁移标记和只读接口。报告复检抽查最新一份。客户端授权、外部定时任务、消息实际送达及异机恢复需另行验证。</p>
+      </details>
+      <details v-if="home && summary.todo.length" open>
+        <summary>待办与提醒 · {{summary.todo.length}} 项</summary>
+        <div v-for="item in summary.todo" :key="item.title" class="line task">
+          <span>{{item.title}}</span>
+          <n-button size="tiny" @click="go(item.action,item.year)">{{names[item.action]}}</n-button>
+        </div>
+      </details>
+      <p v-else-if="home" class="muted small">当前检查范围内暂无待办。</p>
+    </template>
+  </n-card>
+</template>
+<style scoped>
+.acceptance{overflow-wrap:anywhere}
+.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+summary{cursor:pointer;margin:6px 0}
+.task{justify-content:space-between;border-top:1px solid var(--border);padding:6px 0}
+.issue{color:#b45a12;font-weight:600}
+</style>

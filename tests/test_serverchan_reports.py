@@ -463,3 +463,121 @@ def test_latest_diagnostics_separate_historical_result_from_current_subscription
     assert diagnostics["pre_market"]["status"] == "accepted"
     assert diagnostics["pre_market"]["trade_date"] == DAY
     assert "never expose" not in str(status) and KEY not in str(status)
+
+
+def test_delayed_retry_does_not_follow_accepted_revision(engine, settings):
+    settings.update_notify(report_sessions=list(SESSIONS), report_updates=True)
+    sent = []
+
+    def sender(_dest, title, _message):
+        sent.append(title)
+        if len(sent) == 1:
+            raise NotificationError("provider_http_429", True, 900)
+
+    publish(engine, sample("post_market"), ORIGIN)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    m = worker(engine, settings, sender)
+    m.tick(now)
+    assert notifications(engine)[0]["status"] == "pending"
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    publish(engine, sample("intraday"), ORIGIN)
+    m.tick(now + timedelta(minutes=1))
+    assert "V2" in sent[-1]
+    worker(engine, settings, sender).tick(now + timedelta(seconds=901))
+    assert len(sent) == 3 and "开盘" in sent[-1]
+    stale, revised, other = notifications(engine)
+    assert stale["status"] == "expired" and stale["last_error"] == "report_superseded"
+    assert stale["attempts"] == 1 and stale["finished_at"] is not None
+    assert revised["status"] == other["status"] == "accepted"
+    diag = m.status()["report_diagnostics"]
+    assert diag["post_market"]["superseded_count"] == 1 and diag["intraday"]["superseded_count"] == 0
+    with engine.connect() as c:
+        assert list(c.scalars(select(attempts.c.status).order_by(attempts.c.id))) == ["failed", "accepted", "accepted"]
+
+
+def test_in_flight_slot_blocks_only_competing_versions(engine, settings):
+    settings.update_notify(report_sessions=list(SESSIONS), report_updates=True)
+    publish(engine, sample("post_market"), ORIGIN)
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    publish(engine, sample("intraday"), ORIGIN)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    m = worker(engine, settings, lambda *_: None)
+    first, revised, other = notifications(engine)
+    assert m.reserve("serverchan", now)[0]["id"] == first["id"]
+    assert m.reserve("serverchan", now)[0]["id"] == other["id"]
+    assert m.reserve("serverchan", now) is None
+    assert notifications(engine)[1]["attempts"] == revised["attempts"] == 0
+
+
+def test_failed_revision_does_not_suppress_a_delayed_first_edition(engine, settings):
+    settings.update_notify(report_sessions=["post_market"], report_updates=True)
+    sent = []
+
+    def sender(_dest, title, _message):
+        sent.append(title)
+        if len(sent) == 1:
+            raise NotificationError("provider_http_429", True)
+        if len(sent) == 2:
+            raise NotificationError("provider_http_403", False)
+
+    publish(engine, sample("post_market"), ORIGIN)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    m = worker(engine, settings, sender)
+    m.tick(now)
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    m.tick(now + timedelta(minutes=1))
+    m.tick(now + timedelta(minutes=16))
+    assert "V1" in sent[-1] and len(sent) == 3
+    assert [b["status"] for b in notifications(engine)] == ["accepted", "failed"]
+
+
+def test_upgrade_retires_stale_queued_report_before_quota_check_without_touching_alerts(engine, settings):
+    settings.update_notify(report_sessions=["post_market"], report_updates=True, daily_limit=1)
+    publish(engine, sample("post_market"), ORIGIN)
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    old, revised = notifications(engine)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    ts = int(now.timestamp())
+    m = worker(engine, settings, lambda *_: pytest.fail("no remaining quota"))
+    with engine.begin() as conn:
+        conn.execute(batches.update().where(batches.c.id == revised["id"]).values(
+            status="accepted", attempts=1, finished_at=ts))
+        conn.execute(attempts.insert().values(batch_id=revised["id"], channel="serverchan",
+                     attempted_at=ts, status="accepted"))
+        m.enqueue(conn, "serverchan", "alert", [1], "incident", ts)
+        m.enqueue(conn, "serverchan", "test", [], "test", ts)
+    assert m.reserve("serverchan", now) is None
+    after = notifications(engine)
+    assert [r["status"] for r in after] == ["expired", "accepted", "pending", "pending"]
+    assert after[0]["attempts"] == old["attempts"] == 0
+    assert after[0]["last_error"] == "report_superseded"
+
+
+def test_due_old_retry_waits_during_revision_send_then_expires(engine, settings):
+    settings.update_notify(report_sessions=["post_market"], report_updates=True)
+    started, release = Event(), Event()
+    calls = []
+
+    def send(_dest, title, _message):
+        calls.append(title)
+        if len(calls) == 1:
+            raise NotificationError("provider_http_429", True)
+        started.set()
+        assert release.wait(5)
+
+    m = worker(engine, settings, send)
+    publish(engine, sample("post_market"), ORIGIN)
+    now = datetime.now(SH) + timedelta(seconds=1)
+    m.tick(now)
+    publish(engine, sample("post_market", base=1, price=12), ORIGIN)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(m.tick, now + timedelta(minutes=1))
+        try:
+            assert started.wait(5)
+            assert m.reserve("serverchan", now + timedelta(minutes=16)) is None
+            assert [b["status"] for b in notifications(engine)] == ["pending", "sending"]
+        finally:
+            release.set()
+        job.result(timeout=5)
+    assert [b["status"] for b in notifications(engine)] == ["expired", "accepted"]
+    assert len(calls) == 2

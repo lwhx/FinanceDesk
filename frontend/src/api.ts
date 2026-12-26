@@ -9,7 +9,15 @@ export interface ReportEnvelope {report_type:MarketSession;quality:ReportQuality
 export interface ReportIndex {trade_date:string; report_type:MarketSession; latest_version:number}
 export interface Stock {market:string;code:string;name:string;asset_type?:string}
 export interface StockEntry {report_type:MarketSession;trade_date:string;section:string;version:number;quality:Quality;data:Record<string,unknown>}
-export class ApiError extends Error {constructor(public status:number, public detail:string){super(detail)}}
+export class ApiError extends Error {
+  status:number
+  detail:string
+  constructor(status:number, detail:string){
+    super(detail)
+    this.status=status
+    this.detail=detail
+  }
+}
 let sessionGeneration=0
 // Ignore a delayed unauthorized response from a previous login.
 export function advanceApiSession(){sessionGeneration++}
@@ -34,7 +42,13 @@ export function apiPut<T>(path:string,body:unknown):Promise<T>{
 }
 
 type Coverage = { total: number; usable: number }
+export type PublicationTargets = {min_completeness:number; min_verified:number}
+export function validTargets(t:PublicationTargets) {
+  return Object.values(t).every(value=>Number.isInteger(value) && value>=0 && value<=100)
+}
+type Metric = Coverage & {minimum:number; met:boolean; gaps:string[]}
 export interface ReportQuality {
+  targets?: {completeness:Metric; verified:Metric; met:boolean}
   session: MarketSession
   closing_archive:boolean
   modules: Record<string,string>

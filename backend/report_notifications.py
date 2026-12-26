@@ -7,13 +7,39 @@ from datetime import date
 from decimal import Decimal
 from urllib.parse import urlencode
 
-from sqlalchemy import and_, insert, select
+from sqlalchemy import and_, func, insert, select, update
 
 from .db import app_settings, notification_batches as batches, publication_deliveries as links
 from .notifications import NotificationError
 from .period_reports import daily_flow
 from .report_values import series_readings
 from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports, formal_versions, storage_key
+
+
+def _same_slot(status, *, newer=False):
+    """Correlate by immutable delivery links, including manual retry batches."""
+    other, peer = links.alias(), batches.alias()
+    query = select(1).select_from(links.join(other, and_(
+        other.c.trade_date == links.c.trade_date, other.c.report_type == links.c.report_type,
+    )).join(peer, peer.c.id == other.c.batch_id)).where(
+        links.c.batch_id == batches.c.id, peer.c.channel == batches.c.channel,
+        peer.c.kind == "report", peer.c.status == status)
+    if newer:
+        query = query.where(other.c.version > links.c.version)
+    return query.correlate(batches).exists()
+
+
+def expire_superseded(conn, ts):
+    # Acceptance, not merely archiving or attempting a revision, ends an old retry.
+    # Keep the original provider response in notification_attempts for diagnostics.
+    conn.execute(update(batches).where(
+        batches.c.channel == "serverchan", batches.c.kind == "report", batches.c.status == "pending",
+        _same_slot("accepted", newer=True),
+    ).values(status="expired", finished_at=ts, last_error="report_superseded"))
+
+
+def slot_available():
+    return (batches.c.kind != "report") | ~_same_slot("sending")
 
 
 def latest_report_delivery(conn, session):
@@ -28,7 +54,10 @@ def latest_report_delivery(conn, session):
         .order_by(r.trade_date.desc(), d.id.desc()).limit(1)).first()
     if not row:
         return None
-    return dict(trade_date=row.trade_date, version=row.latest_version,
+    superseded = conn.scalar(select(func.count()).select_from(links.join(batches, b.id == d.batch_id))
+        .where(d.trade_date == row.trade_date, d.report_type == session, d.version < row.latest_version,
+               b.status == "expired", b.last_error == "report_superseded"))
+    return dict(trade_date=row.trade_date, version=row.latest_version, superseded_count=superseded,
                 status=row.status or ("unknown" if row.batch_id else row.decision or "unknown"),
                 attempts=row.attempts, last_error=row.last_error)
 

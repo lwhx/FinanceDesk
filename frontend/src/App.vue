@@ -44,6 +44,8 @@ function backfilled(receipt:Receipt) {
   notice.value=receipt.status==='duplicate'?'其他入口已归档相同版本，未重复发送。':receipt.trade_date+' '+sessionTitle(receipt.report_type)+' 已补入正式区。'
   centerChanged()
 }
+const UpgradeChecklist=defineAsyncComponent(()=>import('./components/UpgradeChecklist.vue'))
+const MarketTasks=defineAsyncComponent(()=>import('./components/MarketTasks.vue'))
 const MarketGaps=defineAsyncComponent(()=>import('./components/MarketGaps.vue'))
 const MarketImport=defineAsyncComponent(()=>import('./components/MarketImport.vue'))
 const ReportImport=defineAsyncComponent(()=>import('./components/ReportImport.vue'))
@@ -53,6 +55,7 @@ const CandlePanel=defineAsyncComponent(()=>import('./components/CandlePanel.vue'
 const MarketOverview=defineAsyncComponent(()=>import('./components/MarketOverview.vue'))
 const MarketChart=defineAsyncComponent(()=>import('./components/MarketChart.vue'))
 const BackupPanel=defineAsyncComponent(()=>import('./components/BackupPanel.vue'))
+const openingDate=ref<string>()
 const TradeJournal=defineAsyncComponent(()=>import('./components/TradeJournal.vue'))
 const PortfolioPanel=defineAsyncComponent(()=>import('./components/PortfolioPanel.vue'))
 const ObservationPanel=defineAsyncComponent(()=>import('./components/ObservationPanel.vue'))
@@ -321,7 +324,14 @@ async function loadCalendar(){
   const epoch=sessionEpoch,requestedYear=year.value
   try{const rows=await api<unknown[]>('/calendar?year='+encodeURIComponent(requestedYear));if(epoch===sessionEpoch&&logged.value&&requestedYear===year.value)calendar.value=rows}catch(e){if(epoch===sessionEpoch)fail(e)}
 }
-function navigate(id:string){
+function openCalendar(target?:number){
+  year.value=target?String(target):beijingToday().slice(0,4)
+  calendar.value=[]
+  systemTab.value='data'
+  navigate('system')
+}
+function navigate(id:string,initialOpeningDate?:string){
+  openingDate.value=initialOpeningDate
   if(menu.value==='publications' && id!=='publications' && !reportBusy.value)void centerChanged()
   if(menu.value==='publications' && id!=='publications')backfill.value=undefined
   if(menu.value==='test' && id!=='test')history.replaceState(null,'',location.pathname)
@@ -428,7 +438,10 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <n-button size="tiny" @click="checkVersion">重查版本</n-button>
           <n-button size="tiny" @click="reloadPage">重新加载</n-button>
         </n-alert>
-        <template v-if="menu==='home'||menu==='monitor'">
+        <UpgradeChecklist v-if="menu==='home'||menu==='monitor'" :server="server" :web="web" :checking="probing"
+          :timezone="siteTimezone" :home="menu==='home'" @refresh="checkVersion" @go="navigate" @calendar="openCalendar"
+          @settings="systemTab=$event;navigate('system')"/>
+        <template v-if="menu==='monitor'">
           <n-alert v-if="pending?.days" type="warning" class="panel" title="有历史测试稿待迁移">
             {{pending.days}} 个日期、{{pending.versions}} 个版本，最早为 {{pending.first}}。涉及日期的盘后正式稿暂不能入库。请先核对测试标记并备份，迁移后仍需补录正式稿。
             <n-button size="tiny" @click="navigate('test')">查看待迁移记录</n-button>
@@ -456,6 +469,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <KeepAlive>
           <RecheckPanel v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
+        <MarketTasks v-if="menu==='governance'" @import="openCalendar()"/>
         <MarketGaps v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>
         <ReportQuality v-if="menu==='review'&&detail" :quality="detail.quality"/>
         <template v-if="menu==='test'"><TestArchive @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
@@ -481,8 +495,8 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <template v-else-if="menu==='verification'"><ObservationPanel :session="selectedSession" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='period'"><PeriodReportPanel :dark="dark" :default-date="selectedDate" @stock="openStock" @report="openReport"/></template>
         <template v-else-if="menu==='backtest'"><BacktestPanel :dark="dark" @stock="openStock"/></template>
-        <template v-else-if="menu==='trades'"><TradeJournal @stock="openStock"/></template>
-        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades')"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
+        <template v-else-if="menu==='trades'"><TradeJournal :opening-date="openingDate" @stock="openStock"/></template>
+        <template v-else-if="menu==='portfolio'"><p v-if="selectedSession!=='post_market'" class="muted">持仓估值按正式盘后复盘的收盘价计算，下方单独展示{{session.title}}中的原始快照。</p><PortfolioPanel :report-date="selectedDate" :report-version="selectedSession==='post_market'?detail?.version:undefined" :dark="dark" @stock="openStock" @journal="navigate('trades',$event)"/><SectionPanel v-if="r" title="所选日报原始持仓快照" :data="r.portfolio_snapshot" :quality="r.data_quality.portfolio_snapshot" @stock="openStock"/></template>
         <template v-else-if="menu==='publications'">
           <div v-if="backfill" ref="fillPanel">
             <n-card class="panel" :title="'补报 · '+backfill.day+' '+sessionTitle(backfill.session)">
@@ -492,7 +506,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             </n-card>
           </div>
           <PublicationCenter ref="center" @open="openReport" @backfill="prepareBackfill"
-            @notifications="systemTab='notify';navigate('system')" @calendar="systemTab='data';navigate('system')"
+            @notifications="systemTab='notify';navigate('system')" @calendar="openCalendar"
             @migration="navigate('test')" @monitor="navigate('monitor')"/>
           <ScheduledReports @changed="centerChanged"/>
         </template>
@@ -502,7 +516,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <n-button size="small" @click="navigate('publications')">自动发布中心</n-button>
             <n-button size="small" @click="navigate('governance')">数据治理</n-button>
             <n-button size="small" @click="systemTab='backup';navigate('system')">检查备份与恢复</n-button>
-          </DeploymentPanel><MonitorPanel @calendar="systemTab='data';navigate('system')"/>
+          </DeploymentPanel><MonitorPanel @calendar="openCalendar" @publications="navigate('publications')"/>
         </template>
         <template v-else-if="menu==='system'">
           <div class="system-tabs">

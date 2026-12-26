@@ -345,6 +345,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
                 <p>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
                 <p class="small" v-if="s.delivery.last_error">{{errorLabel(s.delivery.last_error)}}</p>
                 <p class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
+                <p v-if="s.delivery.superseded_count" class="small">同日同时段已有 {{s.delivery.superseded_count}} 批旧版通知因新版受理而停止重试。</p>
               </template>
               <p v-else class="muted small">暂无正式报告</p>
             </div>

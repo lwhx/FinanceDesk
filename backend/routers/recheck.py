@@ -67,8 +67,7 @@ def _summary(payload, quality):
     # The per-row diagnostic arrays can be large. Retrieve these only on drill-down.
     summary = {key: quality[key] for key in ("session", "closing_archive", "counts", "modules",
                                             "statistics", "warnings")}
-    summary["empty_modules"] = [name for name, status in quality["modules"].items()
-                                if status != "not_applicable" and not payload.get(name)]
+    summary["empty_modules"] = quality["targets"]["completeness"]["gaps"]
     return summary
 
 

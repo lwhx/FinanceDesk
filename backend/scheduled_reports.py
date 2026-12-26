@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as Poo
 from .archive import publish
 from .crypto import CryptoError
 from .db import scheduled_reports as jobs
+from .quality_targets import Targets
 from .portfolio import LedgerError
 from .report_spaces import session_name, test_marker
 from .schemas import DailyReport
@@ -123,7 +124,10 @@ def prepare(ctx, body, confirmation=None):
     run_at = resolve_run_at(body.run_at, body.timezone, now())
     if report.generated_at.timestamp() > run_at:
         raise LedgerError("schedule_before_generation", 422)
-    receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=True)
+    targets = Targets(min_completeness=body.min_completeness, min_verified=body.min_verified)
+    receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=True, targets=targets)
+    if receipt["error_code"] == "quality_target_missed" and confirmation is None:
+        return receipt
     if not receipt["success"]:
         raise LedgerError(receipt["error_code"] or "schedule_preflight_failed")
     if receipt["projected_status"] == "duplicate":
@@ -140,7 +144,10 @@ def prepare(ctx, body, confirmation=None):
     # Replaying an old confirmation after cancellation cannot resurrect a job.
     crypto = ctx.settings_store.crypto
     # Preserve column order in the user-supplied records, as direct imports do.
-    raw = json.dumps({"timezone": body.timezone, "report": report.model_dump(mode="json")},
+    draft = {"timezone": body.timezone, "report": report.model_dump(mode="json")}
+    if targets.min_completeness or targets.min_verified:
+        draft["targets"] = targets.model_dump()
+    raw = json.dumps(draft,
                      separators=(",", ":"), ensure_ascii=False)
     fingerprint = hashlib.sha256(f"{run_at}/{prior.id if prior else 0}/{receipt['version']}/{raw}".encode()).hexdigest()
     if confirmation is None:
@@ -188,6 +195,7 @@ def execute(ctx, row, stamp):
         raw = ctx.settings_store.crypto.decrypt(draft_key(row), row["payload"])
         draft = json.loads(raw)
         zone = ZoneInfo(draft["timezone"])
+        targets = Targets.model_validate(draft.get("targets", {}))
         report = DailyReport.model_validate(draft["report"])
         if (test_marker(draft["report"]) or report.trade_date.isoformat() != row["trade_date"]
                 or session_name(report.report_type) != row["report_type"]):
@@ -205,7 +213,7 @@ def execute(ctx, row, stamp):
         # The archive itself enforces calendar, version, monotonic time and content deduplication.
         # After a crash following commit, even an expired job may acknowledge an existing copy.
         check_only = expired or row["exhausted"]
-        receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=check_only)
+        receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=check_only, targets=targets)
     except (OperationalError, PoolTimeout):
         settle(ctx, row, stamp, error="database_unavailable", retry=not expired)
         return

@@ -23,6 +23,10 @@ export interface Snapshot {
   trade_date:string;version:number;status:string;positions:number|null;
   market_value_cny:string|null;unrealized_pnl_cny:string|null;daily_pnl_cny:string|null
 }
+export function tradeDefaults(today:string, openingDate?:string) {
+  if(openingDate) return {side:'opening',day:openingDate,clock:'00:00:00'} as const
+  return {side:'buy',day:today,clock:'09:30:00'} as const
+}
 export const sideLabels={opening:'期初持仓',buy:'买入',sell:'卖出'}
 export const ledgerErrors:Record<string,string>={
   asset_type_conflict:'同一市场与代码已有不同证券类型，请核对先前记录。',

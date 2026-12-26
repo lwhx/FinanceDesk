@@ -265,3 +265,14 @@ def test_retry_drops_resolved_incidents_even_after_restart(db, keep_backup_alert
         assert len(calls) == 1
         assert status["channels"]["telegram"]["attempts_today"] == 1
         assert status["notifications"][0]["last_error"] == "incidents_cleared"
+
+
+def test_active_counts_cover_every_open_incident_even_if_history_is_truncated(db):
+    with db.begin() as conn:
+        conn.execute(insert(monitor_incidents), [
+            dict(incident_key=str(i), subject=DAY, message="test", kind="report_missing" if i < 101 else "calendar_missing",
+                 state="active" if i < 102 else "resolved", first_seen=i, last_seen=i) for i in range(105)])
+    status = build(db).status(NOW)
+    assert len(status["incidents"]) == 100
+    assert status["active_count"] == 102
+    assert status["active_by_kind"] == {"report_missing": 101, "calendar_missing": 1}

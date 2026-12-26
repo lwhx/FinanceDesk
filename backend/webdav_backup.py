@@ -45,6 +45,7 @@ SCHEMA_REVISIONS = (
     ("0014_asset_types", ("trades",)),
     ("0015_publication_center", ("scheduled_reports", "publication_deliveries")),
     ("0016_market_provenance", ("market_daily",)),
+    ("0017_market_tasks", ("market_tasks",)),
 )
 
 

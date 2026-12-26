@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
 from .report_quality import assess
+from .report_values import RowEvidence, closing_sources
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
@@ -13,11 +14,11 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def canonical_hash(payload):
+def _legacy_hash(payload):
     business = {k: v for k, v in payload.items() if k not in ("generated_at", "base_version", "is_test")}
     if business.get("report_type") == "post_market":
         business["report_type"] = LIVE
-    # Source acquisition times are transport provenance, not changes to evidence.
+    # Up to v1.1.5 the digest excluded acquisition times unconditionally.
     business["data_sources"] = [
         {k: v for k, v in source.items() if k != "acquired_at"}
         for source in sorted(business["data_sources"], key=lambda s: s["id"])
@@ -27,25 +28,51 @@ def canonical_hash(payload):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def _quote_hash(payload, digest):
+    """Only changes in a cited quote's closing eligibility affect deduplication."""
+    if session_name(payload.get("report_type", LIVE)) != "post_market":
+        return digest
+    sections = ("stock_daily", "portfolio_snapshot")
+    if not any(payload.get(section) for section in sections):
+        return digest
+    day = payload["trade_date"]
+    # Persist a deterministic signature, independent of the wall clock on retries.
+    ids = closing_sources(payload, day, check_now=False)
+    late_or_early = []
+    for section in sections:
+        evidence = RowEvidence(payload, section, day)
+        for index, row in enumerate(payload.get(section, [])):
+            if row.get("close") is not None and "invalid_close_time" in evidence.problems(row, close_ids=ids):
+                late_or_early.append((section, index))
+    return hashlib.sha256((digest + json.dumps(late_or_early)).encode()).hexdigest()
+
+
+def canonical_hash(payload):
+    return _quote_hash(payload, _legacy_hash(payload))
+
+
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             token_id: int | None=None, token_name: str | None=None, dry_run: bool=False,
-            *, backfill: bool=False, require_clean: bool=False):
+            *, backfill: bool=False, require_clean: bool=False, targets=None):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
     session = session_name(report.report_type)
     kind = storage_key(session, is_test)
-    digest = canonical_hash(payload)
+    legacy = _legacy_hash(payload)
+    digest = _quote_hash(payload, legacy)
     key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
         # Use the same SQLite snapshot (write lock for submissions) for the
         # quality decision and insert, even if the client already did a dry run.
-        quality = assess(payload, conn)
-        if require_clean and (quality["warnings"] or quality["exclusions"]):
+        quality = assess(payload, conn, targets=targets)
+        below_target = not quality["targets"]["met"]
+        if below_target or (require_clean and (quality["warnings"] or quality["exclusions"])):
             return {"success": False, "status": "rejected", "dry_run": True,
-                    "projected_status": None, "error_code": "quality_review_required",
+                    "projected_status": None,
+                    "error_code": "quality_target_missed" if below_target else "quality_review_required",
                     "retryable": False, "report_url": None, "version": None,
                     "is_test": is_test, "report_type": session, "quality": quality, "trade_date": day}
 
@@ -80,6 +107,13 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             version_key, versions.c.content_hash == digest)).scalar_one_or_none()
         if duplicate is not None:
             return result("duplicate", duplicate)
+        if digest != legacy and current is not None:
+            # Read old versions in place. Their stored digest ignored all source
+            # times, including a move across the exchange close.
+            old = conn.execute(select(versions.c.version, versions.c.payload).where(
+                version_key, versions.c.content_hash == legacy)).first()
+            if old and _quote_hash(json.loads(old.payload), legacy) == digest:
+                return result("duplicate", old.version)
         open_day = conn.execute(select(calendar.c.is_open).where(
             calendar.c.trade_date == day)).scalar_one_or_none()
         if open_day != 1:

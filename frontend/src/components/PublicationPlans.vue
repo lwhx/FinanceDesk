@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { sessions, type MarketSession } from '../marketSessions'
-import {planPreset, planPreview, sessionSettings, type PublicationPlans, type PublicationData} from '../publications'
+import {planPreset, planPreview, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
 
 const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
 const emit = defineEmits<{saved:[];monitor:[];notifications:[]}>()
@@ -12,9 +12,7 @@ const draft = ref<PublicationPlans>()
 const quickStart = ref('')
 const reviewing = ref(false)
 const estimate = computed(()=>draft.value && planPreview(props.data.rows,draft.value))
-const preview = computed(()=>draft.value && sessions.map(session=>({
-  ...session, ...sessionSettings({...props.data,plans:draft.value!},session.id),
-})))
+const preview = computed(()=>draft.value && publicationChecks({...props.data,plans:draft.value}))
 
 function preset(ids: MarketSession[]) {
   if (draft.value && ids.length) draft.value=planPreset(draft.value,ids,quickStart.value)
@@ -23,9 +21,8 @@ const base = ref('')
 const issue = ref('')
 const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
-const summary = computed(()=>sessions.map(s=>({...s,...sessionSettings(props.data,s.id)})))
-const outside = computed(()=>summary.value.filter(s=>s.outside).map(s=>s.title))
-const unsubscribed = computed(()=>summary.value.filter(s=>s.unsubscribed).map(s=>s.title))
+const summary = computed(()=>publicationChecks(props.data))
+const attention = computed(()=>summary.value.filter(s=>s.issues.length).length)
 
 function edit() {
   base.value=props.revision
@@ -67,7 +64,7 @@ async function next() {
   <section class="plans">
     <div class="bar">
       <strong>发布计划与通知</strong>
-      <span class="small muted">当前设置 · 缺报截止时间按 {{data.timezone}}</span>
+      <span class="small muted">三时段配置自检 · {{attention}} 个时段待核对 · {{data.timezone}}</span>
       <div class="bar links" v-if="!draft">
         <n-button size="small" :disabled="disabled" @click="edit">快速设置计划</n-button>
         <n-button size="small" @click="emit('notifications')">设置报告订阅</n-button>
@@ -76,18 +73,22 @@ async function next() {
     </div>
     <div class="compare">
       <section v-for="s in summary" :key="s.id">
-        <strong>{{s.title}}</strong>
+        <div class="bar">
+          <strong>{{s.title}} · {{s.time}}</strong>
+          <span class="small" :class="s.issues.length?'attention':'muted'">{{s.issues.length?'待核对':s.planned?'本地配置齐全':'计划外'}}</span>
+        </div>
         <dl>
           <dt>统计范围</dt><dd>{{s.scope}}</dd>
           <dt>报告推送</dt><dd>{{s.report}}</dd>
           <dt>缺报检查</dt><dd>{{s.check}}</dd>
           <dt>新告警推送</dt><dd>{{s.alert}}</dd>
         </dl>
+        <ul v-if="s.issues.length" class="small attention">
+          <li v-for="problem in s.issues" :key="problem">{{problem}}</li>
+        </ul>
       </section>
     </div>
-    <p class="muted small">发布计划只影响缺报统计，不会创建投递任务或变更告警。报告推送仅支持 Server酱，通道配置不代表历史送达。</p>
-    <p class="attention" v-if="outside.length">{{outside.join('、')}} 当前不在统计计划内，仍启用了缺报检查。请按需调整监控规则。</p>
-    <p class="attention" v-if="unsubscribed.length && data.serverchan_state==='configured'">计划内的{{unsubscribed.join('、')}}未订阅，归档后不会推送报告。</p>
+    <p class="muted small">自检按站点日期 {{data.today}} 和当前设置计算。发布计划只影响缺报统计，外部任务仍需在发布端设置并核对执行记录。报告推送仅支持 Server酱，实际受理情况见下方通知记录。</p>
     <p class="muted small" v-if="revision==='initial'">尚未设置计划，默认统计三个时段的全部交易日。</p>
     <p v-if="message" role="status">{{message}}</p>
     <form v-if="draft" @submit.prevent="next">
@@ -114,8 +115,7 @@ async function next() {
         <p>{{data.start_date}} 至 {{data.end_date}} 内，计划内缺报从 {{estimate.previous}} 个时段变为 {{estimate.planned}} 个，历史空档 {{estimate.historical}} 个。仅计算已知交易日，不会删除报告。</p>
         <div v-for="s in preview" :key="s.id">
           <b>{{s.title}}</b> · {{s.scope}}
-          <span v-if="s.outside" class="attention"> · 缺报检查仍在运行</span>
-          <span v-if="s.unsubscribed" class="attention"> · 未订阅报告</span>
+          <span v-if="s.issues.length" class="attention"> · {{s.issues.join('，')}}</span>
         </div>
         <p class="small muted">这里只保存统计计划。请在外部发布端单独设置任务，按需在「消息通知」订阅报告，在「系统健康」配置缺报检查。站内预约保持不变。</p>
       </section>
@@ -141,6 +141,7 @@ form{border-top:1px solid var(--border);margin-top:12px;padding-top:12px}
 .compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
 .compare section{border-radius:8px;background:var(--bg);padding:10px 12px;min-width:0}
 .compare dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:6px 0 0;font-size:13px}
+.compare ul{padding-left:18px;margin:8px 0 0;line-height:1.65}
 .compare dt{color:var(--muted)}
 .compare dd{margin:0;text-align:right}
 .attention{color:#a44826}

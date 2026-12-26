@@ -5,7 +5,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from ..quality_targets import Targets
 from sqlalchemy import delete, and_, case, func, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
@@ -60,7 +61,7 @@ class McpAuthorizeInput(BaseModel):
 
 
 def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False,
-                    *, backfill: str | None = None, require_clean: bool = False):
+                    *, backfill: str | None = None, require_clean: bool = False, targets=None):
     if backfill is not None and backfill != f"{body.trade_date}/{session_name(body.report_type)}":
         raise HTTPException(422, "backfill_target_mismatch")
     try:
@@ -68,7 +69,7 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             ctx.engine,
             body,
             ctx.current_origin(),
-            source=source, dry_run=dry_run, backfill=backfill is not None, require_clean=require_clean,
+            source=source, dry_run=dry_run, backfill=backfill is not None, require_clean=require_clean, targets=targets,
             token_id=token_id,
             token_name=token_name,
         )
@@ -140,6 +141,33 @@ def sync_positions(body: SyncInput, ctx: AppContext = Depends(get_ctx)):
     return synchronize(ctx, "web", body)
 
 
+class TargetedReport(Targets):
+    report: DailyReport
+    require_clean: StrictBool = False
+
+    def thresholds(self):
+        return Targets(min_completeness=self.min_completeness, min_verified=self.min_verified)
+
+
+# A new route prevents old servers from ignoring the checks as unknown query options.
+@router.post("/internal/v1/reports/preview/targets", dependencies=[Depends(require_internal)])
+def target_preview(body: TargetedReport, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body.report, "mcp", dry_run=True, require_clean=body.require_clean,
+                           targets=body.thresholds())
+
+
+@router.post("/internal/v1/reports/publish/targets", dependencies=[Depends(require_internal)])
+def target_publish(body: TargetedReport, request: Request, ctx: AppContext = Depends(get_ctx)):
+    return _bridge_publish(body.report, request, ctx, require_clean=body.require_clean, targets=body.thresholds())
+
+
+@router.post("/api/v1/reports/{action}/targets", dependencies=[Depends(require_session), Depends(browser_write)])
+def targeted_import(action: Literal["preview", "import"], body: TargetedReport,
+                    ctx: AppContext = Depends(get_ctx), backfill: str | None = Query(None, max_length=32)):
+    return _persist_report(ctx, body.report, "manual", dry_run=action == "preview", backfill=backfill,
+                           require_clean=body.require_clean, targets=body.thresholds())
+
+
 @router.post("/internal/v1/reports/preview/strict", dependencies=[Depends(require_internal)])
 def strict_preview(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
     return _persist_report(ctx, body, "mcp", dry_run=True, require_clean=True)
@@ -160,14 +188,14 @@ def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depe
     return _bridge_publish(body, request, ctx, require_clean=False)
 
 
-def _bridge_publish(body, request, ctx, *, require_clean):
+def _bridge_publish(body, request, ctx, *, require_clean, targets=None):
     raw_tid = request.headers.get("x-mcp-token-id", "").strip()
     tid = int(raw_tid) if raw_tid.isdigit() else None
     tname = None
     if tid is not None:
         with ctx.engine.connect() as conn:
             tname = conn.execute(select(mcp_tokens.c.name).where(mcp_tokens.c.id == tid)).scalar_one_or_none()
-    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean)
+    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean, targets=targets)
 
 
 @router.post("/api/v1/reports/preview", dependencies=[Depends(require_session), Depends(browser_write)])
