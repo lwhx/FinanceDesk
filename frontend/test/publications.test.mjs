@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {groupDays,hasGap,slotDetail,retryRequest} from '../src/publications.ts'
+import {groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -34,4 +34,26 @@ test('retry request requires server permission, delivery id and exact archived v
   const delivery={id:17,status:'failed',can_retry:true}
   assert.equal(retryRequest({...gap,delivery}),null)
   assert.deepEqual(retryRequest({...archive,delivery}),{id:17,trade_date:'2026-12-25',report_type:'intraday',version:2})
+})
+
+test('history outside the plan remains backfillable but never increases planned gap totals',()=>{
+  const old={...gap,state:'historical_gap',in_plan:false,overdue:false,historical_gap:true}
+  assert.equal(hasGap(old),false)
+  assert.equal(canBackfill(old),true)
+  assert.equal(groupDays([old],true).length,0)
+  assert.equal(slotDetail({...old,state:'test_only'}),'历史空档')
+  for(const row of [old,gap]){
+    assert.equal(canBackfill({...row,schedule:{status:'pending'}}),false)
+    assert.equal(canBackfill({...row,schedule:{status:'running'}}),false)
+    assert.equal(canBackfill({...row,migration_pending:true}),false)
+  }
+  assert.equal(canBackfill(gap),true)
+  assert.equal(canBackfill(archive),false)
+})
+
+test('old failed batches remain visible after revision or acceptance without enabling replay',()=>{
+  const row={...archive,delivery_history:[{version:2,status:'accepted'},{version:2,status:'failed'},{version:1,status:'failed'}]}
+  assert.equal(failedBatches(row),2)
+  assert.equal(retryRequest(row),null)
+  assert.equal(failedBatches(gap),0)
 })

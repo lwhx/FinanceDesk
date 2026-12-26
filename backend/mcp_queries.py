@@ -14,7 +14,7 @@ from .market_data import History, MarketBatch, history, ingest, gaps
 from .observations import verify_observations
 from .portfolio import LedgerError, portfolio
 from .portfolio_sync import checked_day, PortfolioQuery, SyncInput, read_portfolio, synchronize
-from .report_quality import assess
+from .report_quality import assess, mcp_exclusions, preflight
 from .report_spaces import (SESSIONS, formal_reports as reports, formal_versions as versions,
                             session_name, storage_key)
 from .schemas import ReportType, SECTION_NAMES, SH, StrictModel
@@ -175,7 +175,9 @@ def report(conn, q, scopes):
             details["statistics"].pop("closes", None)
             details["warnings"] = [w for w in details["warnings"]
                                    if not w.startswith(("portfolio_snapshot.", "closes."))]
-        result.update(warnings=details["warnings"], statistics=details["statistics"], rows=details["rows"])
+        result.update(warnings=details["warnings"], statistics=details["statistics"], rows=details["rows"],
+                      preflight=preflight(details["statistics"]),
+                      exclusions=mcp_exclusions(details, with_prices="portfolio.read" in scopes))
     return result
 
 

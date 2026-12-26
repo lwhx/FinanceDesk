@@ -3,6 +3,8 @@ import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
 
+const emit = defineEmits<{ changed: [] }>()
+
 interface Run {
   id: number
   backup_day: string
@@ -107,6 +109,10 @@ async function refresh() {
   try {
     const data = await api<Status>('/backups')
     if (!disposed) {
+      const previous = status.value
+      if (previous && (previous.enabled !== data.enabled || previous.runs[0]?.finished_at !== data.runs[0]?.finished_at)) {
+        emit('changed')
+      }
       status.value = data
       queued.value = false
     }

@@ -10,6 +10,7 @@ from sqlalchemy import delete, insert, select
 
 from .. import __version__
 from ..db import reports, sessions
+from ..deployment import identity, maintenance
 from ..security import token_hash, verify_password
 from ..settings import SettingsError
 from .deps import (
@@ -52,9 +53,11 @@ def health(ctx: AppContext = Depends(get_ctx)):
 
 
 @router.get("/api/v1/runtime", dependencies=[Depends(require_session)])
-def runtime():
-    """Return only the running release, never the image environment or credentials."""
-    return {"version": __version__}
+def runtime(request: Request, details: bool = False, ctx: AppContext = Depends(get_ctx)):
+    """Keep the original one-field response for older clients."""
+    if not details:
+        return {"version": __version__}
+    return {**identity(request.app.state.web_dist), **maintenance(ctx)}
 
 
 def _open_setup_allowed() -> bool:

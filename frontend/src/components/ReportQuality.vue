@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NCard, NTag } from 'naive-ui'
+import { NAlert, NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
-import { reasonLabels } from '../qualityHints'
+import { reasonLabels, rowRanges } from '../qualityHints'
 import { labels, qualityLabels } from '../sections'
 
 const props = defineProps<{ quality: ReportQuality }>()
+const zero = computed(() => props.quality.preflight?.zero_usable || [])
 const coverage = computed(() => {
   const s = props.quality.statistics
-  const fraction = (counts: { usable:number; total:number }) => counts.total ? counts.usable + ' / ' + counts.total : '无数据'
-  const items = [['指数', fraction(s.market_indices)], ['板块', fraction(s.sector_rankings)]]
-  if (props.quality.session==='post_market') items.push(['收盘价', fraction(s.closes)])
+  const fraction = (key:'market_indices'|'sector_rankings'|'closes') => {
+    const {usable, total} = s[key]
+    if (!total) return '无数据'
+    const rate = props.quality.preflight?.rates_pct[key] ?? Number((100 * usable / total).toFixed(2))
+    return usable + ' / ' + total + ' · ' + rate + '%'
+  }
+  const items = [['指数', fraction('market_indices')], ['板块', fraction('sector_rankings')]]
+  if (props.quality.session==='post_market') items.push(['收盘价', fraction('closes')])
   items.push(['成交额', s.turnover ? '可用' : '不可用'],['净流入', s.net_inflow ? '可用' : '不可用'])
   return items
 })
@@ -28,15 +34,36 @@ function explain(code:string) {
 <template>
   <n-card class="panel" size="small" title="日报质量与统计可用性">
     <template #header-extra><n-tag size="small" :type="quality.warnings.length?'warning':'default'">{{quality.counts.verified||0}} / {{Object.keys(quality.modules).length}} 个模块已核实</n-tag></template>
+    <n-alert v-if="zero.length" type="warning" title="已有记录，但以下项目没有可统计的数据">
+      <div v-for="key in zero" :key="key">{{ labels[key] || '收盘价' }} · {{ quality.preflight?.guidance[key] }}</div>
+      请对照下方字段和行号核实原始来源，再决定是否修订。未核实的记录请保留原状态。
+    </n-alert>
     <div class="coverage"><div v-for="[label,value] in coverage" :key="label"><small class="muted">{{ label }}</small><strong>{{ value }}</strong></div></div>
-    <p class="muted small">{{sessionTitle(quality.session)}} · 数字为可统计条数 / 归档条数，按当前规则重新解析。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
+    <p class="muted small">{{sessionTitle(quality.session)}} · 显示可统计条数 / 提交条数和可用率，收盘价按证券去重。{{quality.closing_archive?'仅正式盘后版本用于收盘估值与周月报。':'本报告不计入收盘估值与周月报。'}}</p>
     <p v-if="aliases" class="muted small">已兼容 {{ aliases }} 条使用其他涨跌幅字段的记录，归档原文保持不变。</p>
     <p v-if="sections.some(k=>quality.modules[k]==='partial')" class="muted small">部分核实的指数和板块只统计明确标注为已核实、日期与来源符合要求的记录。</p>
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code">{{ explain(code) }}</li></ul>
+    <details v-if="quality.exclusions?.length">
+      <summary>查看排除原因、字段与行号（{{ quality.exclusions.length }} 组）</summary>
+      <p class="muted small">行号按各模块原始顺序从 1 开始。同一行可有多个问题，独立报价与持仓核对分别判定。</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>模块</th><th>字段</th><th>排除原因</th><th>原始行号</th></tr></thead>
+          <tbody>
+            <tr v-for="item in quality.exclusions" :key="[item.section,item.field,item.reason].join('.')">
+              <td>{{ labels[item.section] || item.section }}</td>
+              <td><code>{{ item.field }}</code></td>
+              <td>{{ reasonLabels[item.reason] || item.reason }}</td>
+              <td><div class="coordinates">{{ item.section==='market_funds' ? '模块整体' : rowRanges(item.indices) }}</div></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
     <details v-if="quality.warnings.length">
       <summary>如何补全统计字段</summary>
       <p>指数填写市场与六位代码，板块可填写同花顺行业代码 thscode，也可使用唯一的 series_id。涨跌幅使用 pct_change、change_pct 或 price_change_ratio_pct，1.2 表示上涨 1.2%，多个字段必须一致。</p>
-      <p>部分核实的模块需按行填写 verification_status 为 verified、交易日 trade_date 和来源列表 source_ids。只引用模块中当天已核实的来源。收盘统计另需明确为未复权价格。</p>
+      <p>部分核实的模块需按行填写 verification_status 为 verified、交易日 trade_date 和来源列表 source_ids。只引用模块中当天已核实的来源。收盘统计另需当日收盘价 close 和未复权标记 price_basis=unadjusted。</p>
       <p class="muted small">同一行可能有多个问题。请先核实来源再提交修订版本，未确认的记录应保留原核验状态。</p>
     </details>
     <details><summary>查看各模块核实状态</summary>
@@ -45,7 +72,10 @@ function explain(code:string) {
   </n-card>
 </template>
 <style scoped>
-.coverage { display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:10px }
+.coverage { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:10px }
+.n-alert + .coverage { margin-top:12px }
+.coordinates { max-height:9em; overflow:auto }
+code { font-size:12px }
 .coverage div { background:var(--bg);padding:10px 14px;border-radius:8px }
 strong { display:block;font-size:17px;font-variant-numeric:tabular-nums }
 summary { cursor:pointer }

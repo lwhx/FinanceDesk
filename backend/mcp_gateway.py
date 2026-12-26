@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
 from . import oauth
-from .mcp_scoped import ScopedMCP
+from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from .mcp_queries import execute
 from .mcp_permissions import bearer_value
 from .archive import publish
@@ -103,11 +103,8 @@ def build_mcp_gateway(ctx):
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
 
-    @mcp.tool()
+    @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False) -> dict:
-        """Archive a daily report. Use dry_run=true to check without saving.
-        Use report.report_type pre_market (09:00), intraday (10:00) or post_market
-        (20:30, also daily_market) in Beijing time. Set report.is_test=true for test data. Returns quality counts, never holdings."""
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
@@ -128,18 +125,7 @@ def build_mcp_gateway(ctx):
             }
         ctx.monitor.after_publish(result)
         # 严格输出白名单字段，绝不回传持仓或其他私密正文
-        return {
-            k: result.get(k)
-            for k in (
-                "success",
-                "status",
-                "trade_date",
-                "version",
-                "report_url",
-                "error_code",
-                "retryable", "is_test", "report_type", "quality", "dry_run", "projected_status",
-            )
-        }
+        return publish_receipt(result)
 
     inner_app = mcp.streamable_http_app()
 

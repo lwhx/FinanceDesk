@@ -1,0 +1,60 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { finding, moduleCoverage, percentage, scan, summarize } from '../src/recheck.ts'
+
+function row(day, kind = 'post_market') {
+  return { trade_date: day, report_type: kind, version: 1, quality: {
+    modules: { a: 'verified', b: 'partial', c: 'pending', d: 'not_applicable' },
+    counts: { verified: 1, partial: 1, pending: 1, not_applicable: 1 },
+    empty_modules: ['c'],
+    statistics: { market_indices: { usable: 2, total: 3 }, sector_rankings: { usable: 0, total: 0 }, closes: { usable: 1, total: 1 } },
+    warnings: ['a.invalid_value', 'a.invalid_value']
+  } }
+}
+
+test('coverage excludes inapplicable modules, non-closing quotes and unreadable reports', () => {
+  const a = row('2026-01-02')
+  const b = row('2026-01-02', 'intraday')
+  b.quality.statistics.market_indices = { usable: 1, total: 1 }
+  const broken = { ...a, trade_date: '2026-01-01', quality: null }
+  const stats = summarize([a, b, broken].map(finding))
+  assert.deepEqual(stats.complete, { usable: 4, total: 6 })
+  assert.deepEqual(stats.verified, { usable: 2, total: 6 })
+  assert.equal(percentage(moduleCoverage(a.quality)), '66.7%')
+  assert.deepEqual(stats.days, [['2026-01-01', { usable: 0, total: 0 }], ['2026-01-02', stats.complete]])
+  assert.equal(percentage(stats.data.market_indices), '75%')
+  assert.equal(percentage(stats.data.sector_rankings), '—')
+  assert.equal(stats.data.closes.total, 1)
+  assert.equal(stats.unreadable, 1)
+  assert.equal(stats.affected, 3)
+  assert.deepEqual(Object.fromEntries(stats.issues), { 'a.invalid_value': 2, 'c.empty_module': 2, report_unreadable: 1 })
+})
+
+test('scan stops at the page boundary and resumes only at a completed chunk', async () => {
+  const task = { from: 20, next: 20, until: 40, total: 43, all: false }
+  let active = true
+  const records = []
+  const read = async (offset, limit) => ({ items: Array.from({length:limit}, () => row('2026-01-01')), more: offset + limit < task.total })
+  const commit = (found, next) => { records.push(...found); task.next = next; active = false }
+  await scan(task, read, () => active, commit)
+  assert.equal(task.next, 30)
+  active = true
+  await scan(task, read, () => active, commit)
+  assert.equal(task.next, 40)
+  assert.deepEqual(records.map(r => r.offset), Array.from({length:20}, (_,i) => 20+i))
+  active = true
+  await scan({...task, until:43, all:true}, read, () => active, commit)
+  assert.equal(records.length, 23)
+  assert.equal(task.next, 43)
+})
+
+test('stale replies are discarded and malformed or partial pages cannot report success', async () => {
+  const task = { from: 0, next: 0, until: 1, total: 1, all: true }
+  let active = true
+  const late = async () => { active = false; return { items: [row('2026-01-02')], more: false } }
+  await scan(task, late, () => active, assert.fail)
+  for (const result of [{ items: [], more: false }, { items: [row('2026-01-02')], more: true },
+    { items: [{ quality: {} }], more: false }]) {
+    await assert.rejects(scan(task, async () => result, () => true, assert.fail), /inconsistent_recheck_page/)
+  }
+})

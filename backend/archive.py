@@ -2,7 +2,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
-from .db import reports, versions, stock_refs, calendar, logs, legacy_tests
+from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
 from .report_quality import assess
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
@@ -28,7 +28,8 @@ def canonical_hash(payload):
 
 
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
-            token_id: int | None=None, token_name: str | None=None, dry_run: bool=False):
+            token_id: int | None=None, token_name: str | None=None, dry_run: bool=False,
+            *, backfill: bool=False):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
@@ -59,6 +60,14 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if session == "post_market" and conn.scalar(select(legacy_tests.c.version).where(legacy_tests.c.trade_date == day).limit(1)):
             return result("rejected", code="test_migration_pending")
         current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
+        if backfill:
+            if is_test or current is not None or report.base_version is not None:
+                return result("conflict", current, "backfill_requires_first_version")
+            # Recheck under the archive write lock. An appointment can be made after preview.
+            c = scheduled_reports.c
+            if conn.scalar(select(c.id).where(c.trade_date == day, c.report_type == session,
+                                              c.status.in_(("pending", "running"))).limit(1)):
+                return result("conflict", code="schedule_slot_busy")
         duplicate = conn.execute(select(versions.c.version).where(
             version_key, versions.c.content_hash == digest)).scalar_one_or_none()
         if duplicate is not None:

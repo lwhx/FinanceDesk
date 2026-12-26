@@ -35,6 +35,7 @@ export function dailySeries(report: Report | undefined, section: DailySection, q
   const status = report?.data_quality[section]?.status
   const eligible = quality?.rows?.[section]?.usable_indices
   const accepted = Array.isArray(eligible) ? new Set(eligible) : undefined
+  const displayOnly = new Set(quality?.rows?.[section]?.display_only_indices)
   if (!report || !Array.isArray(rows) || (status !== 'verified' && !(status === 'partial' && accepted))) return []
   const keys = rows.map(row => row && typeof row === 'object' ? identity(row, section) : undefined)
   const counts = new Map<string, number>()
@@ -45,12 +46,11 @@ export function dailySeries(report: Report | undefined, section: DailySection, q
     if ('trade_date' in row && row.trade_date !== report.trade_date) return []
     // The server checks source IDs, dates and verification on the exact archived version.
     // A legacy named row without an ID stays visible but never enters aggregate statistics.
-    const explicit = 'verification_status' in row || 'source_ids' in row
     if ('verification_status' in row && row.verification_status !== 'verified') return []
     if (status === 'partial' && (row.verification_status !== 'verified' || row.trade_date !== report.trade_date)) return []
     if (key && accepted) {
       if (!accepted.has(i)) return []
-    } else if (status !== 'verified' || explicit) return []
+    } else if (status !== 'verified' || ('source_ids' in row && (key || !displayOnly.has(i)))) return []
     const name = [row.name, row.sector_name, row.thscode, row.code, key].find(v => typeof v === 'string' && v.trim())
     const change = percentage(row)
     if (!name || change === undefined) return []

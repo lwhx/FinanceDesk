@@ -19,11 +19,19 @@ export type Delivery = {
   can_retry: boolean
   id?: number | null
 }
+export type DeliveryEvent = Omit<Delivery, 'can_retry'> & {version:number;decision:string}
+export type PublicationPlans = Record<MarketSession,{enabled:boolean;start_date:string|null}>
+export type Appointment = {id:number;run_at:number;status:'pending'|'running';attempts:number;retry_at:number|null}
 export type Slot = {
   trade_date: string
   report_type: MarketSession
   calendar: 'open' | 'closed' | 'unknown'
-  state: 'archived' | 'waiting' | 'missing' | 'rejected' | 'test_only' | 'closed' | 'calendar_unknown'
+  state: 'archived' | 'waiting' | 'missing' | 'rejected' | 'test_only' | 'closed' | 'calendar_unknown' | 'outside_plan' | 'historical_gap'
+  in_plan: boolean
+  historical_gap: boolean
+  migration_pending: boolean
+  schedule: Appointment | null
+  delivery_history: DeliveryEvent[]
   overdue: boolean
   planned: string
   deadline: string
@@ -45,6 +53,8 @@ export type PublicationData = {
   latest_mcp_submission: (Submission & {trade_date:string; report_type:string}) | null
   future_missing: string[]
   rows: Slot[]
+  plans: PublicationPlans
+  plans_revision: string
   serverchan_state: string
   report_sessions: MarketSession[]
   report_updates: boolean
@@ -55,7 +65,7 @@ export type PublicationData = {
 
 export const publicationLabels = {
   archived:'已入库', waiting:'未到期', missing:'超期缺报', rejected:'已退回', test_only:'仅测试',
-  closed:'休市', calendar_unknown:'日历未覆盖',
+  historical_gap:'历史空档', outside_plan:'计划外', closed:'休市', calendar_unknown:'日历未覆盖',
 }
 export const submitLabels = {
   created:'首次入库', updated:'修订入库', duplicate:'重复提交', rejected:'已退回',
@@ -74,11 +84,21 @@ export const rejectionHints: Record<string,string> = {
   stale_generation:'报告生成时间早于或等于上次归档版本。',
   verified_section_downgrade:'修订不能降低已核实模块的核验等级。',
   partial_section_downgrade:'修订不能降低部分核实模块的核验等级。',
+  backfill_requires_first_version:'请确认时段仍缺报，只能补录首份正式稿。',
+  schedule_slot_busy:'预约尚未结束，暂不允许补录。',
   test_migration_pending:'请先在测试归档中处理历史测试记录。',
 }
 
 export function hasGap(row: Slot) {
-  return row.calendar === 'open' && row.overdue && row.version === null
+  return row.calendar === 'open' && row.in_plan !== false && row.overdue && row.version === null
+}
+
+export function canBackfill(row:Slot) {
+  return !row.version && row.calendar==='open' && (hasGap(row)||row.historical_gap) && !row.schedule && !row.migration_pending
+}
+
+export function failedBatches(row:Slot) {
+  return row.delivery_history?.filter(item=>item.status==='failed').length ?? (row.delivery?.status==='failed'?1:0)
 }
 
 export function groupDays(rows: Slot[], gapsOnly: boolean) {
@@ -93,7 +113,11 @@ export function groupDays(rows: Slot[], gapsOnly: boolean) {
 
 export function slotDetail(row: Slot) {
   const submission = row.submission
-  if (!row.version) return hasGap(row) && row.state !== 'missing' ? '超期缺报' : ''
+  if (!row.version) {
+    if (hasGap(row) && row.state !== 'missing') return '超期缺报'
+    if (row.historical_gap && row.state !== 'historical_gap') return '历史空档'
+    return ''
+  }
   if (submission && ['rejected','conflict','error'].includes(submission.status)) return '最近提交已退回'
   if (row.delivery) return deliveryLabels[row.delivery.status] ?? '推送状态未知'
   return '无推送记录'

@@ -183,3 +183,112 @@ def test_failed_notification_stays_with_original_day_and_version(engine):
     assert publish(engine, report(base_version=1, market_summary={"conclusion": "changed"},
                                   generated_at=DAY+"T22:00:00+08:00"), ORIGIN)["version"] == 2
     assert latest()["delivery"]["status"] == "updates_disabled"
+    assert [(r["version"], r["status"]) for r in latest()["delivery_history"]] == [
+        (2, "updates_disabled"), (1, "failed")]
+    assert latest()["delivery_history"][1]["last_error"] == "provider_http_403"
+    assert all("can_retry" not in r for r in latest()["delivery_history"])
+
+
+def test_plan_scope_persists_and_never_changes_monitor_rules_or_schedules(engine):
+    from test_archive import HEAD
+    from backend.db import scheduled_reports, app_settings
+    from backend.publication_plans import KEY
+
+    app = create_app(engine=engine, origin=ORIGIN, admin_hash=password_hash("test-password"), internal_token=TOKEN)
+    client = TestClient(app)
+    route = URL + "/plans"
+    rules = {
+        "pre_market": {"enabled": False, "start_date": None},
+        "intraday": {"enabled": True, "start_date": "2026-01-06"},
+        "post_market": {"enabled": True, "start_date": DAY},
+    }
+    body = {"plans": rules, "revision": "initial"}
+    assert client.post(route, headers=HEAD, json=body).status_code == 401
+    login(client)
+    assert client.post(route, json=body).status_code == 403
+    for bad in ({"enabled": 1, "start_date": None}, {"enabled": True, "start_date": "2026-02-29"},
+                {"enabled": True, "start_date": 0}, {"enabled": True, "start_date": None, "other": "x"}):
+        invalid = {**body, "plans": {**rules, "intraday": bad}}
+        assert client.post(route, json=invalid, headers=HEAD).status_code == 422
+    store = app.state.settings_store
+    before = store.snapshot()
+    base = publications(engine, before, days=1, now=NOW)
+    assert all(r["overdue"] and not r["historical_gap"] for r in base["rows"])
+    saved = client.post(route, json=body, headers=HEAD)
+    assert saved.status_code == 200 and saved.json()["plans"] == rules
+    assert client.post(route, json=body, headers=HEAD).status_code == 409
+    with engine.connect() as conn:
+        assert conn.execute(select(app_settings.c.is_secret).where(app_settings.c.key == KEY)).scalar_one() == 0
+        for table in (scheduled_reports, logs, notification_batches, notification_attempts):
+            assert conn.execute(select(table)).all() == []
+    assert store.reload() == before
+    summary = publications(engine, before, days=2, now=NOW)
+    pre, intra, post = summary["rows"][:3]
+    assert summary["plans_revision"] == saved.json()["plans_revision"] != "initial"
+    assert summary["plans"] == rules
+    for r in (pre, intra):
+        assert not r["in_plan"] and r["state"] == "historical_gap" and not r["overdue"] and r["historical_gap"]
+    assert post["in_plan"] and not post["historical_gap"] and post["overdue"] and post["state"] == "missing"
+    assert all(not r["historical_gap"] for r in summary["rows"][3:])  # unknown day
+    morning = publications(engine, before, days=1, now=NOW.replace(hour=8))
+    assert morning["rows"][0]["state"] == "outside_plan"
+    assert publish(engine, report(report_type="pre_market"), ORIGIN, source="manual")["success"]
+    filled = publications(engine, before, days=1, now=NOW)["rows"][0]
+    assert not filled["in_plan"] and not filled["historical_gap"] and filled["state"] == "archived"
+
+
+def test_appointment_blocks_manual_first_archive_even_after_preview(engine):
+    from backend.db import scheduled_reports as jobs
+    from test_archive import HEAD
+    app = create_app(engine=engine, origin=ORIGIN, admin_hash=password_hash("test-password"), internal_token=TOKEN)
+    client = TestClient(app)
+    login(client)
+    draft = report().model_dump(mode="json")
+    target = "?backfill=" + DAY + "%2Fpost_market"
+    preview, save = "/api/v1/reports/preview" + target, "/api/v1/reports/import" + target
+    for invalid in (save.replace(DAY, "2026-01-06"), preview.replace("post_market", "intraday")):
+        mismatch = client.post(invalid, json=draft, headers=HEAD)
+        assert mismatch.status_code == 422 and mismatch.json()["detail"] == "backfill_target_mismatch"
+    assert client.post(preview, json=draft, headers=HEAD).json()["success"]
+    ts = int(NOW.timestamp()) + 600
+    with engine.begin() as conn:
+        conn.execute(insert(jobs).values(trade_date=DAY, report_type="post_market", run_at=ts, created_at=ts-1200,
+                                         next_attempt=ts, payload="PROTECTED", status="pending"))
+
+    def check():
+        return publications(engine, SettingsSnapshot(), days=1, now=NOW)["rows"][2]
+
+    slot = check()
+    assert slot["schedule"] == dict(id=1, status="pending", run_at=ts, attempts=0, retry_at=None)
+    assert slot["overdue"] and "PROTECTED" not in json.dumps(slot)
+    for route in (preview, save):
+        assert client.post(route, json=draft, headers=HEAD).json()["error_code"] == "schedule_slot_busy"
+    assert check()["submission"]["error_code"] == "schedule_slot_busy"
+    assert client.post("/api/v1/reports/preview", json=draft, headers=HEAD).json()["success"]
+    assert client.post(save, json={**draft, "is_test": True}, headers=HEAD).json()["error_code"] == "backfill_requires_first_version"
+    assert publish(engine, report(is_test=True), ORIGIN, source="manual")["success"]
+    assert publish(engine, report(), ORIGIN, source="mcp", dry_run=True)["success"]
+    assert publish(engine, report(), ORIGIN, source="scheduled", dry_run=True)["success"]
+    with engine.begin() as conn:
+        conn.execute(update(jobs).values(status="running"))
+    assert check()["schedule"]["status"] == "running"
+    assert client.post(save, json=draft, headers=HEAD).json()["error_code"] == "schedule_slot_busy"
+    with engine.begin() as conn:
+        conn.execute(update(jobs).values(status="cancelled"))
+    assert check()["schedule"] is None and check()["version"] is None
+    assert client.post(save, json=draft, headers=HEAD).json()["success"]
+    assert client.post(save, json=draft, headers=HEAD).json()["error_code"] == "backfill_requires_first_version"
+
+
+def test_only_formal_versions_are_in_delivery_history(engine):
+    from backend.db import legacy_tests
+    publish(engine, report(), ORIGIN)
+    publish(engine, report(base_version=1, generated_at=DAY+"T21:00:00+08:00",
+                           market_summary={"conclusion":"second version"}), ORIGIN)
+    with engine.begin() as conn:
+        conn.execute(publication_deliveries.delete().where(publication_deliveries.c.version == 1))
+        conn.execute(insert(legacy_tests).values(trade_date=DAY, version=2))
+    rows = publications(engine, SettingsSnapshot(), days=1, now=NOW)["rows"]
+    assert [r["migration_pending"] for r in rows] == [False, False, True]
+    assert rows[-1]["version"] == 1
+    assert rows[-1]["delivery_history"] == [dict(version=1, decision="unknown", status="unknown")]

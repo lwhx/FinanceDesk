@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { dailySeries } from '../src/marketSeries.ts'
-import { chartSummary } from '../src/qualityHints.ts'
+import { chartSummary, rowRanges } from '../src/qualityHints.ts'
 
 function project(rows, section = 'sector_rankings', status = 'verified') {
   return dailySeries({
@@ -101,4 +101,31 @@ test('chart explains aliases, excluded rows and unavailable records', () => {
   assert.match(message,/1 条涨跌幅字段数值冲突/)
   quality.statistics.sector_rankings = {total:0,usable:0}
   assert.match(chartSummary(quality,'sector_rankings'),/未收录/)
+})
+
+test('named verified rows without a stable ID are display-only, including explicit evidence', () => {
+  const report = {
+    trade_date:'2026-01-09',data_quality:{sector_rankings:{status:'verified'}},
+    sector_rankings:[
+      {name:'旧数据',pct_change:0},
+      {name:'已核实',pct_change:1,verification_status:'verified'},
+      {name:'已核实来源',pct_change:-1,source_ids:['s']},
+      {name:'未核实来源',pct_change:2,source_ids:[]},
+      {name:'不可用',pct_change:0,verification_status:'unverified'},
+      {name:'标识重复',series_id:'dup',pct_change:0},
+      {name:'标识重复',series_id:'dup',pct_change:1},
+    ],
+  }
+  const quality = {rows:{sector_rankings:{usable_indices:[],display_only_indices:[0,1,2]}}}
+  const rows = dailySeries(report,'sector_rankings',quality)
+  assert.deepEqual(rows.map(item=>item.name), ['旧数据','已核实','已核实来源'])
+  assert.ok(rows.every(item=>item.displayOnly))
+  assert.deepEqual(dailySeries(report,'sector_rankings').map(item=>item.name), ['旧数据','已核实'])
+  report.data_quality.sector_rankings.status='partial'
+  assert.deepEqual(dailySeries(report,'sector_rankings',quality),[])
+})
+
+test('quality view groups consecutive coordinates and uses human row numbers', () => {
+  assert.equal(rowRanges([0,1,2,6,8,9,13]),'1–3、7、9–10、14')
+  assert.equal(rowRanges([]),'')
 })

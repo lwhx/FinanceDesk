@@ -252,6 +252,7 @@ def create_app(
     app.include_router(recheck.router)
 
     dist = Path(os.environ.get("FINANCEDESK_STATIC", "frontend/dist")).resolve()
+    app.state.web_dist = dist
     if (dist / "index.html").is_file():
         if (dist / "assets").is_dir():
             app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
@@ -260,6 +261,6 @@ def create_app(
         def frontend(path: str):
             if path.split("/")[0] in ("api", "internal", "healthz", "mcp", "oauth", ".well-known"):
                 raise HTTPException(404)
-            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-store"})
 
     return app

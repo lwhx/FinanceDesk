@@ -7,6 +7,10 @@ import { sessionTitle, type MarketSession } from '../marketSessions'
 
 const props = defineProps<{ target?: {day:string;session:MarketSession} }>()
 
+function targetQuery() {
+  const t=props.target
+  return t?'?'+new URLSearchParams({backfill:t.day+'/'+t.session}):''
+}
 const busy = ref(false)
 const error = ref('')
 const receipt = ref<Receipt>()
@@ -14,6 +18,9 @@ const pending = shallowRef<unknown>()
 const emit = defineEmits<{ saved:[r:Receipt] }>()
 const status: Record<string,string> = { created:'新建', updated:'补更', duplicate:'重复，不新增版本' }
 const problems: Record<string,string> = {
+  backfill_target_mismatch:'文件的交易日期或报告时段与所选目标不一致。',
+  backfill_requires_first_version:'仅能补录首份正式报告，请核对最新归档状态。',
+  schedule_slot_busy: '该时段已有待执行或运行中的预约。请等待完成，或先撤销未到期预约再补录。',
   test_migration_pending: '请先在「测试归档」确认该日历史版本迁移。',
   market_closed: '所选日期为休市日。', calendar_missing:'请先导入当日交易日历。',
   base_version_mismatch:'版本已变化，请核对最新报告后再提交。',
@@ -31,7 +38,7 @@ async function preflight(event:Event) {
   busy.value=true
   try {
     const report=JSON.parse(await file.text())
-    const result=await api<Receipt>('/reports/preview',report)
+    const result=await api<Receipt>('/reports/preview'+targetQuery(),report)
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
       error.value='只能补入选定日期与时段的首份正式报告。请检查文件和当前归档状态。'
@@ -47,7 +54,7 @@ async function save() {
   if(!pending.value || busy.value) return
   busy.value=true
   try{
-    const result=await api<Receipt>('/reports/import',pending.value)
+    const result=await api<Receipt>('/reports/import'+targetQuery(),pending.value)
     pending.value=undefined
     receipt.value=result
     if(result.success) emit('saved',result)
