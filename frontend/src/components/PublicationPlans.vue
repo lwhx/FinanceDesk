@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
+import PublicationWizard from './PublicationWizard.vue'
 import { sessions, type MarketSession } from '../marketSessions'
 import {planPreset, planPreview, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
 
 const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
 const emit = defineEmits<{saved:[];monitor:[];notifications:[]}>()
 const busy = ref(false)
+const wizard = ref(false)
 const draft = ref<PublicationPlans>()
 const quickStart = ref('')
 const reviewing = ref(false)
@@ -32,6 +34,12 @@ function edit() {
   issue.value=message.value=''
 }
 const savedRevision = ref('')
+function wizardSaved(revision:string) {
+  wizard.value=false
+  savedRevision.value=revision
+  message.value='联动设置已保存，正在更新统计。'
+  emit('saved')
+}
 watch(()=>props.revision,revision=>{
   if (!draft.value) message.value=revision===savedRevision.value?'计划已保存，统计已更新。':''
 })
@@ -65,7 +73,9 @@ async function next() {
     <div class="bar">
       <strong>发布计划与通知</strong>
       <span class="small muted">三时段配置自检 · {{attention}} 个时段待核对 · {{data.timezone}}</span>
-      <div class="bar links" v-if="!draft">
+      <div class="bar links" v-if="!draft && !wizard">
+        <n-button v-if="data.settings_revision && data.monitor_sessions && data.alert_sessions" size="small" type="primary"
+          :disabled="disabled" @click="wizard=true;message=''">联动设置向导</n-button>
         <n-button size="small" :disabled="disabled" @click="edit">快速设置计划</n-button>
         <n-button size="small" @click="emit('notifications')">设置报告订阅</n-button>
         <n-button size="small" @click="emit('monitor')">查看缺报告警规则</n-button>
@@ -74,13 +84,14 @@ async function next() {
     <div class="compare">
       <section v-for="s in summary" :key="s.id">
         <div class="bar">
-          <strong>{{s.title}} · {{s.time}}</strong>
+          <strong>{{s.title}} · {{s.time}}（北京）</strong>
           <span class="small" :class="s.issues.length?'attention':'muted'">{{s.issues.length?'待核对':s.planned?'本地配置齐全':'计划外'}}</span>
         </div>
         <dl>
+          <template v-if="data.timezone!=='Asia/Shanghai' && s.localPlan"><dt>预计投递（站点）</dt><dd>{{s.localPlan}}</dd></template>
           <dt>统计范围</dt><dd>{{s.scope}}</dd>
           <dt>报告推送</dt><dd>{{s.report}}</dd>
-          <dt>缺报检查</dt><dd>{{s.check}}</dd>
+          <dt>缺报检查（站点）</dt><dd>{{s.check}}</dd>
           <dt>新告警推送</dt><dd>{{s.alert}}</dd>
         </dl>
         <ul v-if="s.issues.length" class="small attention">
@@ -91,6 +102,7 @@ async function next() {
     <p class="muted small">自检按站点日期 {{data.today}} 和当前设置计算。发布计划只影响缺报统计，外部任务仍需在发布端设置并核对执行记录。报告推送仅支持 Server酱，实际受理情况见下方通知记录。</p>
     <p class="muted small" v-if="revision==='initial'">尚未设置计划，默认统计三个时段的全部交易日。</p>
     <p v-if="message" role="status">{{message}}</p>
+    <PublicationWizard v-if="wizard" :data="data" :disabled="disabled" @cancel="wizard=false" @saved="wizardSaved" />
     <form v-if="draft" @submit.prevent="next">
       <template v-if="!reviewing">
         <strong>第一步 · 选择投递时段和实际起始日</strong>

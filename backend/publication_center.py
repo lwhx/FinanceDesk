@@ -1,4 +1,6 @@
 """Read-only day/session timeline. Submission, archive and notification are separate facts."""
+import hashlib
+import json
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,6 +24,13 @@ ERRORS = {"validation_failed", "calendar_missing", "market_closed", "test_migrat
           "partial_section_downgrade", "database_unavailable", "schedule_slot_busy"}
 COLUMNS = (logs.c.trade_date, logs.c.report_type, logs.c.saved_at, logs.c.source,
            logs.c.status, logs.c.version, logs.c.error_code)
+
+
+def settings_revision(settings):
+    # No credential material is included. Any change to notification settings
+    # rotates the opaque revision, including credential changes.
+    state = [settings.general.timezone, vars(settings.monitor), settings.notify.revision]
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
 def _stamp(value):
@@ -178,7 +187,8 @@ def publications(engine, settings, end_date=None, days=14, *, now=None):
                              delivery_history=history.get(key, [])))
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
-                plans=plans, plans_revision=revision,
+                plans=plans, plans_revision=revision, settings_revision=settings_revision(settings),
+                monitor_sessions=[s for s, (_, _, event) in PLANS.items() if mon.rules.get(event, False)],
                 timezone=settings.general.timezone, future_missing=future_missing, year_boundary=year_boundary,
                 monitor_enabled=mon.enabled, alert_sessions=alert_sessions, alert_channels=list(destinations),
                 latest_mcp_submission=latest, latest_mcp_at=latest["at"] if latest else None,

@@ -72,7 +72,7 @@ def access_identity(ctx, digest):
     with ctx.engine.begin() as conn:
         if not client(conn, ctx):
             return None
-        row = conn.execute(select(creds.c.family, creds.c.scope).where(
+        row = conn.execute(select(creds.c.family, creds.c.scope, creds.c.expires).where(
             creds.c.digest == digest, creds.c.kind == "access",
             creds.c.expires > int(time.time())
         )).first()
@@ -82,7 +82,7 @@ def access_identity(ctx, digest):
             scopes = normalize(row.scope.split(), oauth=True)
         except ValueError:
             return None
-        record(conn, "access", row.family)
+        record(conn, "access", row.family, expires=row.expires, access_scope=" ".join(scopes))
         return {"id": None, "name": "ChatGPT OAuth", "scopes": scopes,
                 "actor": "oauth:" + reference(row.family)}
 

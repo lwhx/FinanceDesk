@@ -112,8 +112,8 @@ function sectionLabel(text: string) {
     || /^[\p{Script=Han}A-Za-z]{0,12}(?:复盘|提示|跟踪|追踪|观察|回顾|要点|表现|明细|汇总|轮动|情绪|分析|总结|回测|概览|总览|计划|策略|日历|说明|附录|清单|对照|来源|变化|验证|解读)$/u.test(subject)
 }
 
-// A real document outline wins. For older reports, recognize short section
-// labels only at the start of a line outside lists, tables and quotes.
+// Mixed outlines allow standalone nominal headings and explicit title separators.
+// Keep inline field labels in the body when the document already has headings.
 function legacyMark(line: Token[], first: boolean, structured: boolean) {
   const start = line.findIndex(t => t.type !== 'text' || t.content.trim())
   if (line[start]?.type !== 'strong_open') return
@@ -128,11 +128,13 @@ function legacyMark(line: Token[], first: boolean, structured: boolean) {
   if (detailHeading(key) || /^(?:北京时间|披露时间|发布时间|生成时间|数据截至|今日结论|核心结论|对原判断的影响|维持原判断|P\d+\s*\|)/.test(key)) return
   if (first && standalone && /复盘|简报|分析|日报|周报|月报/.test(key)
     && key.length <= 80 && !/[:。!?]/.test(key)) return { label, level: 1, rest: [] }
-  if (structured || key.length > 32 || !sectionLabel(key)) return
+  if (key.length > 32 || !sectionLabel(key)) return
+  const separated = rest[0]?.type === 'text' && /^\s*[|｜]/.test(rest[0].content)
+  if (structured && !standalone && !separated) return
   if (/[:。!?;]/.test(key.slice(0, -1)) || /[\d,.]+\s*(?:%|元|股|份|万|亿)|披露时间|合计市值/.test(key)) return
   if (!standalone && !/[。:：]$/.test(text)) {
-    if (rest[0]?.type !== 'text' || !/^\s*[：:]/.test(rest[0].content)) return
-    rest[0].content = rest[0].content.replace(/^\s*[：:]\s*/, '')
+    if (rest[0]?.type !== 'text' || !/^\s*[：:|｜]/.test(rest[0].content)) return
+    rest[0].content = rest[0].content.replace(/^\s*[：:|｜]\s*/, '')
   }
   return { label, level: 2, rest: standalone ? [] : rest }
 }
@@ -211,7 +213,7 @@ export function parseReport(source: string, title: string, prefix: string): Repo
         if (detailHeading(plain(inline).normalize('NFKC'))) add([h(token.tag, nodes(inline))])
         else section(inline, Number(token.tag[1]), i === 0)
       } else if (token.level === 0 && token.type === 'paragraph_open' && inline
-        && (!structured || !i) && inline.some(t => t.type === 'strong_open')) {
+        && inline.some(t => t.type === 'strong_open')) {
         flush()
         for (const part of legacyParagraph(inline, i === 0, structured)) {
           if (part.label) section(part.label, part.level, i === 0)

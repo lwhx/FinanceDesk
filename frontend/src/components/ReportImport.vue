@@ -1,19 +1,34 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
-import { api, type Receipt, validTargets } from '../api'
+import { api, defaultTargets, type Receipt, type ReportEnvelope, validTargets } from '../api'
 import QualityTargets from './QualityTargets.vue'
 import { rejectionHints } from '../publications'
-import { fieldValue } from '../sections'
+import { fieldLabel, fieldValue, qualityLabels } from '../sections'
 import ReportQuality from './ReportQuality.vue'
 import { sessionTitle, type MarketSession } from '../marketSessions'
+import { metrics, percentage, type ReportKey } from '../recheck'
 
-const props = defineProps<{ target?: {day:string;session:MarketSession} }>()
+type RevisionReceipt = Receipt & {repair?:{
+  confirmation:string; previous_generated_at:string; generated_at:string; sources_changed:boolean
+  previous_statistics:Pick<Receipt['quality']['statistics'],typeof metrics[number]>
+  changes:Array<{
+    section:string; content_changed:boolean; quality_changed:boolean; before_status:string; after_status:string
+    before_count?:number; after_count?:number; changed_count?:number; changed_rows?:number[]
+  }>
+}}
+const props = defineProps<{ target?: {day:string;session:MarketSession}; revision?:ReportKey }>()
 
-const goals = ref({min_completeness:0, min_verified:0})
+const goals = ref(defaultTargets())
 function submit(action:'preview'|'import',report:unknown) {
-  const targeted=!!(goals.value.min_completeness || goals.value.min_verified)
-  return api<Receipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
+  const r=props.revision
+  if(r) {
+    const body={report,...goals.value,trade_date:r.trade_date,report_type:r.report_type,version:r.version}
+    if(action==='preview')return api<RevisionReceipt>('/report-repairs/preview',body)
+    return api<RevisionReceipt>('/report-repairs/confirm',{...body,confirmation:receipt.value?.repair?.confirmation})
+  }
+  const targeted=Object.values(goals.value).some(Boolean)
+  return api<RevisionReceipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
     targeted?{...goals.value,report}:report)
 }
 function targetQuery() {
@@ -22,7 +37,7 @@ function targetQuery() {
 }
 const busy = ref(false)
 const error = ref('')
-const receipt = ref<Receipt>()
+const receipt = ref<RevisionReceipt>()
 const pending = shallowRef<unknown>()
 const emit = defineEmits<{ saved:[r:Receipt] }>()
 const status: Record<string,string> = { created:'新建', updated:'补更', duplicate:'重复，不新增版本' }
@@ -31,6 +46,10 @@ function statusText(code:string) {
 }
 const problems: Record<string,string> = {
   ...rejectionHints,
+  repair_test_not_allowed:'测试报告不能作为正式修订稿。',
+  repair_target_mismatch:'交易日、时段或基准版本不匹配，请从所选版本重新准备修订稿。',
+  repair_preview_changed:'修订内容、质量目标或行情核对结果已变化，请重新预检。',
+  repair_duplicate:'该内容已存在于历史版本中，无需重复归档。',
   quality_target_missed:'报告未达到本次投递目标，请核实缺少的内容与来源。',
   backfill_target_mismatch:'文件的交易日期或报告时段与所选目标不一致。',
   backfill_requires_first_version:'仅能补录首份正式报告，请核对最新归档状态。',
@@ -42,6 +61,26 @@ const problems: Record<string,string> = {
   stale_generation:'生成时间必须晚于上一版本。',
 }
 function reset() { error.value=''; receipt.value=undefined; pending.value=undefined }
+async function downloadBase() {
+  const r=props.revision
+  if(!r || busy.value)return
+  reset()
+  busy.value=true
+  try {
+    const q=new URLSearchParams({version:String(r.version),report_type:r.report_type})
+    const data=await api<ReportEnvelope>('/reports/'+r.trade_date+'?'+q)
+    if(data.is_test || data.report.trade_date!==r.trade_date || data.report_type!==r.report_type ||
+       data.version!==r.version || data.latest_version!==r.version)throw new Error('base_version_mismatch')
+    const text=JSON.stringify({...data.report,base_version:r.version},null,2)
+    const url=URL.createObjectURL(new Blob([text],{type:'application/json'}))
+    const link=document.createElement('a')
+    link.href=url
+    link.download='financedesk-'+r.trade_date+'-'+r.report_type+'-v'+r.version+'-draft.json'
+    link.click()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '读取基准版本失败' }
+  finally { busy.value=false }
+}
 async function preflight(event:Event) {
   const input=event.target as HTMLInputElement
   const file=input.files?.[0]
@@ -56,6 +95,13 @@ async function preflight(event:Event) {
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
       error.value='只能补入选定日期与时段的首份正式报告。请检查文件和当前归档状态。'
+      return
+    }
+    const r=props.revision
+    if(r && result.success && (result.is_test || result.trade_date!==r.trade_date ||
+        result.report_type!==r.report_type || result.version!==r.version+1 ||
+        result.projected_status!=='updated' || !result.repair?.confirmation)) {
+      error.value='无法确认本次修订的基准版本，请刷新复检目录。'
       return
     }
     receipt.value=result
@@ -75,13 +121,22 @@ async function save() {
     receipt.value=result
     if(result.success) emit('saved',result)
     else error.value=problems[result.error_code||''] || result.error_code || '归档失败'
-  } catch(e) { error.value=e instanceof Error ? problems[e.message]||e.message : '导入失败' }
+  } catch(e) {
+    if(props.revision) reset()
+    error.value=e instanceof Error ? problems[e.message]||e.message : '导入失败'
+  }
   finally {busy.value=false}
 }
 </script>
 <template>
+  <template v-if="revision">
+    <p>正式归档 · {{revision.trade_date}} · {{sessionTitle(revision.report_type)}} · 基准 V{{revision.version}}</p>
+    <n-button size="small" :disabled="busy" @click="downloadBase">下载此版修订底稿</n-button>
+    <p class="muted small">底稿含原文和可能的持仓信息，请妥善保管。依据原始来源补全记录，保留交易日、时段和 base_version={{revision.version}}，更新 generated_at 为实际修订时间。请勿更改测试标记或降低已有核实状态。</p>
+    <p>预检只展示差异。确认后将新增正式版本，保留原版，并按现有订阅发送通知。</p>
+  </template>
   <QualityTargets v-model="goals" :busy="busy" @changed="reset"/>
-  <p v-if="!validTargets(goals)" role="alert">请将两项目标填写为 0 至 100 的整数。</p>
+  <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
   <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || !validTargets(goals)" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>
   <template v-if="receipt">
@@ -89,9 +144,26 @@ async function save() {
       {{pending?'预检通过，尚未入库':receipt.success?'已处理':'未入库'}} ·
       <span :title="receipt.projected_status||receipt.status">{{statusText(receipt.projected_status||receipt.status)}}</span>
       <span v-if="receipt.version">V{{receipt.version}}</span></p>
+    <div v-if="pending && receipt.repair">
+      <strong>修订预览 · V{{revision?.version}} → V{{receipt.version}}</strong>
+      <p>生成时间 {{receipt.repair.previous_generated_at}} → {{receipt.repair.generated_at}} · 数据来源{{receipt.repair.sources_changed?'有变动':'未变动'}}</p>
+      <div v-for="key in metrics" :key="key">
+        <template v-if="key!=='closes' || receipt.report_type==='post_market'">
+          {{fieldLabel(key)}}可用率 · {{percentage(receipt.repair.previous_statistics[key])}} → {{percentage(receipt.quality.statistics[key])}}
+          （{{receipt.repair.previous_statistics[key].usable}} / {{receipt.repair.previous_statistics[key].total}} → {{receipt.quality.statistics[key].usable}} / {{receipt.quality.statistics[key].total}}）
+        </template>
+      </div>
+      <ul>
+        <li v-for="item in receipt.repair.changes" :key="item.section">
+          {{fieldLabel(item.section)}} · {{item.content_changed?'内容有变动':'内容未变动'}}
+          <span v-if="item.quality_changed"> · 核实信息已变更（{{qualityLabels[item.before_status]}} → {{qualityLabels[item.after_status]}}）</span>
+          <span v-if="item.changed_count"> · {{item.before_count}} → {{item.after_count}} 条，按顺序比较有 {{item.changed_count}} 行差异（行号 {{item.changed_rows?.join('、')}}{{item.changed_count>20?'…':''}}）</span>
+        </li>
+      </ul>
+    </div>
     <ReportQuality :quality="receipt.quality"/>
     <div class="table-tools">
-      <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">{{target?'确认补入正式报告':receipt.is_test?'确认导入测试区':'确认导入正式区'}}</n-button>
+      <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">{{revision?'确认新增正式版 V'+receipt.version:target?'确认补入正式报告':receipt.is_test?'确认导入测试区':'确认导入正式区'}}</n-button>
       <n-button :disabled="busy" size="small" @click="reset">{{ pending?'取消':'关闭' }}</n-button>
     </div>
   </template>

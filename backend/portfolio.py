@@ -255,17 +255,22 @@ def list_trades(engine, limit, offset, symbol=None, include_voided=True):
     return {"items":[dict(r) for r in rows[:limit]],"has_more":len(rows)>limit}
 
 
+def exact_report_record(conn, day, version=None):
+    if version is None:
+        version = conn.execute(select(reports.c.latest_version).where(
+            reports.c.trade_date == day, reports.c.report_type == "daily_market")).scalar_one_or_none()
+    if version is None:
+        return None, None, None
+    row = conn.execute(select(versions.c.payload, versions.c.saved_at).where(
+        versions.c.trade_date == day, versions.c.report_type == "daily_market",
+        versions.c.version == version)).one_or_none()
+    if row is None:
+        return None, None, None
+    return json.loads(row.payload), version, row.saved_at
+
+
 def exact_report(conn, day, version=None):
-    if version is None:
-        version=conn.execute(select(reports.c.latest_version).where(
-            reports.c.trade_date==day,reports.c.report_type=="daily_market")).scalar_one_or_none()
-    if version is None:
-        return None,None
-    payload=conn.execute(select(versions.c.payload).where(versions.c.trade_date==day,
-        versions.c.report_type=="daily_market",versions.c.version==version)).scalar_one_or_none()
-    if payload is None:
-        return None,None
-    return json.loads(payload),version
+    return exact_report_record(conn, day, version)[:2]
 
 
 def verified_section(payload, section):
@@ -291,16 +296,20 @@ def candle_problem(row):
     return None
 
 
-def report_quotes(payload, day, explain=None):
+def report_quotes(payload, day, explain=None, *, saved_at=None, include_portfolio=True, symbol=None):
     """Yield only eligible rows, shared by the chart, preflight and valuation."""
     if payload.get("report_type", "daily_market") not in ("post_market", "daily_market"):
         return
-    close_ids = closing_sources(payload, day)
+    close_ids = closing_sources(payload, day, saved_at=saved_at)
     for section in ("stock_daily", "portfolio_snapshot"):
+        if section == "portfolio_snapshot" and not include_portfolio:
+            continue
         evidence = RowEvidence(payload, section, day)
         if explain is None and evidence.status not in ("verified", "partial"):
             continue
         for index, row in enumerate(payload.get(section, [])):
+            if symbol is not None and (row.get("market"), row.get("code")) != symbol:
+                continue
             problems = evidence.problems(row, close_ids=close_ids)
             if not valid_symbol(row):
                 problems.append("invalid_symbol")
@@ -329,7 +338,7 @@ def report_quotes(payload, day, explain=None):
             yield section, index, (row["market"], row["code"]), values
 
 
-def closes(payload, day, *, explain=None, supplements=None):
+def closes(payload, day, *, explain=None, supplements=None, saved_at=None):
     """Use one decision for valuation and optional row-level quality explanations."""
     prices = {}
     if not payload:
@@ -337,7 +346,7 @@ def closes(payload, day, *, explain=None, supplements=None):
     accepted = []
     supplement_clashes = set()
     candle_values, volumes = {}, {}
-    for section, index, key, values in report_quotes(payload, day, explain):
+    for section, index, key, values in report_quotes(payload, day, explain, saved_at=saved_at):
         prices.setdefault(key, set()).add(Decimal(values["close"]))
         if explain:
             accepted.append((section, index, key, values))
@@ -372,8 +381,8 @@ def closes(payload, day, *, explain=None, supplements=None):
     return prices
 
 
-def verified_closes(conn, payload, day):
-    prices = closes(payload, day)
+def verified_closes(conn, payload, day, *, saved_at=None):
+    prices = closes(payload, day, saved_at=saved_at)
     archived = set(prices)
     c = market_daily.c
     rows = conn.execute(select(c.market, c.code, c.close).join_from(market_daily, calendar,
@@ -416,14 +425,14 @@ def portfolio(engine, day, requested_version=None):
         conn.exec_driver_sql("BEGIN")
         entries=list(active_rows(conn,through=day))
         positions=replay(entries)
-        payload, version=exact_report(conn,day,requested_version)
+        payload, version, saved_at = exact_report_record(conn, day, requested_version)
         if requested_version is not None and version is None:
             raise LedgerError("version_not_found",404)
         # A manual calendar correction must invalidate all valuations for this date,
         # including closes from reports that were valid at publication time.
         opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
         calendar_status = {1: "open", 0: "closed"}.get(opened, "unknown")
-        known, archived = verified_closes(conn, payload, day) if opened == 1 else ({}, set())
+        known, archived = verified_closes(conn, payload, day, saved_at=saved_at) if opened == 1 else ({}, set())
         archive=archive_quantities(payload)
     rows=[]
     total_cost,total_realized,total_sold,total_fees=ZERO,ZERO,ZERO,ZERO

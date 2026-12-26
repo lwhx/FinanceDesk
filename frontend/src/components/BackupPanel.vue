@@ -7,6 +7,7 @@ import { api, apiPut } from '../api'
 const emit = defineEmits<{ changed: [] }>()
 
 interface Run {
+  current_target?: boolean
   id: number
   backup_day: string
   trigger: string
@@ -20,6 +21,7 @@ interface Run {
   warning_code: string | null
 }
 interface Status {
+  target_verified?: boolean
   enabled: boolean
   configured: boolean
   config_error: string | null
@@ -31,6 +33,7 @@ interface Status {
   runs: Run[]
 }
 interface BackupForm {
+  revision?: string
   enabled: boolean
   webdav_url: string
   webdav_username: string
@@ -65,6 +68,7 @@ const stagedResult = ref<{ filename: string; staged_path: string; note: string }
 const error = ref('')
 const notice = ref('')
 const saving = ref(false)
+const configChanged = ref(false)
 const testing = ref(false)
 const busy = ref(false)
 const queued = ref(false)
@@ -75,6 +79,7 @@ let loading = false
 
 const names: Record<string, string> = { success: '已验证', failed: '失败', running: '进行中' }
 const errorLabels: Record<string, string> = {
+  backup_settings_changed: '备份设置已在其他页面更新，请重新载入后核对。',
   invalid_webdav_url: 'WebDAV 地址必须是包含专用目录路径的 HTTPS URL',
   invalid_backup_key: '加密密钥必须是 32 字节 Base64URL 格式',
   invalid_backup_time: '备份时间必须为 HH:MM（如 03:00）',
@@ -115,6 +120,13 @@ async function loadSettings() {
     const data = await api<BackupForm>('/settings/backup')
     if (!disposed) {
       form.value = data
+      if (configChanged.value) {
+        configChanged.value = false
+        error.value = passwordInput.value = keyInput.value = ''
+        clearPassword.value = false
+        remoteFiles.value = []
+        stagedResult.value = null
+      }
     }
   } catch (e) {
     if (!disposed) error.value = fmtErr(e, '无法加载备份配置')
@@ -128,7 +140,8 @@ async function refresh() {
     const data = await api<Status>('/backups')
     if (!disposed) {
       const previous = status.value
-      if (previous && (previous.enabled !== data.enabled || previous.runs[0]?.finished_at !== data.runs[0]?.finished_at)) {
+      if (previous && (previous.enabled !== data.enabled || previous.target_verified !== data.target_verified ||
+        previous.runs[0]?.id !== data.runs[0]?.id || previous.runs[0]?.finished_at !== data.runs[0]?.finished_at)) {
         emit('changed')
       }
       status.value = data
@@ -142,11 +155,13 @@ async function refresh() {
 }
 
 async function save(generateKey = false) {
+  if (saving.value || stagingFile.value || loadingRemote.value) return
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
     const payload: Record<string, unknown> = {
+      revision: form.value.revision,
       enabled: form.value.enabled,
       webdav_url: form.value.webdav_url.trim(),
       webdav_username: form.value.webdav_username.trim(),
@@ -160,6 +175,9 @@ async function save(generateKey = false) {
     if (keyInput.value.trim()) payload.encryption_key = keyInput.value.trim()
     const res = await apiPut<BackupForm & { generated_key?: string }>('/settings/backup', payload)
     form.value = res
+    remoteFiles.value = []
+    stagedResult.value = null
+    if (payload.encryption_key) generatedKey.value = ''
     passwordInput.value = ''
     keyInput.value = ''
     clearPassword.value = false
@@ -169,8 +187,10 @@ async function save(generateKey = false) {
     } else {
       notice.value = 'WebDAV 备份配置已保存并动态生效，无需重启容器。'
     }
+    emit('changed')
     await refresh()
   } catch (e) {
+    configChanged.value = e instanceof Error && e.message === 'backup_settings_changed'
     error.value = fmtErr(e, '保存备份配置失败')
   } finally {
     saving.value = false
@@ -304,12 +324,16 @@ onBeforeUnmount(() => {
     </div>
   </n-alert>
 
+  <n-alert v-if="status?.configured && status.target_verified === false" type="warning">
+    当前 WebDAV 配置尚无成功验证的备份。可立即备份，或等待自动任务。连接测试仅检查访问权限。
+  </n-alert>
   <n-card title="WebDAV 备份配置" class="panel">
     <template #header-extra>
       <n-tag size="small" :type="status?.configured ? 'success' : 'default'">
         {{ status?.configured ? '已启用' : status?.enabled ? '配置异常' : '未启用' }}
       </n-tag>
     </template>
+    <n-button v-if="configChanged" size="small" :disabled="saving" @click="loadSettings()">载入最新配置并放弃当前修改</n-button>
     <form class="form-grid" @submit.prevent="save(false)">
       <label class="toggle-row">
         <input type="checkbox" v-model="form.enabled" />
@@ -345,10 +369,11 @@ onBeforeUnmount(() => {
         </label>
         <div class="inline-row">
           <n-input type="password" v-model:value="keyInput" show-password-on="click" placeholder="粘贴已有 32 字节 Base64URL 密钥，或点击右侧一键生成" />
-          <n-button size="small" :loading="saving" @click="save(true)">一键生成新密钥</n-button>
+          <n-button size="small" :loading="saving" :disabled="loadingRemote || !!stagingFile" @click="save(true)">一键生成新密钥</n-button>
         </div>
       </div>
 
+      <p class="small muted">更换目录、账号、密码或加密密钥后，需重新验证备份。若已过今天的计划时间，调度器将再次执行。旧记录保留，自动清理仅处理当前配置下验证的文件。请保留解密旧文件所需的密钥。</p>
       <div class="three-col">
         <div class="field">
           <label>自动备份时间（{{ status?.timezone || 'Asia/Shanghai' }}）</label>
@@ -365,7 +390,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="backup-actions">
-        <n-button size="small" type="primary" attr-type="submit" :loading="saving">保存配置</n-button>
+        <n-button size="small" type="primary" attr-type="submit" :loading="saving" :disabled="loadingRemote || !!stagingFile">保存配置</n-button>
         <n-button size="small" :loading="testing" @click="testConnection">测试 WebDAV 连接</n-button>
         <n-button size="small" :loading="busy" :disabled="!status?.configured || status.running || status.queued || queued" @click="run">立即备份</n-button>
         <n-button size="small" @click="refresh">刷新状态</n-button>
@@ -384,6 +409,7 @@ onBeforeUnmount(() => {
             <td>{{ stamp(item.started_at) }}</td>
             <td :title="item.trigger">{{ item.trigger === 'scheduled' ? '自动' : '手动' }}</td>
             <td :title="item.status">
+              <span v-if="item.current_target === false" class="small muted">旧配置 · </span>
               <n-tag size="small" :type="item.status === 'success' ? 'success' : item.status === 'failed' ? 'error' : 'default'">
                 {{ names[item.status] || item.status }}
               </n-tag>
@@ -405,7 +431,7 @@ onBeforeUnmount(() => {
   <n-card title="远端备份与恢复校验" class="panel">
     <template #header-extra>
       <div class="backup-actions">
-        <n-button size="small" :loading="loadingRemote" @click="loadRemote">读取远端列表</n-button>
+        <n-button size="small" :loading="loadingRemote" :disabled="saving" @click="loadRemote">读取远端列表</n-button>
         <n-button size="small" @click="clearStaging">清理暂存副本</n-button>
       </div>
     </template>
@@ -422,7 +448,7 @@ onBeforeUnmount(() => {
           <tr v-for="file in remoteFiles" :key="file">
             <td class="backup-filename">{{ file }}</td>
             <td>
-              <n-button size="tiny" :loading="stagingFile === file" @click="stageRestore(file)">下载并校验至暂存区</n-button>
+              <n-button size="tiny" :loading="stagingFile === file" :disabled="saving || !!stagingFile" @click="stageRestore(file)">下载并校验至暂存区</n-button>
             </td>
           </tr>
         </tbody>

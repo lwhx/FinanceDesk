@@ -1,5 +1,5 @@
 """Grouped MCP inputs, explicit trading sessions and bounded backfill plans."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 from pydantic import Field, StrictBool, model_validator
@@ -113,7 +113,14 @@ def plan(conn, q, *, include_portfolio, now=None):
         symbols.append(row)
     needed = sum(len(r["close_missing"]) + len(r["ohlc_missing"]) for r in symbols)
     conflicts = sum(len(set(r["price_conflict"]).union(r["volume_conflict"])) for r in symbols)
+    total = sum(r["sessions"] for r in symbols)
+    complete = sum(r["complete"] for r in symbols)
+    waiting = (q.end_date == now.date() and now.time() < time(15)
+               and conn.scalar(select(calendar.c.is_open).where(
+                   calendar.c.trade_date == now.date().isoformat())) == 1)
     return {"calendar_missing": missing, "symbols": symbols, "quotes_needed": needed,
+            "total": total, "complete": complete, "waiting": waiting,
             "conflicts": conflicts, "max_bars_per_batch": 2000,
             "next_step": "sync_trading_calendar" if missing else "sync_price_history" if needed
-            else "review_conflicts" if conflicts else "complete"}
+            else "review_conflicts" if conflicts else "await_close" if waiting
+            else "no_sessions" if not total else "complete"}

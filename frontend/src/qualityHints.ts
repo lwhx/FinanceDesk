@@ -20,7 +20,7 @@ export const reasonLabels: Record<string, string> = {
   conflict: '同一证券存在不同收盘价',
   invalid_symbol: '缺少市场或六位证券代码',
   invalid_basis: '收盘价需要明确标为未复权 unadjusted',
-  invalid_close_time: '来源取得时间不符合收盘要求，无法用于估值',
+  invalid_close_time: '来源取得时间或报告生成时间不符合收盘及归档时点要求',
   invalid_volume_unit: '成交量单位缺失或无法确认',
   invalid_volume: '成交量无法准确换算为有效的整数股或份',
   volume_conflict: '同一证券成交量不一致，已排除争议成交量',

@@ -34,6 +34,7 @@ const quantities = new Set([
 ])
 const indexChanges = new Set(['pct_change', 'change_pct', 'price_change_ratio_pct'])
 const percentages = new Set([
+  'buy_one_concentration_pct', 'sell_one_concentration_pct',
   'net_pct_of_turnover', 'institution_net_pct_of_turnover', 'net_to_turnover_pct',
   'turnover_pct', 'turnover_sh_sz_change_pct', 'turnover_change_pct', 'weight_pct', 'allocation_pct',
   'top_one_pct', 'top_three_pct', 'mean_change_pct', 'return_pct', 'period_return_pct',
@@ -136,6 +137,17 @@ export function financeUnitCompatible(row: Record<string, unknown>, key: string)
   return yuan && percentUnits.has(row.unit) && [...indexChanges].some(k => row[k] != null)
 }
 
+const volumeUnits=new Map(Object.entries({shares:'股',units:'份',lots:'手',股:'股',份:'份',手:'手',万股:'万股',万份:'万份'}))
+function volumeSuffix(field:string,row:Record<string, unknown>) {
+  const key=field+'_unit'
+  if (!Object.hasOwn(row,key)) return field==='volume_shares'?' 股':'（单位未注明）'
+  const unit=row[key]
+  const label=typeof unit==='string' && volumeUnits.get(unit)
+  if(!label || (field==='volume_shares' && !['股','份'].includes(label))
+    || (label==='手' && 'lot_size' in row && row.lot_size!==100))return '（单位待核对）'
+  return ' '+label
+}
+
 export function formatFinance(key: string, value: unknown, row?: Record<string, unknown>): FinanceDisplay | undefined {
   if (typeof value !== 'string' && typeof value !== 'number') return
   const raw = String(value)
@@ -172,6 +184,7 @@ export function formatFinance(key: string, value: unknown, row?: Record<string, 
       : fraction
     if (decimals) text += '.' + decimals
     if (cash) text += ' 元'
+    if (row && (field==='volume'||field==='volume_shares')) text+=volumeSuffix(field,row)
   }
   return { text: prefix + text, raw, tone }
 }

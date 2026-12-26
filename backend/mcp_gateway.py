@@ -112,7 +112,9 @@ def build_mcp_gateway(ctx):
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False,
-                                   min_completeness: Percent = 0, min_verified: Percent = 0) -> dict:
+                                   min_completeness: Percent = 0, min_verified: Percent = 0,
+                                   min_indices: Percent = 0, min_sectors: Percent = 0,
+                                   min_closes: Percent = 0) -> dict:
         _tool_invoked.set(True)
         meta = _current_token_meta.get() or {}
         try:
@@ -121,7 +123,8 @@ def build_mcp_gateway(ctx):
                 report,
                 ctx.current_origin(),
                 source="mcp", dry_run=dry_run, require_clean=require_clean,
-                targets=Targets(min_completeness=min_completeness, min_verified=min_verified),
+                targets=Targets(min_completeness=min_completeness, min_verified=min_verified,
+                                min_indices=min_indices, min_sectors=min_sectors, min_closes=min_closes),
                 token_id=meta.get("id"),
                 token_name=meta.get("name"),
             )

@@ -467,7 +467,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <p v-if="menu!=='home'&&!detail&&!reportBusy&&selectedDate&&!error" class="muted">{{selectedDate}} · {{session.title}} 尚未归档</p>
         </template>
         <KeepAlive>
-          <RecheckPanel v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
+          <RecheckPanel @changed="centerChanged" v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
         <MarketTasks v-if="menu==='governance'" @import="openCalendar()"/>
         <MarketGaps v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>

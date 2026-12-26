@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
 from .report_quality import assess
-from .report_values import RowEvidence, closing_sources
+from .report_values import RowEvidence, aware_timestamp, closing_sources
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
 from .schemas import DailyReport, STOCK_SECTIONS, valid_symbol
@@ -28,7 +28,7 @@ def _legacy_hash(payload):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _quote_hash(payload, digest):
+def _quote_hash(payload, digest, *, saved_at=None):
     """Only changes in a cited quote's closing eligibility affect deduplication."""
     if session_name(payload.get("report_type", LIVE)) != "post_market":
         return digest
@@ -37,7 +37,11 @@ def _quote_hash(payload, digest):
         return digest
     day = payload["trade_date"]
     # Persist a deterministic signature, independent of the wall clock on retries.
-    ids = closing_sources(payload, day, check_now=False)
+    ids = closing_sources(payload, day, check_now=False, saved_at=saved_at)
+    # v1.1.6 signatures had no write-time bound. Use a distinct namespace so an
+    # earlier version with an ineligible future quote cannot mask its correction.
+    if saved_at is not None:
+        digest = "timed-close-v2/" + digest
     late_or_early = []
     for section in sections:
         evidence = RowEvidence(payload, section, day)
@@ -47,27 +51,49 @@ def _quote_hash(payload, digest):
     return hashlib.sha256((digest + json.dumps(late_or_early)).encode()).hexdigest()
 
 
-def canonical_hash(payload):
-    return _quote_hash(payload, _legacy_hash(payload))
+def canonical_hash(payload, *, saved_at=None):
+    """Omitting saved_at reproduces the unbounded v1.1.6 signature."""
+    return _quote_hash(payload, _legacy_hash(payload), saved_at=saved_at)
+
+
+def _future_retry(conn, key, generated, payload, legacy):
+    """A delayed retry must not turn the same future-dated draft into fresh evidence."""
+    v = versions.c
+    for row in conn.execute(select(v.version, v.saved_at, v.payload).where(
+            key, v.generated_at == generated.isoformat())):
+        saved = aware_timestamp(row.saved_at)
+        if saved is None or generated <= saved:
+            continue
+        previous = json.loads(row.payload)
+        if (_legacy_hash(previous) == legacy
+                and {s["id"]: s.get("acquired_at") for s in previous["data_sources"]}
+                == {s["id"]: s["acquired_at"] for s in payload["data_sources"]}):
+            return row
+    return None
 
 
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             token_id: int | None=None, token_name: str | None=None, dry_run: bool=False,
-            *, backfill: bool=False, require_clean: bool=False, targets=None):
+            *, backfill: bool=False, require_clean: bool=False, targets=None, repair=None):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
     session = session_name(report.report_type)
     kind = storage_key(session, is_test)
     legacy = _legacy_hash(payload)
-    digest = _quote_hash(payload, legacy)
     key = and_(reports.c.trade_date == day, reports.c.report_type == kind)
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
         # Use the same SQLite snapshot (write lock for submissions) for the
         # quality decision and insert, even if the client already did a dry run.
-        quality = assess(payload, conn, targets=targets)
+        saved_at = now()
+        digest = _quote_hash(payload, legacy, saved_at=saved_at)
+        current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
+        replay = None
+        if current is not None and digest != legacy:
+            replay = _future_retry(conn, version_key, report.generated_at, payload, legacy)
+        quality = assess(payload, conn, targets=targets, saved_at=replay.saved_at if replay else saved_at)
         below_target = not quality["targets"]["met"]
         if below_target or (require_clean and (quality["warnings"] or quality["exclusions"])):
             return {"success": False, "status": "rejected", "dry_run": True,
@@ -77,6 +103,8 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
                     "is_test": is_test, "report_type": session, "quality": quality, "trade_date": day}
 
         def result(status, version=None, code=None):
+            if repair is not None and status == "duplicate":
+                status, code = "rejected", "repair_duplicate"
             if not dry_run:
                 conn.execute(insert(logs).values(saved_at=now(), trade_date=day,
                              status=status, version=version, error_code=code, source=source,
@@ -94,26 +122,30 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
                     "report_url": url if success and not dry_run else None}
         if session == "post_market" and conn.scalar(select(legacy_tests.c.version).where(legacy_tests.c.trade_date == day).limit(1)):
             return result("rejected", code="test_migration_pending")
-        current = conn.execute(select(reports.c.latest_version).where(key)).scalar_one_or_none()
-        if backfill:
-            if is_test or current is not None or report.base_version is not None:
+        if repair is not None and (is_test or current is None or current != report.base_version):
+            return result("conflict", current, "base_version_mismatch")
+        if backfill or repair is not None:
+            if backfill and (is_test or current is not None or report.base_version is not None):
                 return result("conflict", current, "backfill_requires_first_version")
             # Recheck under the archive write lock. An appointment can be made after preview.
             c = scheduled_reports.c
             if conn.scalar(select(c.id).where(c.trade_date == day, c.report_type == session,
                                               c.status.in_(("pending", "running"))).limit(1)):
                 return result("conflict", code="schedule_slot_busy")
+        if replay is not None:
+            return result("duplicate", replay.version)
         duplicate = conn.execute(select(versions.c.version).where(
             version_key, versions.c.content_hash == digest)).scalar_one_or_none()
         if duplicate is not None:
             return result("duplicate", duplicate)
         if digest != legacy and current is not None:
-            # Read old versions in place. Their stored digest ignored all source
-            # times, including a move across the exchange close.
-            old = conn.execute(select(versions.c.version, versions.c.payload).where(
-                version_key, versions.c.content_hash == legacy)).first()
-            if old and _quote_hash(json.loads(old.payload), legacy) == digest:
-                return result("duplicate", old.version)
+            # Read pre-v1.1.7 versions in place. Compare the eligibility they
+            # actually had at write time, keeping both legacy formats intact.
+            old_hashes = (legacy, _quote_hash(payload, legacy))
+            for old in conn.execute(select(versions.c.version, versions.c.payload, versions.c.saved_at)
+                                    .where(version_key, versions.c.content_hash.in_(old_hashes))):
+                if _quote_hash(json.loads(old.payload), legacy, saved_at=old.saved_at) == digest:
+                    return result("duplicate", old.version)
         open_day = conn.execute(select(calendar.c.is_open).where(
             calendar.c.trade_date == day)).scalar_one_or_none()
         if open_day != 1:
@@ -121,9 +153,19 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if current != report.base_version:
             return result("conflict", current, "base_version_mismatch")
         if current is not None:
-            previous = json.loads(conn.execute(select(versions.c.payload).where(
-                version_key, versions.c.version == current)).scalar_one())
-            if report.generated_at <= datetime.fromisoformat(previous["generated_at"]):
+            prior = conn.execute(select(versions.c.payload, versions.c.saved_at).where(
+                version_key, versions.c.version == current)).one()
+            previous = json.loads(prior.payload)
+            generated = datetime.fromisoformat(previous["generated_at"])
+            written = aware_timestamp(prior.saved_at)
+            # A future-dated post-market quote cannot set the lower bound for
+            # its own repair. The current base version is still required.
+            fixing_clock = (session == "post_market" and written is not None and generated > written
+                            and report.generated_at <= datetime.fromisoformat(saved_at)
+                            and any(row.get("close") is not None
+                                    for name in ("stock_daily", "portfolio_snapshot")
+                                    for row in previous.get(name, [])))
+            if report.generated_at <= generated and not fixing_clock:
                 return result("conflict", current, "stale_generation")
             for section, old_quality in previous["data_quality"].items():
                 new_status = payload["data_quality"][section]["status"]
@@ -132,12 +174,16 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
                 if old_quality["status"] == "partial" and new_status not in ("verified", "partial"):
                     return result("rejected", current, "partial_section_downgrade")
         version = (current or 0) + 1
+        if repair is not None:
+            review = repair.check(previous, payload, quality, dry_run, conn=conn, saved_at=prior.saved_at)
+            if dry_run:
+                return {**result("updated", version), "repair": review}
         if dry_run:
             return result("created" if current is None else "updated", version)
         if current is None:
             conn.execute(insert(reports).values(trade_date=day, report_type=kind, latest_version=version))
         conn.execute(insert(versions).values(trade_date=day, report_type=kind, version=version,
-                     content_hash=digest, generated_at=report.generated_at.isoformat(), saved_at=now(),
+                     content_hash=digest, generated_at=report.generated_at.isoformat(), saved_at=saved_at,
                      payload=json.dumps(payload, ensure_ascii=False, allow_nan=False)))
         refs = []
         for section in (*STOCK_SECTIONS, "tomorrow_watchlist", "risk_alerts"):

@@ -140,3 +140,24 @@ test('持仓、交易与日 K 的 ETF 行情精度一致，代码本身不作类
     assert.equal(formatFinance(key,'1.2',quoteContext(stock,entries)).text, '1.200')
   }
 })
+
+import { fieldLabel,fieldValue } from '../src/sections.ts'
+import {groupFields,layoutFields} from '../src/archiveFields.ts'
+test('龙虎榜字段及折叠列成交量保留原始口径',()=>{
+  for(const [field,label] of [['buy_one_concentration_pct','买一集中度'],['sell_one_concentration_pct','卖一集中度'],
+    ['seat_amount_unit','席位金额单位'],['institution_note','机构说明']]){
+    assert.equal(fieldLabel(field),label)
+    if(field.endsWith('_pct'))assert.equal(formatFinance(field,10.1,{}).text,'10.10%')
+  }
+  assert.equal(fieldValue('seat_amount_unit','CNY'),'元')
+  const row={volume:1200,volume_unit:'lots',code:'000001',name:'示例',open:3,high:3,low:3,close:3,
+    market:'SZ',date:'2026-12-18',trade_date:'2026-12-18',source_ids:['s'],change_pct:0}
+  const columns=layoutFields([groupFields(row,'stock_daily')],'stock_daily')
+  assert.ok(columns.visible.includes('volume')&&columns.extra.includes('volume_unit'))
+  assert.deepEqual(formatFinance('volume',row.volume,row),{text:'1,200 手',raw:'1200',tone:''})
+  for (const [unit,expected] of [['units','份'],['shares','股'],['万股','万股'],['万份','万份']])
+    assert.equal(formatFinance('volume',12,{volume_unit:unit}).text,'12 '+expected)
+  assert.match(formatFinance('volume',12,{}).text,/未注明/)
+  assert.match(formatFinance('volume_shares',12,{volume_shares_unit:'lots'}).text,/待核对/)
+  assert.match(formatFinance('volume',12,{volume_unit:'手',lot_size:10}).text,/待核对/)
+})

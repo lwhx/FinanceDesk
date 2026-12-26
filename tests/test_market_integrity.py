@@ -130,7 +130,7 @@ def test_upgrade_retains_existing_rows_with_legacy_provenance(tmp_path):
         assert check_database(conn) == "0015_publication_center"
     _run_alembic(path, "head")
     with sqlite3.connect(path) as conn:
-        assert check_database(conn) == "0017_market_tasks"
+        assert check_database(conn) == "0018_oauth_access_scope"
     engine = make_engine(path)
     try:
         ingest(engine, batch(quote(volume=42), provider="new", dry_run=False), "web")

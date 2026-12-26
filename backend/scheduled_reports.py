@@ -124,7 +124,7 @@ def prepare(ctx, body, confirmation=None):
     run_at = resolve_run_at(body.run_at, body.timezone, now())
     if report.generated_at.timestamp() > run_at:
         raise LedgerError("schedule_before_generation", 422)
-    targets = Targets(min_completeness=body.min_completeness, min_verified=body.min_verified)
+    targets = body.thresholds()
     receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=True, targets=targets)
     if receipt["error_code"] == "quality_target_missed" and confirmation is None:
         return receipt
@@ -145,8 +145,10 @@ def prepare(ctx, body, confirmation=None):
     crypto = ctx.settings_store.crypto
     # Preserve column order in the user-supplied records, as direct imports do.
     draft = {"timezone": body.timezone, "report": report.model_dump(mode="json")}
-    if targets.min_completeness or targets.min_verified:
-        draft["targets"] = targets.model_dump()
+    if targets != Targets():
+        # Keep 1.1.6's confirmation format when only module targets are used.
+        draft["targets"] = {k: v for k, v in targets.model_dump().items()
+                            if v or k in ("min_completeness", "min_verified")}
     raw = json.dumps(draft,
                      separators=(",", ":"), ensure_ascii=False)
     fingerprint = hashlib.sha256(f"{run_at}/{prior.id if prior else 0}/{receipt['version']}/{raw}".encode()).hexdigest()

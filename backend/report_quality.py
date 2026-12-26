@@ -31,7 +31,7 @@ FIELDS = {
     "invalid_net_inflow": "net_inflow_cny", "missing_method": "net_inflow_method",
 }
 REPAIR_HINTS = {
-    "invalid_close_time": "核对该行引用来源的取得时间和时区。须在交易日北京时间 15:00 起至报告生成时取得，不得使用未来数据。",
+    "invalid_close_time": "核对来源取得、报告生成和归档的时间及时区。来源须在交易日北京时间 15:00 起至报告生成时取得，生成不得晚于归档或当前时间。",
     "invalid_volume_unit": "按原始来源注明成交量单位。支持股、份、手（每手 100 股或份）、万股、万份。未知单位请保留原始记录并核实。",
     "invalid_volume": "核对成交量，换算为股或份后须为非负整数且不超过 10 的 15 次方。成交量不影响独立核实的价格。",
     "volume_conflict": "核对同一证券的成交量和单位。不同记录或同义字段换算为股或份后须一致，冲突时不采纳成交量。",
@@ -90,7 +90,14 @@ def exclusion(payload, section, reason, field, indices):
                 count=len(indices), indices=indices, missing_count=len(missing), missing_indices=missing)
 
 
-def preflight(stats):
+TARGET_GUIDANCE = {
+    "post_market_only": "仅盘后复盘统计收盘价。核对时段，盘前和开盘分析不应设置收盘价目标。",
+    "not_applicable": "模块标为不适用。请核对时段和数据来源，不要直接修改核实状态。",
+    "no_data": "没有可核对的记录，请从原始来源补全数据并重新预检。",
+}
+
+
+def preflight(stats, targets=None):
     """An empty section has unknown coverage. Zero coverage requires submitted records."""
     rates, guidance, zero = {}, {}, []
     for section, hint in GUIDANCE.items():
@@ -98,7 +105,10 @@ def preflight(stats):
             continue
         usable, total = stats[section]["usable"], stats[section]["total"]
         rates[section] = round(100 * usable / total, 2) if total else None
-        if usable < total:
+        reason = targets["rows"][section]["reason"] if targets else None
+        if reason in TARGET_GUIDANCE:
+            guidance[section] = TARGET_GUIDANCE[reason]
+        elif usable < total:
             guidance[section] = hint
             if not usable:
                 zero.append(section)
@@ -123,7 +133,7 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload, conn=None, *, targets=None):
+def assess(payload, conn=None, *, targets=None, saved_at=None):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
@@ -204,7 +214,7 @@ def assess(payload, conn=None, *, targets=None):
             c = market_daily.c
             stmt = select(c.market, c.code, c.open, c.high, c.low, c.close, c.volume).where(c.trade_date == day)
             supplements = {(row.market, row.code): row._mapping for row in conn.execute(stmt)}
-        prices = closes(payload, day, explain=explain, supplements=supplements)
+        prices = closes(payload, day, explain=explain, supplements=supplements, saved_at=saved_at)
         for reason in ("incomplete_ohlc", "invalid_ohlc", "invalid_close_time", "invalid_volume_unit",
                        "invalid_volume", "volume_conflict", "supplement_conflict"):
             if any(r == reason for _, r, _ in excluded):
@@ -228,9 +238,9 @@ def assess(payload, conn=None, *, targets=None):
                     explain("portfolio_snapshot", index, "invalid_quantity")
                 if symbols[row["market"], row["code"]] > 1:
                     explain("portfolio_snapshot", index, "duplicate_symbol")
+    goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session)
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
-            "preflight": preflight(stats),
-            "targets": coverage_targets(payload, modules, targets or Targets()),
+            "preflight": preflight(stats, goals), "targets": goals,
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
             "exclusions": [exclusion(payload, section, reason, field, indices)

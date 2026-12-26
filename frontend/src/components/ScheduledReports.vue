@@ -2,8 +2,9 @@
 import { stamp as siteStamp } from '../time'
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
+import DotPublication from './DotPublication.vue'
 import QualityTargets from './QualityTargets.vue'
-import { api, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
+import { api, defaultTargets, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
 import { sessionTitle, type MarketSession } from '../marketSessions'
 import ReportQuality from './ReportQuality.vue'
 
@@ -20,7 +21,7 @@ const path = '/scheduled-reports'
 const result = shallowRef<List>()
 const page = ref(0)
 const busy = ref(false)
-const goals = ref({min_completeness:0,min_verified:0})
+const goals = ref(defaultTargets())
 const loading = ref(false)
 const file = shallowRef<File>()
 const runAt = ref('')
@@ -144,10 +145,11 @@ async function cancel(job:Job) {
   <n-card class="panel scheduled" title="已备稿定时发布" size="small">
     <template #header-extra><n-button size="small" :loading="loading" :disabled="busy" @click="refresh()">刷新任务</n-button></template>
     <p class="muted small">仅发布你确认的单份正式报告。稿件交易日不得晚于北京时间今天。系统不会采集行情或生成报告。服务重启后仅在预约当天补跑，归档通知沿用现有订阅。</p>
+    <DotPublication/>
     <n-alert v-if="listError" type="error">{{ listError }}</n-alert>
     <template v-if="result">
       <QualityTargets v-model="goals" :busy="busy" @changed="invalidate"/>
-      <p v-if="!validTargets(goals)" role="alert">请将两项目标填写为 0 至 100 的整数。</p>
+      <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
       <div class="line">
         <label>发布时间（{{ result.timezone }}，未来 7 天内）
           <input v-model="runAt" type="datetime-local" :disabled="busy" @input="invalidate">

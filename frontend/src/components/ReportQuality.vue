@@ -63,6 +63,16 @@ function explain(code:string) {
         </summary>
         <p class="muted small">{{key==='completeness'?'内容为空':'尚未全部核实'}}的适用模块 · {{quality.targets[key].gaps.map(name=>fieldLabel(name)).join('、') || '无'}}</p>
       </details>
+      <template v-for="(goal,key) in quality.targets.rows" :key="key">
+        <div v-if="goal.minimum" class="goal">
+          {{fieldLabel(key)}}可用率 {{percentage(goal)}}（{{goal.usable}} / {{goal.total}}）
+          <strong> · 目标 ≥ {{goal.minimum}}% · {{goal.met?'已达到':'未达到'}}</strong>
+          <p v-if="!goal.met">{{guidance(key)}}</p>
+        </div>
+      </template>
+      <n-alert v-if="quality.targets.verified_empty?.length" type="warning">
+        {{quality.targets.verified_empty.map(k=>fieldLabel(k)).join('、')}}已声明为已核实，但内容为空。请核对是否确实没有记录，必要时补充来源说明。
+      </n-alert>
     </template>
     <n-alert v-if="zero.length" type="warning" title="已有记录，但以下项目没有可统计的数据">
       <div v-for="key in zero" :key="key">{{ fieldLabel(key) }} · {{ guidance(key) }}</div>
@@ -96,7 +106,7 @@ function explain(code:string) {
     <details v-if="quality.warnings.length">
       <summary>如何补全统计字段</summary>
       <p>指数填写市场与六位代码，板块可填写同花顺行业代码 thscode，也可使用唯一的 series_id。涨跌幅使用 pct_change、change_pct 或 price_change_ratio_pct，1.2 表示上涨 1.2%，多个字段必须一致。</p>
-      <p>部分核实的模块需按行填写 verification_status 为 verified、交易日 trade_date 和来源列表 source_ids。只引用模块中当天已核实的来源。收盘统计另需当日收盘价 close 和未复权标记 price_basis=unadjusted。每个引用来源须在交易日北京时间 15:00 起至报告生成时取得。</p>
+      <p>部分核实的模块需按行填写 verification_status 为 verified、交易日 trade_date 和来源列表 source_ids。只引用模块中当天已核实的来源。收盘统计另需当日收盘价 close 和未复权标记 price_basis=unadjusted。引用来源须在交易日北京时间 15:00 起至实际生成时取得，生成时间不得晚于归档时间。</p>
       <p>个股成交量可用 volume_shares，或使用 volume 并标明 volume_unit（股、份、手、万股或万份）。每手按 100 股或份换算。缺少依据时请勿推算成交量。</p>
       <p>资金范围可填沪深两市或沪深京三市。成交额按元填写，范围不同的金额分开统计。涨跌家数支持 advance_count / decline_count 或 up_count / down_count，同一指标有多个值时须一致。</p>
       <p class="muted small">同一行可能有多个问题。请先核实来源再提交修订版本，未确认的记录应保留原核验状态。</p>
@@ -114,7 +124,7 @@ button{color:var(--accent);background:none;border:1px solid var(--border);paddin
 .coordinates { max-height:9em; overflow:auto }
 code { display:block; font-size:12px; white-space:normal; overflow-wrap:anywhere }
 .coverage div { background:var(--bg);padding:10px 14px;border-radius:8px }
-.goal strong{display:inline;font-size:inherit}
+.goal{margin-top:10px}.goal strong{display:inline;font-size:inherit}
 strong { display:block;font-size:17px;font-variant-numeric:tabular-nums }
 summary { cursor:pointer }
 ul { padding-left:20px }

@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {activeIncidentGroups,errorLabel} from '../src/monitor.ts'
-import {publicationChecks,yearBoundaryWarning,planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
+import {sitePlan,wizardDraft,wizardChecks,linkPlans,publicationChecks,yearBoundaryWarning,planPreset,planPreview,deliveryAdvice,sessionSettings,calendarWarning,gapSummary,subscriptionWarning,groupDays,hasGap,slotDetail,retryRequest,failedBatches,canBackfill} from '../src/publications.ts'
 
 const gap = {trade_date:'2026-12-25',report_type:'intraday',state:'missing',overdue:true,version:null,calendar:'open'}
 const archive = {...gap,state:'archived',version:2,overdue:false,delivery:{id:31,status:'accepted',can_retry:false}}
@@ -183,4 +183,45 @@ test('告警分类使用全部未恢复统计，旧版接口只统计可见的�
   assert.deepEqual(groups.map(g=>[g.action,g.count]),[['publications',106],['calendar',2],['',1]])
   assert.deepEqual(activeIncidentGroups({incidents}).map(g=>[g.action,g.count]),[['publications',1]])
   assert.match(errorLabel('report_superseded'),/已受理.*旧版已停止重试/)
+})
+
+test('自检按北京时间换算到当日站点时间，跨日和夏令时分别处理',()=>{
+  const day='2026-12-25'
+  assert.equal(sitePlan(day,'09:00','America/Los_Angeles'),'2026-12-24 17:00')
+  assert.equal(sitePlan('2026-06-25','09:00','America/Los_Angeles'),'2026-06-24 18:00')
+  assert.equal(sitePlan(day,'20:30','Pacific/Auckland'),'2026-12-26 01:30')
+  assert.equal(sitePlan(day,'20:30','Asia/Tokyo'),'2026-12-25 21:30')
+  const ids=['pre_market','intraday','post_market']
+  const data={
+    timezone:'Asia/Tokyo',today:day,plans:Object.fromEntries(ids.map(id=>[id,{enabled:true,start_date:null}])),
+    rows:ids.map(report_type=>({...gap,report_type,planned:'20:30',deadline:'21:00',monitor_enabled:true})),
+    alert_channels:['serverchan'],alert_sessions:ids,report_sessions:ids,serverchan_state:'configured',
+  }
+  assert.match(publicationChecks(data)[2].issues.join('，'),/截止时间/)
+  data.timezone='America/Los_Angeles'
+  assert.deepEqual(publicationChecks(data)[2].issues,[])
+  data.timezone='Pacific/Auckland'
+  assert.match(publicationChecks(data)[2].issues.join('，'),/截止时间/)
+})
+
+test('向导允许独立修改各项，联动不可用的通道时保留原设置',()=>{
+  const ids=['pre_market','intraday','post_market']
+  const data={
+    today:'2026-12-25',plans:Object.fromEntries(ids.map(id=>[id,{enabled:true,start_date:null}])),
+    rows:ids.map(report_type=>({...gap,report_type,planned:'10:00',deadline:'10:30',monitor_enabled:true})),
+    plans_revision:'initial',settings_revision:'existing',monitor_enabled:true,monitor_sessions:['post_market'],
+    alert_channels:['serverchan'],alert_sessions:ids,report_sessions:ids,serverchan_state:'configured',
+  }
+  const draft=wizardDraft(data)
+  draft.plans.pre_market.enabled=false
+  const linked=linkPlans(draft,data)
+  assert.equal(data.plans.pre_market.enabled,true)
+  for (const key of ['monitor_sessions','alert_sessions','report_sessions'])
+    assert.deepEqual(linked[key],['intraday','post_market'])
+  linked.report_sessions.pop()
+  assert.equal(linked.monitor_sessions.length,2)
+  assert.deepEqual(wizardChecks(linked,data)[2].issues,['计划内未订阅报告'])
+  assert.equal(data.report_sessions.length,3)
+  const offline=linkPlans(draft,{...data,alert_channels:[],monitor_enabled:false,serverchan_state:'disabled'})
+  assert.deepEqual(offline,draft)
 })

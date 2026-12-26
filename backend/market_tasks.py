@@ -1,11 +1,11 @@
 """Saved backfill scopes. Recalculate progress against the archive on every read."""
-from datetime import datetime, time
+from datetime import datetime
 import json
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from .db import calendar, market_tasks
+from .db import market_tasks
 from .market_batches import BackfillPlan, plan
 from .schemas import SH
 
@@ -36,14 +36,4 @@ def progress(conn, task_id):
     scope = BackfillPlan.model_validate_json(row.scope)
     now = datetime.now(SH)
     result = plan(conn, scope, include_portfolio=True, now=now)
-    total = sum(r["sessions"] for r in result["symbols"])
-    complete = sum(r["complete"] for r in result["symbols"])
-    waiting = (scope.end_date == now.date() and now.time() < time(15)
-               and conn.scalar(select(calendar.c.is_open).where(
-                   calendar.c.trade_date == now.date().isoformat())) == 1)
-    if result["next_step"] == "complete":
-        if waiting:
-            result["next_step"] = "await_close"
-        elif not total:
-            result["next_step"] = "no_sessions"
-    return {**describe(row), **result, "total": total, "complete": complete, "waiting": waiting}
+    return {**describe(row), **result}

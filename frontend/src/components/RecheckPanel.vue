@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
-import { api, ApiError, type ReportIndex, type ReportQuality } from '../api'
+import { api, ApiError, type ReportIndex, type ReportQuality, type Receipt } from '../api'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { beijingToday } from '../portfolio'
 import { labels } from '../sections'
 import { reasonLabels } from '../qualityHints'
 import { metrics, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
+import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
 
 const props = defineProps<{ governance: boolean }>()
-const emit = defineEmits<{ open: [day: string, version: number, session: MarketSession] }>()
+const emit = defineEmits<{ changed:[]; open: [day: string, version: number, session: MarketSession] }>()
 const start = ref(''), end = ref(''), kind = ref('all'), size = ref(10), page = ref(0)
 const today = ref(beijingToday())
 const index = shallowRef<Inventory>()
@@ -157,6 +158,12 @@ async function inspect(row:ReportKey, offset:number) {
     if (sequence === id) busy.value = ''
   }
 }
+const saved = ref('')
+function revised(r:Receipt) {
+  saved.value=r.trade_date+' · '+sessionTitle(r.report_type)+' 已新增 V'+r.version+'。已清除旧复检结果。'
+  emit('changed')
+  void load(page.value,true)
+}
 function nextPage(target:number) {
   if (filter.value) { issuePage.value = target; detail.value = undefined }
   else void load(target)
@@ -206,6 +213,7 @@ onActivated(() => {
       </div>
       <p class="muted small">仅检查筛选范围内的正式报告最新版本。每批最多 10 份，不改写原文、创建版本或发送通知。切换到其他功能时自动暂停。</p>
       <n-alert v-if="index && !index.snapshot" type="warning">当前服务未提供新版复检目录，已回退到历史列表。请在系统健康中核对部署版本。</n-alert>
+      <n-alert v-if="saved" type="success" closable @close="saved=''">{{saved}}</n-alert>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
       <div v-if="task" class="line small" role="status">
         <progress :value="task.next-task.from" :max="task.until-task.from" aria-label="复检进度"></progress>
@@ -293,6 +301,10 @@ onActivated(() => {
               <tr v-if="detail?.offset===offset"><td colspan="8" class="detail">
                 <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>labels[k]||k).join('、')}}</p>
                 <QualityDetails :quality="detail.quality"/>
+                <details class="revision">
+                  <summary>修订或补全此报告 · 先预览变更</summary>
+                  <ReportImport :revision="key" @saved="revised"/>
+                </details>
               </td></tr>
             </template>
           </tbody>
@@ -310,6 +322,7 @@ onActivated(() => {
 </template>
 
 <style scoped>
+.revision{margin:12px 0;white-space:normal;overflow-wrap:anywhere}.revision summary{color:var(--accent);cursor:pointer}
 .recheck{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .card{background:var(--panel);padding:16px;border:1px solid var(--border);border-radius:10px;min-width:0}
 .line{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}

@@ -173,7 +173,7 @@ def report(conn, q, scopes):
                 value = value[q.offset:q.offset + q.limit]
             result[name] = value
     if not isinstance(q, ReportQuery):
-        details = assess(data, conn=conn)
+        details = assess(data, conn=conn, saved_at=row["saved_at"])
         # Closing-price diagnostics combine stock_daily and portfolio_snapshot.
         if "portfolio.read" not in scopes:
             details["statistics"].pop("closes", None)
