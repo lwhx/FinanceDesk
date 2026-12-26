@@ -6,7 +6,7 @@ import os
 import secrets
 
 import httpx
-from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt, quality_block
+from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from backend.mcp_permissions import bearer_value, normalize
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
@@ -73,10 +73,6 @@ def create_mcp_app(
 
     @mcp.tool(description=PUBLISH_DESCRIPTION)
     async def publish_daily_report(report: DailyReport, dry_run: bool = False, require_clean: StrictBool = False) -> dict:
-        if require_clean:
-            blocked = quality_block(report)
-            if blocked:
-                return blocked
         bridge = get_internal_token()
         if not bridge:
             return {
@@ -91,8 +87,11 @@ def create_mcp_app(
             req_headers["X-MCP-Token-Id"] = str(meta["token_id"])
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+                # A dedicated route fails closed with an older backend that cannot
+                # check supplemental quotes under the archive transaction lock.
+                path = "/internal/v1/reports/" + ("preview" if dry_run else "publish")
                 res = await client.post(
-                    backend + ("/internal/v1/reports/preview" if dry_run else "/internal/v1/reports/publish"),
+                    backend + path + ("/strict" if require_clean else ""),
                     json=report.model_dump(mode="json"),
                     headers=req_headers,
                 )

@@ -234,6 +234,11 @@ def post_mcp_token_revoke(token_id: int, ctx: AppContext = Depends(get_ctx)):
     return revoke_token(ctx.engine, token_id)
 
 
+@router.get("/api/v1/settings/mcp/catalog", dependencies=[Depends(require_session)])
+async def mcp_catalog(ctx: AppContext = Depends(get_ctx)):
+    return await ctx.mcp_diagnostics()
+
+
 @router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
 def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
     enabled = ctx.settings_store.snapshot().mcp.enabled

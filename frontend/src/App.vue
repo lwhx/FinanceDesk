@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { dailySeries } from './marketSeries'
+import { stamp } from './time'
 import { beijingToday } from './portfolio'
 import { NConfigProvider,NGlobalStyle,NButton,NInput,NCard,NTag,NAlert,NSpin,darkTheme } from 'naive-ui'
 import { api, advanceApiSession, ApiError, type ReportIndex, type ReportEnvelope, type Receipt, type Stock, type StockEntry } from './api'
@@ -445,7 +446,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <label>指定日期 <input class="archive-date" type="date" v-model="selectedDate" :max="today" @change="chooseDate"></label><n-button size="small" :disabled="!selectedDate" @click="chooseDate">刷新当日版本</n-button>
           <n-button size="small" type="primary" secondary :disabled="reportBusy" @click="goLatest">查看最新报告</n-button>
           <label v-if="detail">版本 <select v-model="version" @change="loadDetail"><option v-for="v in detail.history" :key="v.version" :value="String(v.version)">V{{v.version}}{{v.version===detail.latest_version?'（最新）':''}}</option></select></label>
-          <span v-if="detail" class="muted small">入库 {{new Date(detail.saved_at).toLocaleString('zh-CN',{timeZone:siteTimezone})}} ({{siteTimezone}})</span>
+          <span v-if="detail" class="muted small">入库 {{stamp(detail.saved_at,siteTimezone)}} ({{siteTimezone}})</span>
           <n-button v-if="detail" size="small" @click="exportReport">导出 JSON</n-button>
         </div>
         <p v-if="indexError" class="muted">日期列表更新失败，可点击「查看最新报告」重试。</p>
@@ -461,7 +462,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <template v-else-if="menu==='home'">
           <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?session.title+'尚未归档':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
           <template v-else-if="r">
-            <section class="hero"><div class="eyebrow">{{session.title}} · 核心结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · 北京时间 {{new Date(r.generated_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}} 生成 · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
+            <section class="hero"><div class="eyebrow">{{session.title}} · 核心结论</div><h2>{{summary}}</h2><p>{{r.trade_date}} · 北京时间 {{stamp(r.generated_at)}} 生成 · {{qualityLabels[r.data_quality.market_summary?.status]||'未核实'}}</p></section>
             <div class="metrics">
               <div v-for="card in headlineMetrics" :key="card.title">
                 <span>{{card.title}}</span><strong>{{card.count}}</strong><small class="muted">{{card.hint}}</small>
@@ -496,7 +497,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <ScheduledReports @changed="centerChanged"/>
         </template>
         <template v-else-if="menu==='monitor'">
-          <DeploymentPanel :web="web" :server="server" :checking="probing" @refresh="checkVersion">
+          <DeploymentPanel :timezone="siteTimezone" :web="web" :server="server" :checking="probing" @refresh="checkVersion">
             <n-button size="small" @click="systemTab='notify';navigate('system')">查看 Server酱 订阅与投递状态</n-button>
             <n-button size="small" @click="navigate('publications')">自动发布中心</n-button>
             <n-button size="small" @click="navigate('governance')">数据治理</n-button>
@@ -512,7 +513,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
             <n-button size="small" :type="systemTab==='data'?'primary':'default'" @click="systemTab='data';loadSystem()">数据维护与投递记录</n-button>
           </div>
           <GeneralSettings v-if="systemTab==='general'" @site-updated="onSiteUpdated" @relogin="onForceRelogin"/>
-          <McpSettings v-else-if="systemTab==='mcp'"/>
+          <McpSettings :timezone="siteTimezone" v-else-if="systemTab==='mcp'"/>
           <BackupPanel v-else-if="systemTab==='backup'" @changed="checkVersion"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>

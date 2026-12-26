@@ -6,10 +6,11 @@ from decimal import Decimal
 from typing import Literal
 
 from pydantic import Field, StrictBool, field_validator, model_validator
-from sqlalchemy import bindparam, insert, select, tuple_, update
+from sqlalchemy import and_, bindparam, insert, select, tuple_, update
 
 from .db import calendar, calendar_sources, market_daily as daily
-from .portfolio import LedgerError, positive_decimal
+from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decimal, report_quotes
+from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import SH, StrictModel
 
 
@@ -59,10 +60,8 @@ class Quote(Symbol):
 
     @model_validator(mode="after")
     def candle(self):
-        if any(v is not None for v in (self.open, self.high, self.low)):
-            if not all((self.open, self.high, self.low)) or not all(
-                    Decimal(self.low) <= Decimal(x) <= Decimal(self.high) for x in (self.open, self.close)):
-                raise ValueError("invalid_ohlc")
+        if candle_problem(self.model_dump()):
+            raise ValueError("invalid_ohlc")
         return self
 
 
@@ -107,11 +106,68 @@ def existing_quotes(conn, quotes):
     return rows
 
 
+BAR_FIELDS = (*PRICE_FIELDS, "volume")
+
+
+def _field_sources(values, meta):
+    source = {k: meta[k] for k in ("provider", "tool", "acquired_at")}
+    return {k: source for k in BAR_FIELDS if values.get(k) is not None}
+
+
+def _provenance(row):
+    if row["field_sources"]:
+        return json.loads(row["field_sources"])
+    # Existing rows only recorded the last contributor. Do not attribute every
+    # value to that provider with the same certainty as newly ingested fields.
+    return {k: dict(source, legacy=True) for k, source in _field_sources(row, row).items()}
+
+
+def _reports(conn, dates, symbol=None):
+    """Read only the latest formal post-market versions, including on mixed test days."""
+    from .db import stock_refs
+    v, r, ref = versions.c, reports.c, stock_refs.c
+    stmt = select(v.trade_date, v.version, v.payload).join_from(versions, reports, and_(
+        v.report_type == r.report_type, v.trade_date == r.trade_date, v.version == r.latest_version))
+    if symbol:
+        stmt = stmt.where(select(ref.code).where(
+            ref.market == symbol.market, ref.code == symbol.code, ref.trade_date == v.trade_date,
+            ref.report_type == v.report_type, ref.version == v.version,
+            ref.section.in_(("stock_daily", "portfolio_snapshot"))).exists())
+    for i in range(0, len(dates), 900):
+        for day, version, raw in conn.execute(stmt.where(v.trade_date.in_(dates[i:i+900]))):
+            yield day, version, json.loads(raw)
+
+
+def _archive_prices(conn, quotes):
+    """Limit the preview to requested symbols. No per-quote database queries."""
+    keys = {(q.market, q.code, q.trade_date.isoformat()) for q in quotes}
+    prices = {}
+    for day, version, payload in _reports(conn, sorted({key[2] for key in keys})):
+        for _, _, symbol, values in report_quotes(payload, day):
+            key = (*symbol, day)
+            if key in keys:
+                prices.setdefault(key, []).append((version, values))
+    return prices
+
+
+def _price_conflicts(values, archived, existing):
+    conflicts = []
+    for source, rows in (("report", [bar for _, bar in archived]),
+                         ("supplement", [existing] if existing else [])):
+        fields = [k for k in BAR_FIELDS if values[k] is not None and
+                  any(r.get(k) is not None and r[k] != values[k] for r in rows)]
+        if fields:
+            conflicts.append({k: values[k] for k in ("trade_date", "market", "code")} |
+                             {"source": source, "fields": fields})
+    return conflicts
+
+
 def ingest(engine, batch, actor):
     days = batch.calendar.expand() if batch.calendar else {}
     meta = dict(provider=batch.provider.strip(), tool=batch.tool.strip(),
                 acquired_at=batch.acquired_at.isoformat(), actor=actor)
     conflicts, additions, bars, upgrades = [], [], [], []
+    price_conflicts, blocked = [], 0
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if batch.dry_run else "BEGIN IMMEDIATE")
         dates = set(days) | {p.trade_date.isoformat() for p in batch.prices}
@@ -125,6 +181,7 @@ def ingest(engine, batch, actor):
                 # Explicit manual decisions always win. Never replace an existing session.
                 conflicts.append(ds)
         existing = existing_quotes(conn, batch.prices)
+        archived = _archive_prices(conn, batch.prices)
         for quote in batch.prices:
             ds = quote.trade_date.isoformat()
             if known.get(ds) != 1:
@@ -132,23 +189,28 @@ def ingest(engine, batch, actor):
             values = quote.model_dump(mode="json", exclude={"price_basis"})
             key = (quote.market, quote.code, ds)
             row = existing.get(key)
-            if not row:
-                bars.append({**values, **meta})
+            mismatches = _price_conflicts(values, archived.get(key, []), row)
+            if mismatches:
+                price_conflicts.extend(mismatches)
+                blocked += 1
                 continue
-            missing = {}
-            for field in ("close", "open", "high", "low", "volume"):
-                if values[field] is not None and values[field] != row[field]:
-                    if row[field] is not None:
-                        raise LedgerError("price_conflict")
-                    missing[field] = values[field]
+            if not row:
+                bars.append({**values, **meta, "field_sources": json.dumps(_field_sources(values, meta))})
+                continue
+            missing = {k: values[k] for k in BAR_FIELDS if values[k] is not None and row[k] is None}
             if missing:
+                sources = {**_provenance(row), **_field_sources(missing, meta)}
                 # Supply a uniform shape so all enrichments share one executemany.
                 upgrades.append({"k_market": key[0], "k_code": key[1], "k_date": ds,
+                    "field_sources": json.dumps(sources),
                     **{k: missing.get(k, row[k]) for k in ("open", "high", "low", "volume")}})
+        if blocked and not batch.dry_run:
+            raise LedgerError("price_conflict")
         # Confirm the exact preview under the same lock that protects the write.
         # Clients predating preview confirmations retain idempotent direct sync.
         plan = [batch.model_dump(mode="json", exclude={"dry_run", "confirmation"}),
-                additions, conflicts, bars, upgrades]
+                additions, conflicts, bars, upgrades,
+                sorted((key, rows[0][0]) for key, rows in archived.items())]
         confirmation = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if not batch.dry_run:
             if batch.confirmation is not None and confirmation != batch.confirmation:
@@ -161,13 +223,14 @@ def ingest(engine, batch, actor):
             if upgrades:
                 stmt = update(daily).where(daily.c.market == bindparam("k_market"),
                     daily.c.code == bindparam("k_code"), daily.c.trade_date == bindparam("k_date"))
-                conn.execute(stmt.values(**meta), upgrades)
+                conn.execute(stmt, upgrades)
     changed = additions or bars or upgrades
-    preview = {"confirmation": confirmation} if batch.dry_run else {}
+    preview = {"confirmation": confirmation} if batch.dry_run and not blocked else {}
     return {**preview, "status": "preview" if batch.dry_run else "saved" if changed else "duplicate",
             "calendar_added": len(additions), "calendar_conflicts": conflicts,
+            "price_conflict_count": len(price_conflicts), "price_conflicts": price_conflicts[:50],
             "prices_added": len(bars), "prices_enriched": len(upgrades),
-            "prices_unchanged": len(batch.prices) - len(bars) - len(upgrades)}
+            "prices_unchanged": len(batch.prices) - len(bars) - len(upgrades) - blocked}
 
 
 def history(conn, q):
@@ -182,7 +245,8 @@ def history(conn, q):
     if q.end_date:
         stmt = stmt.where(c.trade_date <= q.end_date.isoformat())
     rows = conn.execute(stmt.order_by(c.trade_date.desc()).offset(q.offset).limit(q.limit+1)).mappings().all()
-    return {"items": [dict(row) for row in reversed(rows[:q.limit])], "price_basis": "unadjusted",
+    return {"items": [dict(row, field_sources=_provenance(row)) for row in reversed(rows[:q.limit])],
+            "price_basis": "unadjusted",
             "has_more": len(rows) > q.limit, "offset": q.offset, "limit": q.limit}
 
 
@@ -224,14 +288,8 @@ def gaps(query, observation_result):
             "offset": query.offset, "limit": query.limit}
 
 
-def chart(conn, symbol, limit, end, *, start='1990-01-01'):
+def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=True):
     """Select exact daily closes without inventing intraday extremes or filling missing sessions."""
-    from pydantic import ValidationError
-    from sqlalchemy import and_
-    from .db import stock_refs
-    from .report_spaces import live_reports as reports, live_versions as versions
-    from .report_values import RowEvidence
-
     dates = list(conn.scalars(select(calendar.c.trade_date).where(
         calendar.c.is_open == 1, calendar.c.trade_date.between(start, end)).order_by(calendar.c.trade_date.desc()).limit(limit)))
     if not dates:
@@ -240,41 +298,19 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01'):
     stmt = select(daily).where(daily.c.market == symbol.market, daily.c.code == symbol.code,
                                daily.c.trade_date.in_(dates))
     for row in conn.execute(stmt).mappings():
-        candidates[row["trade_date"]].append(dict(source="supplement",
-            **{k:row[k] for k in ("open","high","low","close","volume")}))
-    v, r, ref = versions.c, reports.c, stock_refs.c
-    stmt = select(v.trade_date,v.version,v.payload).join_from(versions,reports,and_(
-        v.report_type == r.report_type, v.trade_date == r.trade_date, v.version == r.latest_version
-    )).where(v.trade_date.in_(dates), select(ref.code).where(
-        ref.market == symbol.market, ref.code == symbol.code, ref.trade_date == v.trade_date,
-        ref.report_type == v.report_type, ref.version == v.version, ref.section.in_(("stock_daily", "portfolio_snapshot"))).exists())
-    for day, version, raw in conn.execute(stmt):
-        report = json.loads(raw)
-        # Match the sources used by portfolio valuation and observation scoring.
-        # A snapshot may supply a close, never derive a daily candle from its holdings fields.
-        snapshot = RowEvidence(report, "portfolio_snapshot", day)
-        for row in report["portfolio_snapshot"]:
-            if (row.get("market") == symbol.market and row.get("code") == symbol.code
-                    and not snapshot.problems(row) and row.get("price_basis") == "unadjusted"):
-                close = positive_decimal(row.get("close"), Decimal("1000000"), 4)
-                if close is not None:
-                    candidates[day].append(dict(source="report", version=version, close=format(close, ".4f"),
-                                                open=None, high=None, low=None, volume=None))
-        evidence = RowEvidence(report, "stock_daily", day)
-        for row in report["stock_daily"]:
-            if (row.get("market") != symbol.market or row.get("code") != symbol.code
-                    or row.get("price_basis") != "unadjusted" or evidence.problems(row)):
+        candidates[row["trade_date"]].append(dict(source="supplement", field_sources=_provenance(row),
+            **{k:row[k] for k in BAR_FIELDS}))
+    for day, version, report in _reports(conn, dates, symbol):
+        sources = {s["id"]: s for s in report.get("data_sources", [])}
+        for section, index, key, values in report_quotes(report, day):
+            if (section == 'portfolio_snapshot' and not include_portfolio) or key != (symbol.market, symbol.code):
                 continue
-            values = {k:str(row[k]) for k in ("open","high","low","close") if row.get(k) is not None}
-            try:
-                quote = Quote(**symbol.model_dump(),trade_date=day,price_basis="unadjusted",**values)
-            except ValidationError:
-                price = positive_decimal(row.get("close"), Decimal("1000000"),4)
-                if price is None:
-                    continue
-                quote = Quote(**symbol.model_dump(),trade_date=day,price_basis="unadjusted",close=str(price))
-            candidates[day].append(dict(source="report",version=version,
-                **quote.model_dump(include={"open","high","low","close","volume"})))
+            source_ids = report[section][index].get("source_ids") or report["data_quality"][section]["source_ids"]
+            source = dict(section=section, version=version, source_ids=source_ids)
+            if len(source_ids) == 1:
+                source.update({k: sources[source_ids[0]].get(k) for k in ("provider", "tool", "acquired_at")})
+            candidates[day].append(dict(source="report", version=version,
+                field_sources={k: source for k in values}, **{k: values.get(k) for k in BAR_FIELDS}))
     conflicts, result = [], []
     for ds in reversed(dates):
         bars = candidates[ds]
@@ -283,18 +319,22 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01'):
             bars = []
         best = max(bars, key=lambda b: b["open"] is not None, default=None)
         if best and best.get("volume") is None:
-            best["volume"] = next((b["volume"] for b in bars if b.get("volume") is not None), None)
+            volume = next((b for b in bars if b.get("volume") is not None), None)
+            if volume:
+                best["volume"] = volume["volume"]
+                best["field_sources"]["volume"] = volume["field_sources"]["volume"]
         result.append({"trade_date":ds, "bar":best})
     return {"items":result, "conflicts":conflicts, "price_basis":"unadjusted"}
 
 
-def coverage_gaps(conn, symbol, start, end, now):
+def coverage_gaps(conn, symbol, start, end, now, *, include_portfolio=True):
     """Read calendar and candles in one snapshot. Never infer market holidays."""
     if start.year < 1990 or end > now.date() or not 0 <= (end - start).days < 366:
         raise LedgerError("invalid_range", 422)
     known = dict(conn.execute(select(calendar).where(
         calendar.c.trade_date.between(start.isoformat(), end.isoformat()))).all())
-    result = chart(conn, symbol, 366, end.isoformat(), start=start.isoformat())
+    result = chart(conn, symbol, 366, end.isoformat(), start=start.isoformat(),
+                   include_portfolio=include_portfolio)
     bars = {item["trade_date"]: item["bar"] for item in result["items"]}
     conflicts = set(result["conflicts"])
     gaps = []

@@ -275,12 +275,24 @@ def verified_section(payload, section):
     return quality.get("status")=="verified"
 
 
-def closes(payload, day, *, explain=None):
-    """Use one decision for valuation and optional row-level quality explanations."""
-    prices = {}
-    if not payload:
-        return prices
-    accepted = []
+PRICE_FIELDS = ("open", "high", "low", "close")
+
+
+def candle_problem(row):
+    """A close-only quote is valid. Submitted OHLC must be complete and coherent."""
+    if not any(row.get(k) is not None for k in PRICE_FIELDS[:3]):
+        return None
+    if any(row.get(k) is None or row[k] == "" for k in PRICE_FIELDS):
+        return "incomplete_ohlc"
+    prices = [positive_decimal(row[k], Decimal("1000000"), 4) for k in PRICE_FIELDS]
+    opened, high, low, close = prices
+    if None in prices or not (low <= opened <= high and low <= close <= high):
+        return "invalid_ohlc"
+    return None
+
+
+def report_quotes(payload, day, explain=None):
+    """Yield only eligible rows, shared by the chart, preflight and valuation."""
     for section in ("stock_daily", "portfolio_snapshot"):
         evidence = RowEvidence(payload, section, day)
         if explain is None and evidence.status not in ("verified", "partial"):
@@ -294,19 +306,53 @@ def closes(payload, day, *, explain=None):
             price = positive_decimal(row.get("close"), Decimal("1000000"), 4)
             if price is None:
                 problems.append("invalid_close")
+            # A position snapshot is evidence for its close, never for a candle.
+            if section == "stock_daily" and (problem := candle_problem(row)):
+                problems.append(problem)
             if problems:
                 if explain:
                     for reason in problems:
                         explain(section, index, reason)
                 continue
-            key = (row["market"], row["code"])
-            prices.setdefault(key, set()).add(price)
-            if explain:
-                accepted.append((section, index, key))
+            values = {"close": format(price, ".4f")}
+            if section == "stock_daily" and row.get("open") is not None:
+                values.update({k: format(Decimal(str(row[k])), ".4f") for k in PRICE_FIELDS[:3]})
+            yield section, index, (row["market"], row["code"]), values
+
+
+def closes(payload, day, *, explain=None, supplements=None):
+    """Use one decision for valuation and optional row-level quality explanations."""
+    prices = {}
+    if not payload:
+        return prices
+    accepted = []
+    supplement_clashes = set()
+    candle_values = {}
+    for section, index, key, values in report_quotes(payload, day, explain):
+        prices.setdefault(key, set()).add(Decimal(values["close"]))
+        if explain:
+            accepted.append((section, index, key, values))
+            if "open" in values:
+                candles = candle_values.setdefault(key, {k: set() for k in PRICE_FIELDS[:3]})
+                for k in candles:
+                    candles[k].add(values[k])
+            extra = supplements.get(key) if supplements else None
+            if extra:
+                fields = [k for k in values if extra[k] is not None and values[k] != extra[k]]
+                if fields:
+                    explain(section, index, "supplement_conflict", " / ".join(fields))
+                    if "close" in fields:
+                        supplement_clashes.add(key)
     # Equal observations count once. On conflict, neither source can be preferred.
-    for section, index, key in accepted:
+    for section, index, key, values in accepted:
         if len(prices[key]) > 1:
             explain(section, index, "conflict")
+        if "open" in values:
+            conflicts = [k for k, readings in candle_values[key].items() if len(readings) > 1]
+            if conflicts:
+                explain(section, index, "invalid_ohlc", " / ".join(conflicts))
+    for key in supplement_clashes:
+        prices[key].add(Decimal(supplements[key]["close"]))
     return prices
 
 

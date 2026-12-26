@@ -259,7 +259,7 @@ market_daily = Table("market_daily", metadata,
     Column("trade_date", String(10), primary_key=True),
     Column("open", String(24)), Column("high", String(24)),
     Column("low", String(24)), Column("close", String(24), nullable=False),
-    Column("volume", Integer), *_provenance())
+    Column("volume", Integer), *_provenance(), Column("field_sources", Text))
 Index("ix_market_daily_date", market_daily.c.trade_date)
 
 # Reports staged by the local administrator. Keep at most one active job per slot.

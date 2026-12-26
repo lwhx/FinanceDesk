@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { stamp } from '../time'
 import { computed,ref,onMounted,onBeforeUnmount } from 'vue'
 import { NButton,NCard,NTag,NAlert } from 'naive-ui'
 import { api,ApiError } from '../api'
 import { diagnosis,backupReminder,shortCommit,type Build,type Runtime } from '../deployment'
 
-const props=defineProps<{web:Build;server:Runtime|null;checking:boolean}>()
+const props=defineProps<{web:Build;server:Runtime|null;checking:boolean;timezone:string}>()
 const emit=defineEmits<{refresh:[]}>()
 const message=computed(()=>diagnosis(props.web,props.server))
 type Release = {current:string;latest:string|null;status:'current'|'ahead'|'update'|'unavailable';checked_at:number}
@@ -78,7 +79,7 @@ onBeforeUnmount(()=>{alive=false})
       <p class="small muted">点击检查时由服务端匿名查询本项目的 GitHub 正式版，成功结果缓存 15 分钟。不会自动拉取或重启容器。</p>
       <n-alert v-if="lookupError" type="warning">暂时无法确认最新版本。请稍后重试，或打开发布页手动核对。</n-alert>
       <n-alert v-if="release" :type="release.status==='update'||release.current!==server?.version?'warning':'info'">
-        运行服务 v{{release.current}} · 最新正式版 {{release.latest}} · {{new Date(release.checked_at*1000).toLocaleString('zh-CN')}} 核对
+        运行服务 v{{release.current}} · 最新正式版 {{release.latest}} · {{stamp(release.checked_at,timezone)}}（{{timezone}}）核对
         <p v-if="release.current!==server?.version">两次读取到的服务版本不同。请重新核对部署和反向代理。</p>
         <p v-else-if="release.status==='update'">有新版本。请先核对备份，再更新镜像并重建容器。可使用 <code>ghcr.io/lwhx/financedesk:{{release.latest}}</code></p>
         <p v-else-if="release.status==='ahead'">当前服务版本高于最新正式版，请确认部署分支。</p>
@@ -91,7 +92,7 @@ docker compose ps
 docker compose exec -T app python -m backend.deployment</pre>
       </details>
     </section>
-    <p v-if="server?.backup" class="small">WebDAV 备份 · {{ backup || '自动备份已启用' }}。{{ server.backup.last_success ? '最近验证成功于 '+new Date(server.backup.last_success*1000).toLocaleString('zh-CN')+'。' : '' }}升级前请确认可恢复的异机副本并保留原主密钥和挂载目录。</p>
+    <p v-if="server?.backup" class="small">WebDAV 备份 · {{ backup || '自动备份已启用' }}。{{ server.backup.last_success ? '最近验证成功于 '+stamp(server.backup.last_success,timezone)+'（'+timezone+'）。' : '' }}升级前请确认可恢复的异机副本并保留原主密钥和挂载目录。</p>
     <div class="checks"><slot/></div>
   </n-card>
 </template>

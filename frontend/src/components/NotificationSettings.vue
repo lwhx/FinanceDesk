@@ -4,6 +4,11 @@ import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut, ApiError } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 import { sessions } from '../marketSessions'
+import { deliveryAdvice, deliveryLabels, type ReportDiagnostic } from '../publications'
+
+type NotificationStatus = MonitorStatus & {
+  report_diagnostics?: Record<string, ReportDiagnostic | null>
+}
 
 const EVENT_LABELS: Record<string, string> = {
   pre_market_missing: '盘前简报缺失',
@@ -23,6 +28,7 @@ const EVENT_LABELS: Record<string, string> = {
 interface NotifyImpact {
   impact_revision: string
   affected: number
+  trimmed?: number
   reports: number
   sending: number
 }
@@ -59,7 +65,14 @@ const tgToken = ref('')
 const tgChatId = ref('')
 const clearTelegram = ref(false)
 
-const monitorData = ref<MonitorStatus | null>(null)
+const monitorData = ref<NotificationStatus | null>(null)
+const reports = computed(()=>sessions.map(session=>({
+  ...session, delivery:monitorData.value?.report_diagnostics?.[session.id],
+})))
+function selectReports(all:boolean) {
+  // Never change the external sender, credentials, excerpts or alerts implicitly.
+  form.value.report_sessions = all ? sessions.map(s=>s.id) : ['post_market']
+}
 const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
 const loading = ref(false)
@@ -114,7 +127,7 @@ async function load() {
   try {
     const [cfg, mon] = await Promise.all([
       api<NotifyForm>('/settings/notifications'),
-      api<MonitorStatus>('/monitor'),
+      api<NotificationStatus>('/monitor'),
     ])
     if(!Array.isArray(cfg.report_sessions)) throw new Error('后端尚不支持报告订阅。请核对系统健康页中的版本，升级后重新加载。')
     if(!cfg.revision) throw new Error('服务端暂不支持通知配置版本核对，请前往系统健康检查当前版本。')
@@ -143,7 +156,7 @@ async function refresh() {
   const id=++sequence
   clearTimeout(pollTimer)
   try {
-    const next=await api<MonitorStatus>('/monitor')
+    const next=await api<NotificationStatus>('/monitor')
     if(disposed||id!==sequence)return
     monitorData.value=next
     refreshError.value=''
@@ -191,8 +204,9 @@ async function save() {
     const impact = await api<NotifyImpact>('/settings/notifications/preview',payload)
     if (!impact.impact_revision) throw new Error('未能核对队列状态，请刷新后重试。')
     if (disposed || stale.value) return
-    if (impact.affected) {
-      const prompt = '本次修改会让 '+impact.affected+' 批通知过期并停止重试，其中报告通知 '+impact.reports+' 批。'
+    if (impact.affected || impact.trimmed) {
+      const prompt = (impact.affected ? '本次修改会让 '+impact.affected+' 批通知过期并停止重试，其中报告通知 '+impact.reports+' 批。' : '')
+        + (impact.trimmed ? '有 '+impact.trimmed+' 批混合告警将移除退订或已恢复的项目，其他项目继续发送。' : '')
         + (impact.sending ? '已有 '+impact.sending+' 批正在发送，可能仍会送达。' : '')
         + '确定保存吗？'
       if (!window.confirm(prompt)) return
@@ -321,6 +335,27 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
           <p v-if="lastReport">最近一条报告通知 · {{noticeType(lastReport)}} · {{stateLabels[lastReport.status]}}</p>
           <p v-else>最近 50 条记录中没有报告通知。上线前的历史报告和重复提交不会自动补发。</p>
         </div>
+        <section class="diagnostic" v-if="monitorData?.report_diagnostics">
+          <strong>各时段最近正式报告的推送结果</strong>
+          <div class="events-grid">
+            <div v-for="s in reports" :key="s.id">
+              <b>{{s.title}}</b>
+              <template v-if="s.delivery">
+                <p>{{s.delivery.trade_date}} · V{{s.delivery.version}}</p>
+                <p>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
+                <p class="small" v-if="s.delivery.last_error">{{errorLabel(s.delivery.last_error)}}</p>
+                <p class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
+              </template>
+              <p v-else class="muted small">暂无正式报告</p>
+            </div>
+          </div>
+        </section>
+        <div class="actions">
+          <strong>选择报告时段</strong>
+          <n-button attr-type="button" size="small" :disabled="stale || loading || saving || !!testing" @click="selectReports(false)">仅盘后复盘</n-button>
+          <n-button attr-type="button" size="small" :disabled="stale || loading || saving || !!testing" @click="selectReports(true)">全部时段</n-button>
+        </div>
+        <p class="small muted">快捷选择仅修改下方勾选。核对外发开关、SendKey 和时段后保存，下一份符合条件的新归档才会推送。历史报告不会自动补发。</p>
         <div class="events-grid">
           <label v-for="s in sessions" :key="s.id" class="event-check">
             <input type="checkbox" v-model="form.report_sessions" :value="s.id" />
@@ -348,7 +383,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
       </div>
 
       <p class="muted small" v-if="stale" role="alert">配置已更新，重新载入后才能保存。</p>
-      <p class="muted small" v-else>保存前将核对待发队列。如果更换凭据、停用外发或更改订阅会使通知过期，系统会列出影响批数供确认。</p>
+      <p class="muted small" v-else>保存前核对待发队列。新增订阅保留原有批次，退订时仅移除相关告警。更换凭据或停用外发时请核对过期批数。</p>
       <div class="actions">
         <n-button type="primary" size="small" attr-type="submit" :disabled="stale || loading || !!testing" :loading="saving">保存通知配置</n-button>
         <n-button size="small" :loading="loading" :disabled="saving || !!testing" @click="load">重新载入配置</n-button>
@@ -382,6 +417,10 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
 </template>
 
 <style scoped>
+.diagnostic .events-grid{margin-top:8px}
+.diagnostic .events-grid>div{border:1px solid var(--border);border-radius:6px;padding:10px;min-width:0;overflow-wrap:anywhere}
+.diagnostic .events-grid p{margin-top:4px}
+
 .summary-live { padding:12px;border-left:3px solid var(--accent);line-height:1.8;font-size:13px;overflow-wrap:anywhere }
 .subscriptions { border-block: 1px solid var(--border); display:grid; gap:10px; padding:16px 0 }
 .subscriptions p,.field p { margin:0; line-height:1.6 }

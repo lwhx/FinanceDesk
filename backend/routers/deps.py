@@ -29,6 +29,8 @@ class AppContext:
     credential_limiter: LoginLimiter
     oauth_limiter: LoginLimiter = field(default_factory=lambda: LoginLimiter(limit=60, window_seconds=60))
 
+    mcp_diagnostics: Any = None
+
     def current_origin(self) -> str:
         return self.force_origin or self.settings_store.snapshot().general.web_origin
 

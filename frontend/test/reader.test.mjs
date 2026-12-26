@@ -183,3 +183,35 @@ test('长表限制初始高度、可展开全部行且不截断正文', async ()
   assert.match(html,/aria-label="报告表格，共 24 行"/)
   assert.match(html,/最后一段/)
 })
+
+test('全角负号、小数点和英文字母保留原字形，正文和摘要一致', async () => {
+  const samples = ['－2.68%', '－２．６８％', 'ＥＴＦ（－０．５％）', '＋２％／－１％']
+  const source = samples.map(s => '收盘**' + s + '**后').join('，')
+  for (const html of [await render(parseReport(source,'复盘','f').body), await render(inlineText(source))]) {
+    for (const s of samples) assert.ok(html.includes('收盘<strong>' + s + '</strong>后'))
+    assert.doesNotMatch(html,/\*\*/)
+  }
+  const code = '收盘**－2.68%**后'
+  const html = await render(inlineText('`' + code + '` [原文](https://example.org/a**23**b)'))
+  assert.ok(html.includes('<code>'+code+'</code>'))
+  assert.ok(html.includes('href="https://example.org/a**23**b"'))
+})
+
+test('旧报告目录识别全角编号和短标题，普通结论、报价和披露时间保留原有加粗', async () => {
+  const titles = ['１．资金流向', '（２）次日观察', '风险提示', '板块轮动与资金偏好', '持仓与昨日判断']
+  const prose = ['风险仍在','未确认反转','暂时不追高','先观察','继续跟踪','市场温度回升。','披露时间：16:00','持仓上涨２．６８％','Ｐ１｜预警']
+  const src = ['收盘复盘', ...prose, ...titles].map(s=>'**'+s+'**').join('\n')
+  const view = parseReport(src, '复盘', 'f')
+  assert.deepEqual(view.chapters.map(c=>c.text),titles)
+  const html = await render(view.body)
+  for (const s of prose) assert.ok(html.includes('<strong>'+s+'</strong>'),s)
+})
+
+test('显式披露时间和结论不拆分章节，保留原有标题与连续跳转地址', async () => {
+  const source = ['# 收盘复盘', '## 风险提示', '### 披露时间：12 月 24 日 16:00', '#### 今日结论｜等待确认', '## 附录'].join('\n')
+  const view = parseReport(source, '复盘', 'f')
+  assert.deepEqual(view.chapters.map(c=>[c.id,c.text]),[['f-1','风险提示'],['f-2','附录']])
+  const html = await render(view.body)
+  assert.ok(html.includes('<h3>披露时间：12 月 24 日 16:00</h3>'))
+  assert.ok(html.includes('<h4>今日结论｜等待确认</h4>'))
+})

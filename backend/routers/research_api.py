@@ -60,7 +60,7 @@ class McpAuthorizeInput(BaseModel):
 
 
 def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False,
-                    *, backfill: str | None = None):
+                    *, backfill: str | None = None, require_clean: bool = False):
     if backfill is not None and backfill != f"{body.trade_date}/{session_name(body.report_type)}":
         raise HTTPException(422, "backfill_target_mismatch")
     try:
@@ -68,7 +68,7 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             ctx.engine,
             body,
             ctx.current_origin(),
-            source=source, dry_run=dry_run, backfill=backfill is not None,
+            source=source, dry_run=dry_run, backfill=backfill is not None, require_clean=require_clean,
             token_id=token_id,
             token_name=token_name,
         )
@@ -140,20 +140,34 @@ def sync_positions(body: SyncInput, ctx: AppContext = Depends(get_ctx)):
     return synchronize(ctx, "web", body)
 
 
+@router.post("/internal/v1/reports/preview/strict", dependencies=[Depends(require_internal)])
+def strict_preview(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
+    return _persist_report(ctx, body, "mcp", dry_run=True, require_clean=True)
+
+
 @router.post("/internal/v1/reports/preview", dependencies=[Depends(require_internal)])
 def internal_preview(body: DailyReport, ctx: AppContext = Depends(get_ctx)):
     return _persist_report(ctx, body, "mcp", dry_run=True)
 
 
+@router.post("/internal/v1/reports/publish/strict", dependencies=[Depends(require_internal)])
+def strict_publish(body: DailyReport, request: Request, ctx: AppContext = Depends(get_ctx)):
+    return _bridge_publish(body, request, ctx, require_clean=True)
+
+
 @router.post("/internal/v1/reports/publish", dependencies=[Depends(require_internal)])
 def internal_publish(body: DailyReport, request: Request, ctx: AppContext = Depends(get_ctx)):
+    return _bridge_publish(body, request, ctx, require_clean=False)
+
+
+def _bridge_publish(body, request, ctx, *, require_clean):
     raw_tid = request.headers.get("x-mcp-token-id", "").strip()
     tid = int(raw_tid) if raw_tid.isdigit() else None
     tname = None
     if tid is not None:
         with ctx.engine.connect() as conn:
             tname = conn.execute(select(mcp_tokens.c.name).where(mcp_tokens.c.id == tid)).scalar_one_or_none()
-    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname)
+    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean)
 
 
 @router.post("/api/v1/reports/preview", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -164,6 +178,7 @@ def check_report(body: DailyReport, ctx: AppContext = Depends(get_ctx), backfill
 class MigrationRequest(BaseModel):
     trade_date: date
     confirmation: str = Field(min_length=64, max_length=64)
+    reviews: list[str] = Field(default_factory=list)
 
 
 @router.get("/api/v1/test-migrations", dependencies=[Depends(require_session)])
@@ -173,12 +188,12 @@ def preview_tests(ctx: AppContext = Depends(get_ctx)):
 
 
 @router.get("/api/v1/test-migrations/{day}/{version}", dependencies=[Depends(require_session)])
-def inspect_test(day: date, version: int, ctx: AppContext = Depends(get_ctx)):
+def inspect_test(day: date, version: int, review: bool = False, ctx: AppContext = Depends(get_ctx)):
     if not 1 <= version <= 2**63 - 1:
         raise HTTPException(404, "pending_test_not_found")
     try:
         with ctx.engine.connect() as conn:
-            item = inspect_pending(conn, day.isoformat(), version)
+            item = inspect_pending(conn, day.isoformat(), version, review=review)
     except (ValueError, RecursionError):
         raise HTTPException(409, "pending_test_unreadable") from None
     if item is None:
@@ -189,7 +204,10 @@ def inspect_test(day: date, version: int, ctx: AppContext = Depends(get_ctx)):
 @router.post("/api/v1/test-migrations", dependencies=[Depends(require_session), Depends(browser_write)])
 def move_tests(body: MigrationRequest, ctx: AppContext = Depends(get_ctx)):
     try:
-        return migrate(ctx.engine, body.trade_date.isoformat(), body.confirmation)
+        # Older clients only submitted the plan confirmation. An explicit
+        # empty list from a new client must never fall back to that path.
+        reviews = body.reviews if "reviews" in body.model_fields_set else None
+        return migrate(ctx.engine, body.trade_date.isoformat(), body.confirmation, reviews=reviews)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -267,7 +285,7 @@ def report_detail(day: date, version: int | None = Query(None, ge=1), test: bool
             "latest_version": current,
             "saved_at": row["saved_at"],
             "history": [dict(h) for h in history],
-            "report": payload, "report_type": session_name(report_type), "is_test": test, "quality": assess(payload),
+            "report": payload, "report_type": session_name(report_type), "is_test": test, "quality": assess(payload, conn),
         }
 
 

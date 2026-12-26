@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stamp as siteStamp } from '../time'
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, ApiError, type Receipt } from '../api'
@@ -57,7 +58,7 @@ function message(e: unknown) {
   return e instanceof ApiError ? errors[e.detail] || e.detail : '请求失败，请刷新状态后重试。'
 }
 function stamp(t:number, zone = result.value?.timezone) {
-  return new Date(t*1000).toLocaleString('zh-CN', {timeZone:zone, hour12:false})
+  return siteStamp(t,zone)
 }
 let timer:number|undefined
 let sequence=0

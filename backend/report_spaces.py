@@ -112,7 +112,7 @@ def preview(conn, day=None):
             for date, rows in grouped.items()]
 
 
-def inspect_pending(conn, day, version):
+def inspect_pending(conn, day, version, *, review=False):
     """Never expose unrelated live versions through a migration preview."""
     raw = conn.scalar(select(versions.c.payload).where(
         versions.c.trade_date == day, versions.c.report_type == LIVE, versions.c.version == version,
@@ -127,10 +127,16 @@ def inspect_pending(conn, day, version):
         summary = data.get("market_summary")
         if isinstance(summary, dict) and summary.get("is_test") is True:
             markers.append("market_summary.is_test")
-    return {"trade_date": day, "version": version, "markers": markers, "original": raw}
+    result = {"trade_date": day, "version": version, "markers": markers, "original": raw}
+    if review and markers:
+        # Bind the user's acknowledgement to the exact bytes they saw. A plan
+        # only records the stored content_hash, which need not reflect a repair
+        # made between opening the original and confirming the migration.
+        result["review"] = hashlib.sha256(f"{day}/{version}/{raw}".encode()).hexdigest()
+    return result
 
 
-def migrate(engine, day, confirmation):
+def migrate(engine, day, confirmation, *, reviews=None):
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
         plans = preview(conn, day)
@@ -140,13 +146,18 @@ def migrate(engine, day, confirmation):
                 reports.c.trade_date == day, reports.c.report_type == TEST)):
             raise ValueError("test_archive_exists")
         # Check the actual test flag again inside the migration transaction.
-        for number in plans[0]["versions"]:
+        numbers = plans[0]["versions"]
+        if reviews is not None and len(reviews) != len(numbers):
+            raise ValueError("pending_reviews_incomplete")
+        for index, number in enumerate(numbers):
             try:
-                item = inspect_pending(conn, day, number)
+                item = inspect_pending(conn, day, number, review=reviews is not None)
             except (ValueError, RecursionError):
                 raise ValueError("pending_test_unreadable") from None
             if not item or not item["markers"]:
                 raise ValueError("pending_marker_changed")
+            if reviews is not None and reviews[index] != item["review"]:
+                raise ValueError("pending_review_changed")
         match = and_(versions.c.trade_date == day, versions.c.report_type == LIVE,
                      flagged(versions.c.trade_date, versions.c.version))
         conn.execute(insert(reports).values(trade_date=day, report_type=TEST,

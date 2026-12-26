@@ -7,7 +7,7 @@ import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  groupDays, gapSummary, subscriptionWarning, calendarWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
+  groupDays, gapSummary, deliveryAdvice, subscriptionWarning, calendarWarning, hasGap, canBackfill, failedBatches, publicationLabels, submitLabels, deliveryLabels, rejectionHints,
   retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
@@ -158,7 +158,7 @@ async function retry(row:Slot) {
           <span v-for="s in sessions" :key="s.id"> · {{s.title}} {{gaps.bySession[s.id]}} 份</span>
         </p>
         <p v-if="gaps.outsidePlan.length">所选期间内存在计划外空档且当前仍启用缺报检查的时段包括 {{gaps.outsidePlan.map(sessionTitle).join('、')}}。</p>
-        <p v-if="gaps.count && data.plans_revision==='initial'">当前按三个时段全量统计。若只投递盘后复盘，可在「设置计划」中只选择盘后，并填写实际起始日期。</p>
+        <p v-if="gaps.count && data.plans_revision==='initial'">当前按三个时段全量统计。若只投递盘后复盘，可在「快速设置计划」中填写实际起始日期并选择「仅盘后」。</p>
       </section>
       <n-alert v-if="gaps.migrationDays.length" type="warning" class="migration" title="历史测试稿阻止对应日期的盘后正式稿入库">
         {{gaps.migrationDays.join('、')}} · 请先备份并核对版本。迁移后请核对保留的正式版本。缺报时可补录，已有正式稿需修订时请基于最新版本提交。
@@ -265,14 +265,15 @@ async function retry(row:Slot) {
                 <template v-if="selected.delivery">
                   <p>{{deliveryLabels[selected.delivery.status] || '状态未知'}}</p>
                   <p v-if="selected.delivery.id && selected.delivery.created_at">入队 {{format(selected.delivery.created_at)}}</p>
-                  <p v-else-if="selected.delivery.status==='unknown'" class="small">历史记录不足，不能确认当时的订阅或发送结果。</p>
+                  <p v-if="selected.delivery.status!=='pending'" class="small">{{deliveryAdvice(selected.delivery.status)}}</p>
+                  <n-button v-if="['disabled','no_key','updates_disabled','unsubscribed'].includes(selected.delivery.status)"
+                    size="small" :disabled="retrying" @click="emit('notifications')">核对当前订阅</n-button>
                   <p v-if="selected.delivery.id && selected.delivery.attempts!=null">本批次请求 {{selected.delivery.attempts}} 次，自动重试 {{Math.max(0,selected.delivery.attempts-1)}} 次</p>
                   <p v-if="selected.delivery.manual_retries">此版本已手动补发 {{selected.delivery.manual_retries}} 次，累计请求 {{selected.delivery.total_requests}} 次</p>
                   <p v-if="selected.delivery.finished_at">结束 {{format(selected.delivery.finished_at)}}</p>
                   <p v-if="selected.delivery.last_error" class="warn">{{errorLabel(selected.delivery.last_error)}}</p>
                   <p v-if="selected.delivery.status==='pending' && selected.delivery.next_attempt">下次尝试不早于 {{format(selected.delivery.next_attempt)}}</p>
                   <p v-else-if="selected.delivery.status==='pending'" class="warn">有效期内没有可用的重试时间。</p>
-                  <p v-if="selected.delivery.status==='accepted'" class="small">平台受理后仍需在接收端确认送达。</p>
                   <n-button v-if="retryRequest(selected)" size="small" :loading="retrying" :disabled="!!error || busy" @click="retry(selected)">补发通知</n-button>
                 </template>
                 <p v-else>{{selected.version?'没有该版本的推送记录':'无正式归档，不触发报告通知。'}}</p>

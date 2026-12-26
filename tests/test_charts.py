@@ -12,8 +12,9 @@ from fastapi.testclient import TestClient
 
 def test_candles_web_only_and_price_gaps(db):
     save(db,daily(D1,"10"))
-    save(db,daily(D3,"13"))
     ingest(db,MarketBatch(**META,prices=[quote(D2,open="11",low="10",high="12"),quote(D3)],dry_run=False),"web")
+    # Simulate an existing mismatch via a later non-strict report.
+    save(db,daily(D3,"13"))
     app=create_app(engine=db,origin=ORIGIN,internal_token=TOKEN,admin_hash=password_hash("test-password"))
     url="/api/v1/market/chart?market=SZ&code=000001&limit=20&end_date=2026-01-14"
     with TestClient(app) as c:
@@ -38,11 +39,12 @@ def test_chart_prices_agree_with_valuation_and_ignore_unverified_snapshots(db):
     from backend.market_data import chart, Symbol
     save(db, daily(D1, "10", extra_price="11"))
     save(db, daily(D2, None, extra_price="11"))
-    save(db, daily(D3, None, extra_price="13"))
     report = daily(D4, "9", extra_price="7")
     report.data_quality["portfolio_snapshot"].status = "unverified"
     save(db, report)
     ingest(db, MarketBatch(**META, prices=[quote(D3)], dry_run=False), "web")
+    # Simulate an existing mismatch via a later non-strict report.
+    save(db, daily(D3, None, extra_price="13"))
     with db.connect() as conn:
         result = chart(conn, Symbol(market="SZ", code="000001"), 20, D4.isoformat())
     assert result["conflicts"] == [D1.isoformat(), D3.isoformat()]

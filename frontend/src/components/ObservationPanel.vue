@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { stamp } from '../time'
 import FinanceValue from './FinanceValue.vue'
 import { ref,computed,watch,onMounted,onBeforeUnmount } from 'vue'
 import { NCard,NButton,NAlert,NTag,NInput } from 'naive-ui'
@@ -43,7 +44,6 @@ function detail(result:HorizonResult){
   return horizonLabels[result.status]||result.status
 }
 function showStock(row:Observation){if(row.market&&row.code)emit('stock',row.market,row.code,row.name)}
-function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}
 </script>
 <template>
   <SessionTabs v-if="fixedDate===undefined" :active="selected" @select="changeSession"/>
@@ -105,7 +105,7 @@ function stamp(s:string){return new Date(s).toLocaleString('zh-CN',{timeZone:'As
             </div>
           </div>
         </div>
-        <div class="muted small">基准收盘价：<FinanceValue field="price_cny" :row="row" :value="row.base_close"/> <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}</div>
+        <div class="muted small">基准收盘价：<FinanceValue field="price_cny" :row="row" :value="row.base_close"/> <span v-if="row.base_price_version">· 价格 V{{row.base_price_version}}</span><span v-else-if="row.base_close">· 补充日线</span> · 入库 {{stamp(row.saved_at)}}（北京时间）</div>
         <div class="result-grid"><div v-for="h in horizons" :key="h" class="result-cell">
           <span>{{h}} 个交易日</span><strong><FinanceValue field="return_pct" :value="row.results[String(h)].return_pct"/></strong>
           <small>{{row.results[String(h)].target_date||'目标日未确定'}}</small><small>{{detail(row.results[String(h)])}}</small>

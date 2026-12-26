@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import { stamp } from '../time'
 import { scopeLabel } from '../mcpScopes'
 import { fieldValue } from '../sections'
+import McpCatalog from './McpCatalog.vue'
 import McpScopePicker from './McpScopePicker.vue'
 import OAuthSettings from './OAuthSettings.vue'
 import { ref, onMounted } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
+
+const props = defineProps<{timezone:string}>()
 
 interface McpConfig {
   enabled: boolean
@@ -183,12 +187,7 @@ async function copyText(text: string) {
 }
 
 function fmtTime(iso: string | null) {
-  if (!iso) return '—'
-  try {
-    return new Date(iso).toLocaleString('zh-CN', { hour12: false })
-  } catch {
-    return iso
-  }
+  return stamp(iso, props.timezone)
 }
 
 onMounted(() => void load())
@@ -234,10 +233,11 @@ onMounted(() => void load())
     </form>
   </n-card>
 
+  <McpCatalog :tokens="tokens"/>
   <OAuthSettings :enabled="config.enabled" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
-    <p class="muted">只为新令牌选择需要的权限。已有令牌保持原权限，调整时请新建令牌并在客户端切换后吊销旧令牌。</p>
+    <p class="muted">令牌时间按 {{ timezone }} 显示。只为新令牌选择需要的权限。已有令牌保持原权限，调整时请新建令牌并在客户端切换后吊销旧令牌。</p>
     <McpScopePicker v-model="scopes" />
     <form class="create-grid" @submit.prevent="createNewToken">
       <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
@@ -276,7 +276,7 @@ onMounted(() => void load())
   <n-card title="最近 MCP 投递日志" class="panel">
     <div v-if="logs.length" class="table-scroll">
       <table>
-        <thead><tr><th>时间</th><th>分区</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误详情</th></tr></thead>
+        <thead><tr><th>时间（{{ timezone }}）</th><th>分区</th><th>交易日</th><th>结果</th><th>版本</th><th>令牌</th><th>错误详情</th></tr></thead>
         <tbody>
           <tr v-for="r in logs" :key="r.id">
             <td>{{ fmtTime(r.saved_at) }}</td>

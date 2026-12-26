@@ -1,0 +1,85 @@
+<script setup lang="ts">
+import { ref, watch, onMounted } from 'vue'
+import { NAlert, NButton } from 'naive-ui'
+import { api } from '../api'
+import { explicitSessions } from '../marketRepair'
+type Range = {start_date:string; end_date:string; missing:string[]}
+type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
+type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
+const emit = defineEmits<{changed:[]}>()
+const rangeError=ref(false)
+const listing=ref<Range>(), error=ref(''), notice=ref(''),busy=ref(false)
+const source=ref(''), acquired=ref(''), text=ref(''), verified=ref(false)
+const preview=ref<{batch:Batch;result:Summary}>()
+watch([source,acquired,text,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
+async function refresh(){
+  rangeError.value=false
+  try {listing.value=await api<Range>('/market/calendar/gaps')}
+  catch {rangeError.value=true;listing.value=undefined}
+}
+async function submit(save:boolean) {
+  if(busy.value || !verified.value) return
+  busy.value=true; error.value='';notice.value=''
+  try {
+    const url='/market/calendar/sync'
+    if(save){
+      const p=preview.value
+      if(!p?.result.confirmation)return
+      const result=await api<Summary>(url,{...p.batch,dry_run:false,confirmation:p.result.confirmation})
+      preview.value=undefined
+      verified.value=false
+      notice.value='已补入 '+result.calendar_added+' 天。已有日历保持不变。'
+      emit('changed')
+      await refresh()
+    }else{
+      if(!source.value.trim()||!acquired.value)throw new Error('请填写来源和采集时间。')
+      const batch:Batch={provider:source.value.trim(),tool:'web-calendar',status:'verified',
+        acquired_at:acquired.value+':00+08:00',sessions:explicitSessions(text.value)}
+      preview.value={batch,result:await api<Summary>(url,{...batch,dry_run:true})}
+    }
+  }catch(e){
+    preview.value=undefined
+    const message=e instanceof Error?e.message:''
+    error.value=message==='market_preview_changed'?'日历已变更，请重新预览。':
+      /[\u4e00-\u9fff]/.test(message)?message:'请核对日期、格式和采集时间，不能使用未来的采集时间。'
+  }finally{busy.value=false}
+}
+onMounted(refresh)
+</script>
+<template>
+  <section>
+    <div class="table-tools">
+      <strong v-if="listing">未来 90 天日历缺口 {{listing.missing.length}} 天</strong>
+      <span v-if="rangeError">无法读取日历缺口。</span>
+      <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
+      <n-button size="small" :disabled="busy" @click="refresh">刷新日历缺口</n-button>
+    </div>
+    <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
+    <details>
+      <summary>批量补入开休市日期</summary>
+      <p>每行填写日期及开市或休市，支持粘贴表格的两列。未列出的日期保持原状，每次最多 732 天。</p>
+      <fieldset :disabled="busy">
+        <div class="table-tools">
+          <label>日历来源 <input v-model="source" maxlength="120" placeholder="例如交易所公告编号"></label>
+          <label>采集时间（北京） <input v-model="acquired" type="datetime-local"></label>
+        </div>
+        <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
+        <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
+      </fieldset>
+      <n-button size="small" :disabled="!verified||busy" @click="submit(false)">预览日历变更</n-button>
+      <div v-if="preview">
+        <p>已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
+        <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">冲突日期保留本站记录 {{preview.result.calendar_conflicts.join('、')}}</n-alert>
+        <n-button type="primary" size="small" :disabled="busy||!preview.result.calendar_added" @click="submit(true)">确认补入日历</n-button>
+      </div>
+    </details>
+    <n-alert v-if="notice" type="success">{{notice}}</n-alert>
+    <n-alert v-if="error" type="error">{{error}}</n-alert>
+  </section>
+</template>
+<style scoped>
+section{margin:14px 0;border-top:1px solid var(--border);padding-top:12px;overflow-wrap:anywhere}
+summary{cursor:pointer}details{margin:10px 0}fieldset{border:none;min-width:0;padding:0 0 10px}
+input,textarea{color:inherit;background:var(--bg);border:1px solid var(--border);padding:6px;border-radius:5px;max-width:100%;box-sizing:border-box}
+textarea{display:block;width:100%;margin:10px 0}label{max-width:100%}
+</style>

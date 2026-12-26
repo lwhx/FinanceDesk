@@ -44,6 +44,7 @@ SCHEMA_REVISIONS = (
     ("0013_market_data", ("market_daily", "calendar_sources")),
     ("0014_asset_types", ("trades",)),
     ("0015_publication_center", ("scheduled_reports", "publication_deliveries")),
+    ("0016_market_provenance", ("market_daily",)),
 )
 
 
@@ -177,6 +178,8 @@ def check_database(conn):
             if table not in metadata.tables:
                 continue
             expected = set(metadata.tables[table].columns.keys())
+            if table == "market_daily" and revision < "0016_market_provenance":
+                expected.discard("field_sources")
             if table == "trades" and revision < "0014_asset_types":
                 expected.difference_update({"asset_type", "industry"})
             if rev_order.index(revision) < rev_order.index("0012_mcp_portfolio"):
