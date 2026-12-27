@@ -125,8 +125,9 @@ def prepare(ctx, body, confirmation=None):
     if report.generated_at.timestamp() > run_at:
         raise LedgerError("schedule_before_generation", 422)
     targets = body.thresholds()
-    receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=True, targets=targets)
-    if receipt["error_code"] == "quality_target_missed" and confirmation is None:
+    receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=True,
+                      require_clean=body.require_clean, targets=targets)
+    if receipt["error_code"] in ("quality_target_missed", "quality_review_required") and confirmation is None:
         return receipt
     if not receipt["success"]:
         raise LedgerError(receipt["error_code"] or "schedule_preflight_failed")
@@ -145,6 +146,8 @@ def prepare(ctx, body, confirmation=None):
     crypto = ctx.settings_store.crypto
     # Preserve column order in the user-supplied records, as direct imports do.
     draft = {"timezone": body.timezone, "report": report.model_dump(mode="json")}
+    if body.require_clean:
+        draft["require_clean"] = True
     if targets != Targets():
         # Keep 1.1.6's confirmation format when only module targets are used.
         draft["targets"] = {k: v for k, v in targets.model_dump().items()
@@ -197,6 +200,9 @@ def execute(ctx, row, stamp):
         raw = ctx.settings_store.crypto.decrypt(draft_key(row), row["payload"])
         draft = json.loads(raw)
         zone = ZoneInfo(draft["timezone"])
+        strict = draft.get("require_clean", False)
+        if type(strict) is not bool:
+            raise ValueError
         targets = Targets.model_validate(draft.get("targets", {}))
         report = DailyReport.model_validate(draft["report"])
         if (test_marker(draft["report"]) or report.trade_date.isoformat() != row["trade_date"]
@@ -215,7 +221,8 @@ def execute(ctx, row, stamp):
         # The archive itself enforces calendar, version, monotonic time and content deduplication.
         # After a crash following commit, even an expired job may acknowledge an existing copy.
         check_only = expired or row["exhausted"]
-        receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=check_only, targets=targets)
+        receipt = publish(ctx.engine, report, ctx.current_origin(), source="scheduled", dry_run=check_only,
+                          require_clean=strict, targets=targets)
     except (OperationalError, PoolTimeout):
         settle(ctx, row, stamp, error="database_unavailable", retry=not expired)
         return

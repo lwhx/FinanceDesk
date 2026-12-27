@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, onMounted, computed } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
+import { beijingToday } from '../portfolio'
 import { explicitSessions } from '../marketRepair'
 type Range = {start_date:string; end_date:string; missing:string[]}
 type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
@@ -12,10 +13,49 @@ const listing=ref<Range>(), error=ref(''), notice=ref(''),busy=ref(false)
 const source=ref(''), acquired=ref(''), text=ref(''), verified=ref(false)
 const preview=ref<{batch:Batch;result:Summary}>()
 watch([source,acquired,text,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
+const currentYear=Number(beijingToday().slice(0,4))
+const year=ref(0)
+const outstanding=computed(()=>{
+  if(!listing.value || !preview.value) return []
+  const provided=new Set(preview.value.batch.sessions.map(s=>s.trade_date))
+  return listing.value.missing.filter(day=>!provided.has(day))
+})
+function template(){
+  if(!listing.value)return
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([listing.value.missing.map(d=>d+',').join('\n')],{type:'text/csv'}))
+  link.download='calendar-'+listing.value.start_date+'.csv'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+async function readFile(event:Event){
+  const field=event.target as HTMLInputElement, file=field.files?.[0]
+  field.value=''
+  if(!file || busy.value)return
+  busy.value=true
+  preview.value=undefined
+  error.value=''
+  verified.value=false
+  text.value=''
+  try{
+    if(file.size>48000)throw Error('文件过大，请分批处理。')
+    const raw=(await file.text()).trim()
+    explicitSessions(raw)
+    text.value=raw
+  }catch(e){error.value=e instanceof Error?e.message:'读取失败'}
+  finally{busy.value=false}
+}
+let generation=0
 async function refresh(){
+  const request=++generation
+  preview.value=undefined
+  verified.value=false
+  listing.value=undefined
   rangeError.value=false
-  try {listing.value=await api<Range>('/market/calendar/gaps')}
-  catch {rangeError.value=true;listing.value=undefined}
+  try {
+    const result=await api<Range>('/market/calendar/gaps'+(year.value?'?year='+year.value:''))
+    if(request===generation)listing.value=result
+  }catch {if(request===generation)rangeError.value=true}
 }
 async function submit(save:boolean) {
   if(busy.value || !verified.value) return
@@ -49,7 +89,11 @@ onMounted(refresh)
 <template>
   <section>
     <div class="table-tools">
-      <strong v-if="listing">未来 90 天日历缺口 {{listing.missing.length}} 天</strong>
+      <label>范围 <select v-model.number="year" :disabled="busy" @change="refresh">
+        <option :value="0">未来 90 天</option><option v-for="y in [currentYear-1,currentYear,currentYear+1]" :key="y" :value="y">{{y}} 年全年</option>
+      </select></label>
+      <n-button size="small" :disabled="busy||!listing?.missing.length" @click="template">下载待核对日期 CSV</n-button>
+      <strong v-if="listing">{{year?year+' 年':'未来 90 天'}}日历缺口 {{listing.missing.length}} 天</strong>
       <span v-if="rangeError">无法读取日历缺口。</span>
       <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
       <n-button size="small" :disabled="busy" @click="refresh">刷新日历缺口</n-button>
@@ -66,11 +110,16 @@ onMounted(refresh)
           <label>日历来源 <input v-model="source" maxlength="120" placeholder="例如交易所公告编号"></label>
           <label>采集时间（北京） <input v-model="acquired" type="datetime-local"></label>
         </div>
+        <label>导入两列 CSV（无表头，第二列填开市或休市）<input type="file" accept=".csv,.txt" @change="readFile"></label>
         <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
         <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
       </fieldset>
       <n-button size="small" :disabled="!verified||busy" @click="submit(false)">预览日历变更</n-button>
       <div v-if="preview">
+        <p v-if="listing">当前范围仍有 {{outstanding.length}} 天未覆盖，空缺继续保持未知。</p>
+        <details><summary>逐日核对本批全部开休市状态</summary>
+          <div v-for="day in preview.batch.sessions" :key="day.trade_date">{{day.trade_date}} · {{day.is_open?'开市':'休市'}}</div>
+        </details>
         <p>已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
         <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">冲突日期保留本站记录 {{preview.result.calendar_conflicts.join('、')}}</n-alert>
         <n-button type="primary" size="small" :disabled="busy||!preview.result.calendar_added" @click="submit(true)">确认补入日历</n-button>

@@ -12,7 +12,7 @@ import { directionLabels,timingLabels,horizonLabels,scoreLabels,scoreReasonLabel
 const props=defineProps<{fixedDate?:string;defaultDate?:string;session:MarketSession}>()
 const selected=ref(props.session)
 function changeSession(id:MarketSession){selected.value=id;void load(true)}
-const emit=defineEmits<{stock:[market:string,code:string,name:string];report:[date:string,version:number,session:MarketSession];history:[]}>()
+const emit=defineEmits<{governance:[];stock:[market:string,code:string,name:string];report:[date:string,version:number,session:MarketSession];history:[]}>()
 const today=beijingToday(),start=ref(props.fixedDate||minusDays(props.defaultDate||today,29)),end=ref(props.fixedDate||props.defaultDate||today),asOf=ref(today)
 const kind=ref<'watch'|'research'>('watch'),market=ref('SZ'),code=ref(''),page=ref(0)
 const data=ref<Verification|null>(null),error=ref(''),busy=ref(false)
@@ -72,6 +72,16 @@ function showStock(row:Observation){if(row.market&&row.code)emit('stock',row.mar
       </tbody></table></div>
       <p class="muted small">方向一致率 = 一致 /（一致 + 相反），持平不计入分母。仅在{{sessionInfo(selected).cutoff}} 前生成并入库、明确涨跌方向且声明无条件的观点参与。条件观点在下方单独统计，补录和方向不明的观点只展示价格。</p>
     </template>
+  </n-card>
+  <n-card v-if="data && !stale" title="观点验证准备" class="panel" size="small">
+    <ol>
+      <li>当前范围 {{data.report_count}} 份报告，{{data.total}} 条观点。请核对证券代码、方向、归档时间和验证周期。</li>
+      <li>缺少结构化条件 {{data.condition_counts.unsupported||0}} 条。条件观点请在新稿中填写真实触发规则，历史原文保持不变。
+        <details><summary>查看 condition 格式示例</summary><code>{"field":"close","op":"gte","price":"12.30","within_days":5}</code> · 仅示例，支持 gte 或 lte，周期 1 至 20 个交易日。</details>
+      </li>
+      <li>条件缺日历 {{data.condition_counts.calendar_missing||0}} 条，缺日线 {{data.condition_counts.price_missing||0}} 条，价格冲突 {{data.condition_counts.price_conflict||0}} 条。补齐后请重新查询。</li>
+    </ol>
+    <n-button size="small" @click="emit('governance')">前往数据治理核对行情</n-button>
   </n-card>
   <n-card v-if="data && (data.performance.length || Object.keys(data.condition_counts).length)" title="研究表现 · 按方向与周期" class="panel">
     <div class="item-title"><n-tag v-for="(count,key) in data.condition_counts" :key="key">{{checkLabels[key]||key}} {{count}}</n-tag></div>

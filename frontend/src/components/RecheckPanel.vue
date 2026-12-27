@@ -6,7 +6,7 @@ import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { beijingToday } from '../portfolio'
 import { fieldLabel } from '../sections'
 import { reasonLabels } from '../qualityHints'
-import { metrics, metricCoverage, metricText, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
+import { verifiedTrend, metrics, metricCoverage, metricText, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
@@ -27,6 +27,7 @@ const scope = computed(() => [
   start.value || end.value ? (start.value || '最早') + ' 至 ' + (end.value || '最新') : '全部日期',
 ].join(' · '))
 const findings = computed(() => [...checked.value.values()].sort((a,b) => a.offset - b.offset))
+const verifiedDays=computed(()=>verifiedTrend(findings.value))
 const stats = computed(() => summarize(findings.value))
 const minimum = ref(80)
 const quick = computed(() => [
@@ -251,6 +252,14 @@ onActivated(() => {
           </div>
         </div>
         </template>
+        <details>
+          <summary>模块核实率趋势 · 最近 {{verifiedDays.length}} 个可解析日期</summary>
+          <p class="small muted">按日期合计各报告已核实模块和适用模块。无法解析的报告不计入。</p>
+          <div v-for="[day,c] in verifiedDays" :key="day" class="line">
+            <time>{{day}}</time><progress v-if="c.total" :max="c.total" :value="c.usable"/>
+            <span>{{c.total?percentage(c):'不适用'}} （{{c.usable}} / {{c.total}}）</span>
+          </div>
+        </details>
         <h3>复检结果 · 内容与统计可用性</h3>
         <div class="coverage">
           <div v-for="[name,count] in [['模块完整度',stats.complete],['模块核实率',stats.verified]] as const" :key="name">
@@ -351,7 +360,7 @@ onActivated(() => {
               </tr>
               <tr v-if="detail?.offset===offset"><td colspan="8" class="detail">
                 <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>fieldLabel(k)).join('、')}}</p>
-                <QualityDetails :quality="detail.quality"/>
+                <QualityDetails :quality="detail.quality" :identity="key.trade_date+'-'+key.report_type+'-v'+key.version"/>
                 <details class="revision">
                   <summary>修订或补全此报告 · 先预览变更</summary>
                   <ReportImport :revision="key" @saved="revised"/>

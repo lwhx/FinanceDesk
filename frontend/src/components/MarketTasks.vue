@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import TaskPrices from './TaskPrices.vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
@@ -11,7 +12,7 @@ import {
 
 const props=defineProps<{positions?:unknown;reportDate?:string}>()
 const holdings=computed(()=>holdingSymbols(props.positions))
-const emit=defineEmits<{import:[]}>()
+const emit=defineEmits<{import:[];changed:[]}>()
 const path='/market/tasks'
 const today=beijingToday()
 const start=ref(new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10))
@@ -55,6 +56,14 @@ function browse(state:boolean,index:number){
   return run(async()=>{
     detail.value=undefined;selected.value=0
     await readList(state,index)
+  })
+}
+
+function pricesSaved(id:number){
+  emit('changed')
+  if(id===selected.value)void run(async()=>{
+    await readProgress(id)
+    notice.value='本批已核对并保存，任务进度已刷新。'
   })
 }
 
@@ -153,6 +162,7 @@ onMounted(()=>void browse(false,0))
         <span>待补 {{detail.quotes_needed}} 条</span>
         <span>量价冲突 {{detail.conflicts}} 条</span>
       </div>
+      <TaskPrices v-if="!detail.archived" :key="detail.id" :task="detail" @saved="pricesSaved"/>
       <p class="muted small">每只证券每个已收盘交易日计一条。成交量冲突可能与价格缺口重叠，开高低收齐全时仍需复核冲突。<strong v-if="detail.waiting">今日尚未收盘，收盘后请刷新。</strong></p>
       <div class="row symbols" aria-label="按证券筛选开高低收缺口和冲突">
         <button :aria-pressed="!symbol" @click="symbol=''">全部证券</button>

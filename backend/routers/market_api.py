@@ -9,7 +9,7 @@ from sqlalchemy import select, func
 
 from ..db import calendar_sources, market_daily, market_tasks
 from ..market_tasks import describe, progress, save_scope
-from ..market_batches import BackfillPlan, CalendarBatch, calendar_gaps
+from ..market_batches import BackfillPlan, CalendarBatch, PriceBatch, calendar_gaps
 from ..market_data import Symbol, chart, coverage_gaps, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -31,9 +31,12 @@ def upload_calendar(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
 
 
 @router.get("/calendar/gaps")
-def upcoming(days: int = Query(90, ge=1, le=366), ctx: AppContext = Depends(get_ctx)):
+def upcoming(days: int = Query(90, ge=1, le=366), year: int | None = Query(None, ge=1990, le=2100),
+             ctx: AppContext = Depends(get_ctx)):
     start = datetime.now(SH).date() + timedelta(days=1)
     end = start + timedelta(days=days - 1)
+    if year is not None:
+        start, end = date(year, 1, 1), date(year, 12, 31)
     with ctx.engine.connect() as conn:
         return {"start_date": start, "end_date": end, "missing": calendar_gaps(conn, start, end)}
 
@@ -121,3 +124,12 @@ def set_task_status(task_id: TaskId, state: TaskState, ctx: AppContext = Depends
         if not result.rowcount:
             raise HTTPException(404, "task_missing")
         return {"id": task_id, "archived": state.archived}
+
+
+@router.post("/tasks/{task_id}/prices", dependencies=[Depends(browser_write)])
+def task_prices(task_id: TaskId, batch: PriceBatch, ctx: AppContext = Depends(get_ctx)):
+    try:
+        payload = batch.normalized()
+    except ValueError:
+        raise HTTPException(422, "validation_failed") from None
+    return ingest(ctx.engine, payload, "web", task_id=task_id)

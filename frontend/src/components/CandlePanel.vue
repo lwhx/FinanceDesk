@@ -89,7 +89,7 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     </div>
     <div v-show="available.length" ref="el" class="candle" role="img" :aria-label="stock.code+' 日线图，详细价格可展开查看'"></div>
     <div v-if="!error&&!notice&&!available.length" class="empty">{{busy?'正在读取日线…':'所选时段暂无已核实收盘价'}}</div>
-    <p class="muted small">已录入 {{rows.length}} 个交易日 · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
+    <p class="muted small">图表范围 {{rows.length}} 个交易日（{{rows[0]?.trade_date}} 至 {{rows.at(-1)?.trade_date}}，含缺失日期） · 收盘 {{available.length}} 条 · 完整 K 线 {{full.length}} 条。红涨绿跌，蓝线为收盘价。仅有收盘价时不推算开高低。</p>
     <details v-if="available.length"><summary>查看日线明细</summary>
       <div class="table-scroll"><table><thead><tr><th>日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>成交量（股或份）</th><th>行情来源</th></tr></thead>
         <tbody><tr v-for="r in [...available].reverse()" :key="r.trade_date"><td>{{r.trade_date}}</td>

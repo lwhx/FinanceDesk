@@ -1,3 +1,4 @@
+import expected from './publishSchema.json' with { type:'json' }
 import contract from './publicationTypes.json' with { type:'json' }
 import { publicationFields } from './mcpScopes.ts'
 
@@ -5,6 +6,22 @@ type Node=Record<string,unknown>
 function object(value:unknown):value is Node {
   return !!value && typeof value==='object' && !Array.isArray(value)
 }
+
+// Compare every constraint, including nested alternatives. Annotation order,
+// documentation and JSON object key order have no effect on validation.
+function fingerprint(value:unknown,key='',depth=0):string {
+  if(depth>24) throw Error()
+  if(Array.isArray(value)) {
+    const children=value.map(v=>fingerprint(v,'',depth+1))
+    if(['required','enum','anyOf','oneOf','allOf','type'].includes(key))children.sort()
+    return '['+children.join(',')+']'
+  }
+  if(!object(value)) return JSON.stringify(value)
+  const named=key==='properties'||key==='$defs'
+  return '{'+Object.keys(value).sort().filter(k=>named||!['title','description','$comment','examples'].includes(k))
+    .map(k=>JSON.stringify(k)+':'+fingerprint(value[k],k,depth+1)).join(',')+'}'
+}
+const expectedFingerprint=fingerprint(expected)
 
 // Read the tool schema locally. Do not dereference URLs or echo arbitrary pasted values.
 export function diagnoseSchema(input:string) {
@@ -59,6 +76,11 @@ export function diagnoseSchema(input:string) {
     if (mismatch.length) notes.push('类型、格式或必填标记不匹配 · '+mismatch.join('、'))
     if ([...paths.keys()].some(k=>!Object.hasOwn(contract,k))) notes.push('存在本版未声明的参数或字段。')
     if (publicationFields.some(k=>!paths.has('report.'+k))) notes.push('报告子字段不完整。')
+    if (fingerprint(root)!==expectedFingerprint) {
+      if (!object(root.properties.dry_run) || root.properties.dry_run.default!==false)
+        notes.push('dry_run 默认值缺失或变化。预检必须明确传入布尔 true。')
+      notes.push('完整约束不匹配，请核对默认值、必填项、时区、版本、枚举、长度和数值范围。目录结构变化也需人工确认。')
+    }
     return [...new Set(notes)]
   } catch {
     return ['无法解析。请只粘贴 publish_daily_report 的 inputSchema JSON，引用须使用本地 $defs。']

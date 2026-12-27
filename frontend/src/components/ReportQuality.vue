@@ -1,13 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NAlert, NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
-import { applicableMetric, verificationCoverage, percentage } from '../recheck'
+import { repairRows, applicableMetric, verificationCoverage, percentage } from '../recheck'
 import { reasonLabels, rowRanges } from '../qualityHints'
 import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
-const props = defineProps<{ quality: ReportQuality }>()
+const props = defineProps<{ quality: ReportQuality; identity?:string }>()
+const fixes=computed(()=>repairRows(props.quality))
+const page=ref(0)
+watch(()=>props.quality,()=>page.value=0)
+function exportRows(){
+  const data={report:props.identity,session:props.quality.session,index_base:1,rows:fixes.value}
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+  a.download='financedesk-'+(props.identity??props.quality.session)+'-rows.json'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
 const verification = computed(()=>verificationCoverage(props.quality))
 const missing = computed(()=>(props.quality.exclusions||[]).filter(item=>item.missing_count))
 function exportIssues(){
@@ -83,6 +94,20 @@ function explain(code:string) {
     <p v-if="aliases" class="muted small">已兼容 {{ aliases }} 条使用其他涨跌幅字段的记录，归档原文保持不变。</p>
     <p v-if="sections.some(k=>quality.modules[k]==='partial')" class="muted small">部分核实的指数和板块只统计明确标注为已核实、日期与来源符合要求的记录。</p>
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code" :title="code">{{ explain(code) }}</li></ul>
+    <details v-if="fixes.length">
+      <summary>逐行修复清单 · {{fixes.length}} 条记录</summary>
+      <p class="small muted">同一模块的同一行合并展示。行号从 1 开始，单个对象为第 1 行。请按真实来源更正后重新预检，不自动填值或修改核实状态。</p>
+      <button type="button" @click="exportRows">导出逐行清单</button>
+      <section v-for="item in fixes.slice(page*10,page*10+10)" :key="item.section+item.row">
+        <strong>{{fieldLabel(item.section)}} · 第 {{item.row}} 行</strong>
+        <div v-for="(issue,i) in item.issues" :key="i" class="small">
+          {{issue.missing?'缺少':'核对'}} <code>{{issue.field}}</code> · {{reasonLabels[issue.reason]||issue.reason}}　{{issue.hint}}
+        </div>
+      </section>
+      <div v-if="fixes.length>10"><button type="button" :disabled="!page" @click="page--">上一组</button>
+        {{page+1}} / {{Math.ceil(fixes.length/10)}}
+        <button type="button" :disabled="(page+1)*10>=fixes.length" @click="page++">下一组</button></div>
+    </details>
     <details v-if="quality.exclusions?.length">
       <summary>查看排除原因、字段与行号（{{ quality.exclusions.length }} 组）</summary>
       <button type="button" @click="exportIssues">导出本报告核对清单</button> <span class="muted small">仅含字段诊断，JSON 行号从 0 开始。</span>

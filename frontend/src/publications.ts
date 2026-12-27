@@ -4,6 +4,7 @@ import { sessions, type MarketSession } from './marketSessions.ts'
 export type YearBoundary = { year:number; start_date:string; end_date:string; missing:string[] }
 
 export type Submission = {
+  automated_archive?: boolean
   at: number | null
   source: 'mcp' | 'manual' | 'scheduled' | 'unknown'
   status: 'created' | 'updated' | 'duplicate' | 'rejected' | 'conflict' | 'error'
@@ -317,7 +318,8 @@ export function publicationChecks(data:PublicationData) {
     const issues:string[] = []
     if (settings.outside) issues.push('计划外仍在检查缺报')
     if (!planned && subscribed) issues.push('计划外仍订阅报告')
-    if (settings.unsubscribed) issues.push('计划内未订阅报告')
+    // Archive-only is a supported delivery mode. Keep subscription state visible.
+    if (settings.unsubscribed && !row?.monitor_enabled) issues.push('计划内未订阅报告')
     if (subscribed && data.serverchan_state!=='configured') issues.push('Server酱 通道不可用')
     if (subscribed && data.serverchan_state==='configured' && data.attempts_today>=data.daily_limit)
       issues.push('今日 Server酱 请求额度已用完')
@@ -447,4 +449,42 @@ export function wizardChecks(draft:PublicationDraft, data:PublicationData, write
   const rows = data.rows.map(r=>({...r,
     monitor_enabled:!!data.monitor_enabled && draft.monitor_sessions.includes(r.report_type)}))
   return publicationChecks({...data,...draft,rows,plans_revision:writePlans?'draft':data.plans_revision})
+}
+
+export type Mode = 'chat'|'archive'|'notify'|'custom'
+export function deliveryMode(draft:PublicationDraft,id:MarketSession):Mode {
+  const enabled=draft.plans[id].enabled
+  const monitored=draft.monitor_sessions.includes(id)
+  const subscribed=draft.report_sessions.includes(id)
+  if (!enabled && !monitored && !subscribed && !draft.alert_sessions.includes(id)) return 'chat'
+  if (!enabled || !monitored) return 'custom'
+  return subscribed?'notify':'archive'
+}
+
+// A mode edits only one session in the local draft. No background writes.
+export function setDelivery(draft:PublicationDraft,id:MarketSession,mode:string,start:string,configured:boolean) {
+  if (!['chat','archive','notify'].includes(mode) || (mode==='notify'&&!configured))return
+  const rule=draft.plans[id]
+  if(mode!=='chat' && !rule.enabled)rule.start_date=start||null
+  rule.enabled=mode!=='chat'
+  for(const k of ['monitor_sessions','report_sessions','alert_sessions'] as const) {
+    if(k==='alert_sessions' && mode!=='chat') continue
+    draft[k]=draft[k].filter(s=>s!==id)
+    if(k==='monitor_sessions'?rule.enabled:k==='report_sessions'&&mode==='notify')draft[k].push(id)
+  }
+}
+
+export function automaticTrend(rows:Slot[]) {
+  const days=new Map<string,{total:number;success:number;manual:number}>()
+  for(const slot of rows) {
+    if(slot.calendar!=='open'||!slot.in_plan||gapKind(slot)==='unconfirmed'||(!slot.version&&!slot.overdue))continue
+    const day=days.get(slot.trade_date)??{total:0,success:0,manual:0}
+    day.total++
+    if(slot.version){
+      if(slot.submission?.automated_archive)day.success++
+      else day.manual++
+    }
+    days.set(slot.trade_date,day)
+  }
+  return [...days.entries()].sort(([a],[b])=>a.localeCompare(b))
 }

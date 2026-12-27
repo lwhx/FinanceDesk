@@ -237,6 +237,14 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
     if session != "post_market" and payload["stock_daily"]:
         evidence = RowEvidence(payload, "stock_daily", day, saved_at=saved_at)
         for index, row in enumerate(payload["stock_daily"]):
+            # Only a verified section can supply omitted metadata. Keep a
+            # prior reference price in a distinct field on today's observation.
+            inherit = evidence.status == "verified"
+            if (evidence.status not in ("partial", "verified")
+                    or row.get("verification_status", "verified" if inherit else None) != "verified"):
+                flag("stock_daily", index, "unverified")
+            if row.get("trade_date", day if inherit else None) != day:
+                flag("stock_daily", index, "wrong_day")
             if evidence.invalid_quote_refs(row):
                 flag("stock_daily", index, "unverified_source")
             if evidence.early_quote_time_invalid(row):

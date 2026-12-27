@@ -44,6 +44,7 @@ function download(data:Coverage){
 </script>
 <template>
   <n-card size="small" class="panel" title="历史行情缺失清单">
+    <p v-if="stock" class="small muted">本清单按起止自然日内的已知开市日计算，默认最近 90 个自然日。对照上图时请使用图表显示的起止日期。</p>
     <form class="table-tools" @submit.prevent="load">
       <strong v-if="stock">{{market}}{{code}} {{stock.name}}</strong>
       <template v-else>

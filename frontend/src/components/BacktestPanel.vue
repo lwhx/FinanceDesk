@@ -8,7 +8,7 @@ import BacktestPortfolio from "./BacktestPortfolio.vue"
 import { strategyLabels,csvHeader,errorMessage,reasonLabels,type Dataset,type RunRecord,type Page,type RunParameters,type RunEnvelope } from '../backtest'
 import BacktestChart from './BacktestChart.vue'
 const props=defineProps<{dark:boolean}>()
-const emit=defineEmits<{stock:[market:string,code:string,name:string]}>()
+const emit=defineEmits<{governance:[];stock:[market:string,code:string,name:string]}>()
 const datasets=ref<Dataset[]>([]),history=ref<RunRecord[]>([]),datasetPage=ref(0),historyPage=ref(0)
 const datasetMore=ref(false),historyMore=ref(false),selected=ref<Dataset|null>(null),result=ref<RunEnvelope|null>(null)
 const busy=ref(false),listBusy=ref(false),error=ref(''),notice=ref(''),disposed=ref(false)
@@ -79,6 +79,14 @@ onBeforeUnmount(()=>{disposed.value=true})
   <n-alert type="info" :show-icon="false">仅本地模拟，支持普通沪深 A 股的三种策略和组合分析。需导入连续交易日的行情、开盘可成交状态和明确价格口径；只接受经确认无公司行为的区间。不连接券商、不调用行情 API。</n-alert>
   <n-alert v-if="error" type="error" closable @close="error=''">{{error}}</n-alert><n-alert v-if="notice" type="success" closable @close="notice=''">{{notice}}</n-alert>
   <n-card title="历史行情数据集" class="panel">
+    <details :open="!selected">
+      <summary>回测数据准备 · {{selected?'已选择数据集':importReady?'可提交校验':'请先准备数据集'}}</summary>
+      <ol>
+        <li>核对缺失交易日、价格冲突和复权口径。 <n-button size="small" @click="emit('governance')">检查历史行情</n-button></li>
+        <li>导入独立数据集。补充日线不会自动成为回测输入。{{file?'当前文件 '+file.name:'请选择 CSV 或 JSON'}}，核对来源和单位后再确认。</li>
+        <li>{{selected?'已选区间 '+selected.start_date+' 至 '+selected.end_date:'请选择通过校验的数据集'}}。{{valid?'参数范围已就绪，运行前请复核交易成本。':'请检查回测日期和策略窗口。'}}</li>
+      </ol>
+    </details>
     <div class="bt-tools"><n-button size="small" :type="format==='csv'?'primary':'default'" @click="switchFormat('csv')">CSV 导入</n-button><n-button size="small" :type="format==='json'?'primary':'default'" @click="switchFormat('json')">JSON 导入</n-button><n-button size="small" @click="download(csvHeader+'\n','backtest-template.csv','text/csv;charset=utf-8')">CSV 表头模板</n-button></div>
     <form class="bt-form" @submit.prevent="upload">
       <template v-if="format==='csv'"><label>市场<select v-model="market"><option>SH</option><option>SZ</option></select></label><label>六位股票代码<input v-model.trim="code" maxlength="6" required></label><label>名称<input v-model.trim="name" maxlength="150"></label><label>数据来源<input v-model.trim="source" maxlength="200" required></label><label>信号价格<select v-model="basis"><option value="unadjusted">未复权</option><option value="adjusted">同口径复权序列</option></select></label></template>

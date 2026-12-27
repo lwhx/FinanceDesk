@@ -107,6 +107,7 @@ const errorLabels: Record<string, string> = {
 }
 
 function backupError(code:string) {
+  if (code==='verification_storage_failed') return '恢复校验临时目录不可用，请检查磁盘空间和权限。'
   if (Object.hasOwn(errorLabels, code)) return errorLabels[code]
   const failure = /^(upload|download|move|delete|list)_(http_(\d{3})|transport_failed)$/.exec(code)
   if (!failure) return undefined
@@ -251,6 +252,18 @@ async function loadRemote() {
   } finally {
     loadingRemote.value = false
   }
+}
+
+async function verifyBackup(filename:string) {
+  if (stagingFile.value || saving.value) return
+  stagingFile.value=filename
+  notice.value=error.value=''
+  try {
+    const res=await api<{verified:boolean;filename:string;checked_at:string}>('/backups/verify',{filename})
+    if (!res.verified || res.filename!==filename) throw Error()
+    notice.value=filename+' 已通过恢复校验，临时副本已清除。校验时间 '+res.checked_at
+  } catch(e) {error.value=fmtErr(e,'恢复校验未完成，请检查密钥、文件和可用空间。')}
+  finally {stagingFile.value=''}
 }
 
 async function stageRestore(filename: string) {
@@ -449,7 +462,9 @@ onBeforeUnmount(() => {
         <n-button size="small" @click="clearStaging">清理暂存副本</n-button>
       </div>
     </template>
-    <p class="muted small">点击校验将把远端密文下载并解密至安全暂存目录，完成完整性与外键验证，绝不热覆盖正在运行中的数据库。</p>
+    <n-alert v-if="!status?.configured" type="warning">尚未配置远端备份。迁移或升级前请先验证可用的离线副本。</n-alert>
+    <p class="muted small">建议升级前、迁移前和更换密钥后对最新文件执行「仅校验恢复」。系统下载并解密，在临时目录按恢复流程检查数据库，结束后清除本次副本。请另行保管主密钥与备份密钥。</p>
+    <p class="muted small">选择「下载并校验至暂存区」将把远端密文下载并解密至安全暂存目录，完成完整性与外键验证，绝不热覆盖正在运行中的数据库。</p>
     <n-alert v-if="stagedResult" type="info" class="panel">
       <div><strong>已完成校验：</strong>{{ stagedResult.filename }}</div>
       <div><strong>暂存文件：</strong><code>{{ stagedResult.staged_path }}</code></div>
@@ -462,6 +477,7 @@ onBeforeUnmount(() => {
           <tr v-for="file in remoteFiles" :key="file">
             <td class="backup-filename">{{ file }}</td>
             <td>
+              <n-button size="tiny" :disabled="saving || !!stagingFile" @click="verifyBackup(file)">仅校验恢复</n-button>
               <n-button size="tiny" :loading="stagingFile === file" :disabled="saving || !!stagingFile" @click="stageRestore(file)">下载并校验至暂存区</n-button>
             </td>
           </tr>

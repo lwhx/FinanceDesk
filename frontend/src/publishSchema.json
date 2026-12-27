@@ -1,0 +1,403 @@
+{
+  "$defs": {
+    "DailyReport": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0",
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "report_type": {
+          "default": "daily_market",
+          "description": "Beijing time: pre_market 09:00, intraday 10:00, post_market 20:30. Legacy daily_market shares the post_market archive.",
+          "enum": [
+            "daily_market",
+            "pre_market",
+            "intraday",
+            "post_market"
+          ],
+          "title": "Report Type",
+          "type": "string"
+        },
+        "trade_date": {
+          "format": "date",
+          "title": "Trade Date",
+          "type": "string"
+        },
+        "timezone": {
+          "const": "Asia/Shanghai",
+          "default": "Asia/Shanghai",
+          "title": "Timezone",
+          "type": "string"
+        },
+        "generated_at": {
+          "format": "date-time",
+          "title": "Generated At",
+          "type": "string"
+        },
+        "base_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Version"
+        },
+        "is_test": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Is Test"
+        },
+        "market_summary": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Market Summary",
+          "type": "object"
+        },
+        "market_indices": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 100,
+          "title": "Market Indices",
+          "type": "array"
+        },
+        "market_funds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Market Funds",
+          "type": "object"
+        },
+        "sector_rankings": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 300,
+          "title": "Sector Rankings",
+          "type": "array"
+        },
+        "market_sentiment": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Market Sentiment",
+          "type": "object"
+        },
+        "portfolio_snapshot": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 1000,
+          "title": "Portfolio Snapshot",
+          "type": "array"
+        },
+        "tomorrow_watchlist": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 500,
+          "title": "Tomorrow Watchlist",
+          "type": "array"
+        },
+        "announcements": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 2000,
+          "title": "Announcements",
+          "type": "array"
+        },
+        "dragon_tiger_list": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 2000,
+          "title": "Dragon Tiger List",
+          "type": "array"
+        },
+        "news": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 2000,
+          "title": "News",
+          "type": "array"
+        },
+        "market_events": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 500,
+          "title": "Market Events",
+          "type": "array"
+        },
+        "stock_daily": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 6000,
+          "title": "Stock Daily",
+          "type": "array"
+        },
+        "stock_research": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 1000,
+          "title": "Stock Research",
+          "type": "array"
+        },
+        "risk_alerts": {
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          "maxItems": 500,
+          "title": "Risk Alerts",
+          "type": "array"
+        },
+        "ai_analysis": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Ai Analysis",
+          "type": "object"
+        },
+        "data_sources": {
+          "items": {
+            "$ref": "#/$defs/Source"
+          },
+          "maxItems": 500,
+          "title": "Data Sources",
+          "type": "array"
+        },
+        "data_quality": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Quality"
+          },
+          "title": "Data Quality",
+          "type": "object"
+        }
+      },
+      "required": [
+        "trade_date",
+        "generated_at",
+        "market_summary",
+        "market_indices",
+        "market_funds",
+        "sector_rankings",
+        "market_sentiment",
+        "portfolio_snapshot",
+        "tomorrow_watchlist",
+        "announcements",
+        "dragon_tiger_list",
+        "news",
+        "market_events",
+        "stock_daily",
+        "stock_research",
+        "risk_alerts",
+        "ai_analysis",
+        "data_sources",
+        "data_quality"
+      ],
+      "title": "DailyReport",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Quality": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "verified",
+            "partial",
+            "pending",
+            "unverified",
+            "failed",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "Quality",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 150,
+          "minLength": 1,
+          "title": "Provider",
+          "type": "string"
+        },
+        "tool": {
+          "maxLength": 150,
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "data_date": {
+          "format": "date",
+          "title": "Data Date",
+          "type": "string"
+        },
+        "acquired_at": {
+          "format": "date-time",
+          "title": "Acquired At",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "partial",
+            "pending",
+            "unverified",
+            "failed",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "tool",
+        "data_date",
+        "acquired_at",
+        "status"
+      ],
+      "title": "Source",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "report": {
+      "$ref": "#/$defs/DailyReport"
+    },
+    "dry_run": {
+      "default": false,
+      "title": "Dry Run",
+      "type": "boolean"
+    },
+    "require_clean": {
+      "default": false,
+      "title": "Require Clean",
+      "type": "boolean"
+    },
+    "min_completeness": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Min Completeness",
+      "type": "integer"
+    },
+    "min_verified": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Min Verified",
+      "type": "integer"
+    },
+    "min_indices": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Min Indices",
+      "type": "integer"
+    },
+    "min_sectors": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Min Sectors",
+      "type": "integer"
+    },
+    "min_closes": {
+      "default": 0,
+      "maximum": 100,
+      "minimum": 0,
+      "title": "Min Closes",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "report"
+  ],
+  "title": "publish_daily_reportArguments",
+  "type": "object",
+  "additionalProperties": false
+}

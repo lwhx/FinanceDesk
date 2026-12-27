@@ -9,7 +9,7 @@ from pydantic import Field, StrictBool, field_validator, model_validator
 from sqlalchemy import and_, bindparam, insert, select, tuple_, update
 
 from .market_revision import mark_market_changed
-from .db import calendar, calendar_sources, market_daily as daily
+from .db import calendar, calendar_sources, market_tasks, market_daily as daily
 from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decimal, report_quotes
 from .report_spaces import live_reports as reports, live_versions as versions
 from .report_values import VOLUME_FACTORS, closing_time
@@ -164,7 +164,7 @@ def _price_conflicts(values, archived, existing):
     return conflicts
 
 
-def ingest(engine, batch, actor):
+def ingest(engine, batch, actor, *, task_id=None):
     days = batch.calendar.expand() if batch.calendar else {}
     meta = dict(provider=batch.provider.strip(), tool=batch.tool.strip(),
                 acquired_at=batch.acquired_at.isoformat(), actor=actor)
@@ -172,6 +172,18 @@ def ingest(engine, batch, actor):
     price_conflicts, blocked = [], 0
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if batch.dry_run else "BEGIN IMMEDIATE")
+        if task_id is not None:
+            # Check the task in the same transaction as confirmation and insertion.
+            scope = conn.scalar(select(market_tasks.c.scope).where(
+                market_tasks.c.id == task_id, market_tasks.c.archived == 0))
+            if not scope:
+                raise LedgerError("inactive_task", 409)
+            task = json.loads(scope)
+            allowed = {(s["market"], s["code"]) for s in task["symbols"]}
+            if days or any((p.market, p.code) not in allowed or
+                           not task["start_date"] <= p.trade_date.isoformat() <= task["end_date"]
+                           for p in batch.prices):
+                raise LedgerError("outside_task", 422)
         dates = set(days) | {p.trade_date.isoformat() for p in batch.prices}
         known = dict(conn.execute(select(calendar).where(
             calendar.c.trade_date.between(min(dates), max(dates)))).all())
@@ -213,6 +225,8 @@ def ingest(engine, batch, actor):
         plan = [batch.model_dump(mode="json", exclude={"dry_run", "confirmation"}),
                 additions, conflicts, bars, upgrades,
                 sorted((key, rows[0][0]) for key, rows in archived.items())]
+        if task_id is not None:
+            plan.append(task_id)
         confirmation = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if not batch.dry_run:
             if batch.confirmation is not None and confirmation != batch.confirmation:
