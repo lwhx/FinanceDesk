@@ -6,7 +6,7 @@ import { api } from '../api'
 import { stamp } from '../monitor'
 
 import ToolActivity from './ToolActivity.vue'
-import {jointReview,protocolHint,aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
+import {permissionRows,nextAccessStep,jointReview,protocolHint,aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
 interface Grant {
   usage?:Usage
   scopes?:string[]
@@ -97,13 +97,29 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
           <strong>{{r.g.ref.slice(0,8)}} · {{active?r.reason:'连接已停用'}}</strong>
           <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}<br v-if="active"><b v-if="active">联合验收 · {{r.detail}}</b></p>
           <p v-if="active">权限与目录 {{r.ready?'通过':'待核对'}} · {{saved?.includes('reports.write')?(r.complete?'严格协议已验证':'严格协议待验证'):'只读连接无需投递'}} · <a href="#contract-review">核对客户端版本与字段</a></p>
-          <p v-if="r.g.scopes&&saved&&scopeDiff(r.g.scopes,saved).added.length">缺少 {{scopeDiff(r.g.scopes,saved).added.map(scopeLabel).join('、')}}。若需这些能力，请在 ChatGPT 重新连接，自动续期不会增加权限。</p>
+          <p v-if="active"><strong>下一步</strong> · {{ready?nextAccessStep(r.g,saved??[],tools,now):'请先核对并保存所需默认权限'}}</p>
+          <p v-if="r.g.usage?.protocol_warning" role="alert">
+            此授权累计 {{r.g.usage.protocol_warning.count}} 次提交缺少协议参数，最近为 {{stamp(r.g.usage.protocol_warning.time)}}。缺项 {{r.g.usage.protocol_warning.missing.join('、')}}。严格预检和正式入库分开核对。
+          </p>
+          <details class="coverage" :open="!!saved?.length&&!aligned(r.g.scopes,saved)">
+            <summary>权限逐项对照 · {{r.g.ref.slice(0,8)}}</summary>
+            <p>按已保存目标核对。最近访问仅反映当次范围，访问令牌{{!r.g.last_access_expires?'有效期待确认':r.g.last_access_expires<=now?'已到期':'仍有效'}}。自动续期不会增加权限。</p>
+            <div class="table-scroll"><table>
+              <thead><tr><th>权限</th><th>已保存目标</th><th>原授权</th><th>最近访问</th><th>核对结果</th></tr></thead>
+              <tbody><tr v-for="row in permissionRows(r.g,saved??[])" :key="row.code">
+                <td>{{row.label}} <code>{{row.code}}</code></td><td>{{!saved?.length?'待确认':row.target?'需要':'未选'}}</td>
+                <td>{{row.granted==null?'未知':row.granted?'已授权':'未授权'}}</td>
+                <td>{{row.used==null?'未知':row.used?'包含':'未包含'}}</td>
+                <td>{{!saved?.length?'目标待确认':row.action}}</td>
+              </tr></tbody>
+            </table></div>
+          </details>
         </n-alert>
         <h3>ChatGPT 重新授权向导</h3>
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
           <li>保留原连接。若工具数量不足，先核对授权范围，再刷新客户端目录。仅当客户端支持 dry_run 时使用测试稿预检。</li>
-          <li>点击开始核对，保持本页打开。在 ChatGPT 中重新连接，逐项核对同意页。</li>
+          <li>点击开始核对，保持本页打开。在 ChatGPT 的应用设置中找到 FinanceDesk 并重新授权。核对站点地址及同意页权限，范围不符先取消并检查客户端请求的权限。无需重置密钥。</li>
           <li>刷新客户端工具列表。有投递权限时，再用完整参数发起严格预检（dry_run=true），返回本页自动核对。完成后恢复每分钟检查一次。</li>
         </ol>
         <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>

@@ -16,6 +16,7 @@ async function savePolicy(){
     data.value.policy=await apiPut<DrillPolicy>('/backups/drill-policy',{mode:mode.value,interval:interval.value,
       current_password:password.value,expected:data.value.policy.at})
     policyNote.value='验收策略已保存。'
+    await reload()
   }catch{policyNote.value='策略未确认，请核对管理员密码并刷新最新状态。'}
   finally{password.value='';busy.value=false}
 }
@@ -55,8 +56,9 @@ defineExpose({refresh})
     <p v-else-if="failed" role="alert">备份状态读取失败，无法判断是否可恢复。</p>
     <template v-else>
       <p>{{state.local}} · {{state.drill}}</p>
+      <p class="small muted" v-if="data?.checked_at">核对时间 {{stamp(data.checked_at)}}（北京时间）。演练只对应当时的快照，文件变化后须重新演练。手动模式下的 30 天提醒不改变验收策略。</p>
       <details v-if="data?.local_history?.length"><summary>本地演练历史 · 最近 {{data.local_history.length}} 次</summary>
-        <div v-for="r in data.local_history" :key="r.at">{{stamp(r.at)}} · {{r.automatic?'自动':'手动'}} · {{r.verified?'通过 · '+r.revision+' · '+r.versions+' 个报告版本':'失败 · '+r.code}}</div>
+        <div v-for="r in data.local_history" :key="r.at">{{stamp(r.at)}} · {{r.automatic?'自动':'手动'}} · <span v-if="r.snapshot">{{r.snapshot===data.local?.snapshot?'当前快照':'历史快照'}} · </span>{{r.verified?'通过 · '+r.revision+' · '+r.versions+' 个报告版本':'失败 · '+r.code}}</div>
       </details>
       <p>{{state.offsite}}</p>
       <p>按{{state.label}}验收 · {{state.ok?'通过':'待核对'}} · 自动演练{{data?.policy?.interval?'每 '+data.policy.interval+' 天':'关闭'}}</p>

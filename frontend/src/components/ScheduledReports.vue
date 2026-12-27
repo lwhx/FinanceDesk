@@ -177,7 +177,7 @@ async function cancel(job:Job) {
       <section v-if="review" class="review">
         <strong v-if="review.receipt.success">{{review.receipt.trade_date}} · {{sessionTitle(review.receipt.report_type)}} · 预计{{labels[review.receipt.projected_status || '']}} V{{review.receipt.version}}</strong>
         <p v-if="review.receipt.success">将于 {{stamp(review.receipt.run_at,review.receipt.timezone)}}（{{review.receipt.timezone}}）尝试正式归档。到时重新检查交易日和版本，冲突时停止。</p>
-        <ReportQuality :quality="review.receipt.quality"/>
+        <ReportQuality :quality="review.receipt.quality" :identity="{...review.receipt,preview:true}"/>
         <div class="line">
           <n-button v-if="review.receipt.success" size="small" type="primary" :loading="busy" @click="schedule">确认定时发布</n-button>
           <n-button size="small" :disabled="busy" @click="invalidate">取消预检</n-button>

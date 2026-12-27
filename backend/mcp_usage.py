@@ -18,11 +18,52 @@ ACTOR = re.compile(r"(?:bearer:[1-9][0-9]{0,18}|oauth:[0-9a-f]{16})")
 FLAGS = ("dry_run", "require_clean", *Targets.model_fields)
 
 
-def bridge_profile(request, strict, targets):
+def receipt_kind(reply):
+    """Keep only an outcome class from the server. Never store dates, URLs, or report bodies."""
+    if reply.get("success") is not True:
+        return "failed" if reply.get("success") is False else "unknown"
+    if reply.get("dry_run") is True and reply.get("status") == "preview":
+        return "preview"
+    if (reply.get("dry_run") is not False or type(reply.get("version")) is not int
+            or reply["version"] < 1 or type(reply.get("is_test")) is not bool
+            or not isinstance(reply.get("trade_date"), str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", reply["trade_date"])
+            or reply.get("report_type") not in ("post_market", "intraday", "pre_market")
+            or reply.get("status") not in ("created" if reply["version"] == 1 else "updated", "duplicate")):
+        return "unknown"
+    return "test" if reply["is_test"] else reply["status"]
+
+
+def _protocol_state(previous, item):
+    """Keep one unresolved warning per credential across unrelated reads and restarts."""
+    if item["tool"] != PUBLISH or item.get("preview"):
+        return previous
+    if item.get("missing"):
+        return dict(first=previous["first"] if previous else item["time"],
+                    time=item["time"], count=(previous["count"] if previous else 0) + 1,
+                    missing=item["missing"], server=item.get("server"))
+    if (item.get("ok") and item.get("receipt") in ("created", "updated") and item.get("strict")
+            and item.get("thresholds") and item.get("missing") == []):
+        return None
+    return previous
+
+
+def _prior_warning(conn, actor, entry):
+    if "protocol_warning" in entry:
+        return entry["protocol_warning"]
+    # v1.1.17 stored only the shared, bounded submission log.
+    warning = None
+    for row in reversed(admin_history.recent(conn, "protocol")):
+        if row["actor"] == actor:
+            warning = _protocol_state(warning, row["event"])
+    return warning
+
+
+def bridge_profile(request, strict, targets, reply):
     # Older independent bridges did not report omitted parameters.
     allowed = (*FLAGS, "report.is_test", "report.report_type")
     raw = request.headers.get("x-mcp-missing")
-    result = {"strict": strict, "preview": False}
+    result = {"strict": strict, "preview": False, "receipt": receipt_kind(reply)}
     if raw is not None:
         result["missing"] = [k for k in allowed if k in raw.split(",")]
     if targets is not None:
@@ -86,7 +127,11 @@ class ToolUsage:
             try:
                 with engine.begin() as conn:
                     conn.exec_driver_sql("BEGIN IMMEDIATE")
-                    admin_history.append(conn, "tool." + actor, {"call": item}, limit=1)
+                    key = "tool." + actor
+                    old = admin_history.recent(conn, key)
+                    warning = _prior_warning(conn, actor, old[0] if old else {})
+                    admin_history.append(conn, key, {"call": item,
+                        "protocol_warning": _protocol_state(warning, item)}, limit=1)
                     if name == PUBLISH:
                         admin_history.append(conn, "protocol", {"actor": actor, "event": item}, limit=50)
             except (SQLAlchemyError, ValueError, TypeError, KeyError, IndexError):
@@ -137,10 +182,13 @@ class ToolUsage:
                     except (ValueError, TypeError):
                         pass
             ok = bool(result) and not (reply.get("error") or result.get("isError")) and detail.get("success", True)
-            if name == PUBLISH and args.get("dry_run") is True:
-                ok = (ok and detail.get("success") is True and detail.get("status") == "preview"
-                      and detail.get("dry_run") is True)
-            self.observe(engine, identity, name, ok, publication=profile(args) if name == PUBLISH else None,
+            publication = None
+            if name == PUBLISH:
+                kind = receipt_kind(detail)
+                preview = args.get("dry_run") is True
+                ok = ok and (kind == "preview" if preview else kind in ("test", "created", "updated", "duplicate"))
+                publication = {**profile(args), "receipt": kind}
+            self.observe(engine, identity, name, ok, publication=publication,
                          preview=args.get("dry_run", name.startswith("sync_")) is True)
         except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
             return
@@ -153,17 +201,29 @@ class ToolUsage:
             actor = key.removeprefix("history.tool.")
             if ACTOR.fullmatch(actor) and (actors is None or actor in actors):
                 try:
-                    call = json.loads(value)[0]["call"]
+                    entry = json.loads(value)[0]
+                    call = entry["call"]
                     if isinstance(call, dict) and call.get("tool") in REQUIRES:
                         rows[actor] = {"call": call}
+                        if "protocol_warning" in entry:
+                            rows[actor]["protocol_warning"] = entry["protocol_warning"]
                         if call["tool"] == PUBLISH:
                             rows[actor]["publication"] = call
                 except (ValueError, IndexError, TypeError, KeyError):
                     continue
+        legacy = {}
         for entry in admin_history.recent(conn, "protocol"):
             actor, event = entry["actor"], entry["event"]
             if actors is None or actor in actors:
-                rows.setdefault(actor, {}).setdefault("publication", event)
+                usage = rows.setdefault(actor, {})
+                usage.setdefault("publication", event)
+                if "protocol_warning" not in usage:
+                    legacy.setdefault(actor, []).append(event)
+        for actor, events in legacy.items():
+            warning = None
+            for event in reversed(events):
+                warning = _protocol_state(warning, event)
+            rows[actor]["protocol_warning"] = warning
         with self._lock:
             for actor, details in self._recent.items():
                 if actors is None or actor in actors:

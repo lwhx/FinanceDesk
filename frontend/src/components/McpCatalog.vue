@@ -14,6 +14,11 @@ type Catalog={protocol_history?:{at:string;actor:string;event:ToolEvent}[];remin
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
 const catalog=ref<Catalog>(), selection=ref(0), busy=ref(false), failed=ref(false)
+const warnings=computed(()=>Object.entries(catalog.value?.usage??{}).flatMap(([actor,value])=>{
+  const issue=value.protocol_warning
+  if(!issue||(selection.value&&actor!=='bearer:'+selection.value))return []
+  return [{id:actor.startsWith('oauth:')?'OAuth '+actor.slice(6,14):'Bearer #'+actor.slice(7),...issue}]
+}).sort((a,b)=>b.time-a.time))
 const last=computed(()=>catalog.value?.last_preview)
 const active=computed(()=>props.tokens.filter(t=>t.status==='active'&&!t.expired))
 const visible=computed(()=>{
@@ -35,6 +40,8 @@ const comparisons=computed(()=>[
 function clearInput() { initResult.value=clientSchema.value=input.value=fields.value=types.value='' }
 const issues=computed(()=>[...catalogIssues(catalog.value?.tools),...publicationIssues(schema.value)])
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
+const nameMismatch=computed(()=>[differences.value,...comparisons.value.map(d=>d.diff)]
+  .some(d=>d&&(d.invalid||d.missing.length||d.extra.length)))
 async function load(){
   busy.value=true;failed.value=false
   try{
@@ -63,6 +70,12 @@ onMounted(load)
     </div>
     <n-alert v-if="failed" type="error">无法读取服务端目录，请确认前后端版本一致。</n-alert>
     <template v-if="catalog">
+      <n-alert v-if="warnings.length" type="warning" title="检测到疑似旧版投递协议">
+        <p v-for="w in warnings.slice(0,5)" :key="w.id">
+          {{w.id}} · {{stamp(w.first)}} 起累计 {{w.count}} 次缺参，最近 {{stamp(w.time)}} · {{w.missing.join('、')}}
+        </p>
+        <p>涉及 {{warnings.length}} 个历史连接，可能包含已停用的授权。请按连接核对工具定义并刷新目录，完成严格预检。缺参提示跨重启保留，直到同一连接以完整协议严格投递并新增正式版本。勿为清除提示而试投。</p>
+      </n-alert>
       <details>
         <summary>投递协议历史 · 最近 {{catalog.protocol_history?.length??0}} 次提交请求</summary>
         <p>只记录请求参数是否齐全和结果，不保存原文或密钥。预检单独在内存核对。客户端软件版本与站点版本各自独立，目录差异请用下方工具定义核对。</p>
@@ -81,15 +94,15 @@ onMounted(load)
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
       <p v-else-if="!issues.length">已核对 {{schema?.fields.length}} 个报告子字段、嵌套类型和必填标记。投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
-      <n-alert v-if="publish" :type="clientIssues.length||issues.length?'warning':'info'" :show-icon="false">
+      <n-alert v-if="publish" :type="nameMismatch||clientIssues.length||issues.length?'warning':'info'" :show-icon="false">
         <strong>投递协议综合诊断</strong>
-        <p>站点目录{{issues.length?'待核对':'正常'}} · {{selection?'选中令牌可投递':'请单独核对授权'}} · 客户端定义{{!clientSchema.trim()?'待提供':clientIssues.length?'存在差异':'与本站一致'}}</p>
+        <p>站点目录{{issues.length?'待核对':'正常'}} · {{selection?'选中令牌可投递':'请单独核对授权'}} · 客户端定义{{nameMismatch?'已填写的参数名有差异':!clientSchema.trim()?'待提供':clientIssues.length?'存在差异':'与本站一致'}}</p>
         <details><summary>核对 MCP 握手版本与客户端缓存</summary>
           <label>粘贴脱敏的 initialize 结果（仅本地解析，请勿粘贴密钥或请求头）
             <textarea v-model="initResult" rows="2" maxlength="32768" autocomplete="off" spellcheck="false"/>
           </label>
           <p role="status">{{handshake(initResult,catalog.version)||'待提供握手信息'}} · 站点 {{catalog.version}}</p>
-          <p>{{!clientSchema.trim()?'请继续对比下方投递参数':clientIssues.length||issues.length?'协议存在差异，请刷新工具后再核对':'参数匹配，可进行只读预检'}}</p>
+          <p>{{!clientSchema.trim()?'请继续对比下方投递参数':nameMismatch||clientIssues.length||issues.length?'协议存在差异，请刷新工具后再核对':'参数匹配，可进行只读预检'}}</p>
         </details>
         <p v-if="selection">{{protocolHint(catalog?.usage?.['bearer:'+selection])}}</p>
         <span>先核对权限，再刷新客户端目录、粘贴最新定义并执行严格预检。此处不会触发实际投递。</span>

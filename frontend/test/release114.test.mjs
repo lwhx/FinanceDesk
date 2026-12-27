@@ -42,8 +42,8 @@ test('candidate ranking respects row references, timestamps and conflicting date
   const sources=[{...src,id:'two',tool:'calendar'},src,{...src,id:'early',acquired_at:day+'T14:55:00+08:00'},
     {...src,id:'late',acquired_at:day+'T21:30:00+08:00'},{...src,id:'unverified',status:'partial'}]
   const pick=row=>candidates('stock_daily',{close:12,...row},sources,day,day+'T20:00:00+08:00',true).map(r=>r.id)
-  assert.deepEqual(pick({}),['one','two'])
-  assert.deepEqual(pick({source_ids:['two']}),['two'])
+  assert.deepEqual(pick({}),['one'])  // calendars cannot substantiate a close
+  assert.deepEqual(pick({source_ids:['two']}),[])
   assert.deepEqual(pick({trade_date:'2026-01-04'}),[])
   assert.deepEqual(pick({source_ids:['wrong']}),[])
 })

@@ -6,7 +6,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, select
 
-from .db import calendar, legacy_tests, logs, notification_attempts, reports, scheduled_reports
+from .market_revision import market_revision
+from .db import monitor_incidents, calendar, legacy_tests, logs, notification_attempts, reports, scheduled_reports
 from .monitoring import day_start, future_calendar_gaps, year_boundary_coverage
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
@@ -89,6 +90,11 @@ def _latest_external(conn):
     return event, archived_at, recent
 
 
+def template_targets(session):
+    return Targets(min_completeness=1, min_verified=1, min_indices=int(session != "pre_market"),
+                   min_sectors=int(session != "pre_market"), min_closes=int(session == "post_market"))
+
+
 def _latest_report(conn, session):
     # Recheck at most one formal version per session against the Dot template.
     # A passing archive is not evidence of a dry run or of the caller's settings.
@@ -99,8 +105,7 @@ def _latest_report(conn, session):
     if not row:
         return None
     result = dict(trade_date=row.trade_date, version=row.version, at=_stamp(row.saved_at), quality=None)
-    goals = Targets(min_completeness=1, min_verified=1, min_indices=int(session != "pre_market"), min_sectors=int(session != "pre_market"),
-                    min_closes=int(session == "post_market"))
+    goals = template_targets(session)
     try:
         payload = json.loads(row.payload)
         if (test_marker(payload) or payload["trade_date"] != row.trade_date
@@ -237,6 +242,16 @@ def publications(engine, settings, end_date=None, days=14, *, now=None, diagnost
         year_boundary = year_boundary_coverage(conn, today)
         latest, latest_archive, recent = _latest_external(conn)
         comparison = _diagnostics(conn, recent) if diagnostics else None
+        # Compare actual unresolved incidents to slots, independently of
+        # today's rules. Do not expose messages, credentials or unrelated events.
+        active = set()
+        revision_market = None
+        if diagnostics:
+            revision_market = market_revision(conn)
+            m = monitor_incidents.c
+            active = set(conn.execute(select(m.kind, m.subject).where(
+                m.state == "active", m.subject.between(start_iso, end_iso),
+                m.kind.in_([rule for _, _, rule in PLANS.values()]))).all())
         plans, revision = read_plans(conn)
         schedules, failed = _schedules(conn, start_iso, end_iso)
         archives, test_keys, migrations = _archives(conn, start_iso, end_iso)
@@ -282,10 +297,12 @@ def publications(engine, settings, end_date=None, days=14, *, now=None, diagnost
                              version=version, archived_at=saved, archive_source=origins.get(key), last_test_at=test_times.get(key),
                              in_plan=expected, historical_gap=gap and not expected, gap_kind=kind,
                              schedule=schedules.get(key), schedule_failed=key in failed,
+                             **({"missing_alert": (rule, ds) in active} if diagnostics else {}),
                              migration_pending=key in migrations, submission=submission, delivery=delivery,
                              delivery_history=history.get(key, [])))
 
     return dict(start_date=start_iso, end_date=end_iso, today=today.isoformat(), now=int(now.timestamp()),
+                **({"market_revision": revision_market} if diagnostics else {}),
                 diagnostics=comparison, plans=plans, plans_revision=revision, settings_revision=settings_revision(settings),
                 monitor_sessions=[s for s, (_, _, event) in PLANS.items() if mon.rules.get(event, False)],
                 timezone=settings.general.timezone, future_missing=future_missing, year_boundary=year_boundary,

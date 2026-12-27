@@ -5,10 +5,8 @@ import { api } from '../api'
 import { beijingToday } from '../portfolio'
 import { calendarDraft, explicitSessions, combineCalendar, monthCoverage } from '../marketRepair'
 import {stamp} from '../time'
-type Evidence={trade_date:string;is_open:number;provider:string|null;tool:string|null;acquired_at:string|null}
-function credible(value:string|null){return !!value?.trim()&&!/^(未知|待补|待核实|暂无|unknown|n\/a|[-—]+)$/i.test(value.trim())}
-function traceable(s:Evidence){return credible(s.provider)&&credible(s.tool)&&!!s.acquired_at}
-type Range = {sources:Evidence[];start_date:string; end_date:string; missing:string[]}
+import {calendarAudit, credible, evidenceState, type CalendarRange as Range, type Evidence} from '../calendarAudit'
+function traceable(s:Evidence){return evidenceState(s)==='recorded'}
 type Summary = {sources_added?:number;calendar_added:number;calendar_conflicts:string[];confirmation:string}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
 const emit = defineEmits<{changed:[]}>()
@@ -37,6 +35,17 @@ watch([source,acquired,text,tool,verified],()=>{preview.value=undefined;notice.v
 const currentYear=Number(beijingToday().slice(0,4))
 const props=defineProps<{initialYear?:number}>()
 const year=ref(props.initialYear??0)
+const years=computed(()=>[...new Set([currentYear-1,currentYear,currentYear+1,2027,props.initialYear??0])].filter(x=>x>0).sort())
+const audit=computed(()=>listing.value?calendarAudit(listing.value):[])
+const batchPanel=ref<HTMLDetailsElement>()
+function prepare(evidence:boolean){
+  if(!batchPanel.value||busy.value||!listing.value)return
+  provenance.value=evidence
+  verified.value=false
+  preview.value=undefined
+  batchPanel.value.open=true
+  batchPanel.value.scrollIntoView({block:'start'})
+}
 const outstanding=computed(()=>{
   if(!listing.value || !preview.value) return []
   if(provenance.value)return listing.value.missing
@@ -46,11 +55,13 @@ const outstanding=computed(()=>{
 watch([source,acquired,text,tool],()=>{verified.value=false;imported.value=undefined},{flush:'sync'})
 const coverage=computed(()=>listing.value?monthCoverage(listing.value,provenance.value?[]:preview.value?.batch.sessions??[]):[])
 const months=computed(()=>Array.from(new Set(listing.value?.missing.map(d=>d.slice(0,7)))))
-function template(month=''){
+function template(month='',sources?:Evidence[]){
   if(!listing.value)return
   const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob([listing.value.missing.filter(d=>d.startsWith(month)).map(d=>d+',').join('\n')],{type:'text/csv'}))
-  link.download='calendar-'+(month||listing.value.start_date)+'.csv'
+  const rows=sources?sources.map(s=>s.trade_date+','+(s.is_open?'开市':'休市')):
+    listing.value.missing.filter(d=>d.startsWith(month)).map(d=>d+',')
+  link.href=URL.createObjectURL(new Blob([rows.join('\n')],{type:'text/csv'}))
+  link.download=(sources?'calendar-source-':'calendar-')+(month||listing.value.start_date)+'.csv'
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
@@ -127,10 +138,11 @@ onMounted(refresh)
   <section>
     <div class="table-tools">
       <label>范围 <select v-model.number="year" :disabled="busy" @change="refresh">
-        <option :value="0">未来 90 天</option><option :value="-1">今年及明年</option><option v-for="y in [...new Set([currentYear-1,currentYear,currentYear+1,2027])]" :key="y" :value="y">{{y}} 年全年</option>
+        <option :value="0">未来 90 天</option><option :value="-1">今年及明年</option><option v-for="y in years" :key="y" :value="y">{{y}} 年全年</option>
       </select></label>
       <n-button size="small" :disabled="busy||!listing?.missing.length" @click="template()">下载待核对日期 CSV</n-button>
-      <n-button size="small" :disabled="busy" @click="year=2027;refresh()">核对 2027 全年</n-button>
+      <n-button size="small" :disabled="busy" @click="year=currentYear+1;refresh()">核对 {{currentYear+1}} 全年</n-button>
+      <n-button size="small" :disabled="busy" @click="year=-1;refresh()">跨年度补全向导</n-button>
       <strong v-if="listing">{{year===-1?'跨年':year?year+' 年':'未来 90 天'}}日历缺口 {{listing.missing.length}} 天</strong>
       <span v-if="rangeError">无法读取日历缺口。</span>
       <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
@@ -139,6 +151,34 @@ onMounted(refresh)
     <n-alert v-if="listing?.missing.some(d=>d.slice(0,4)!==listing?.start_date.slice(0,4))" type="warning">
       跨年日历待补。请先按交易所公告逐日核对开市与休市，再展开下方批量补入，预览、确认并刷新缺口。未知日期不可直接当作休市。
     </n-alert>
+    <section v-if="listing" aria-label="日历与来源分年核对">
+      <strong>所选范围 · 日期与来源分年核对</strong>
+      <div v-for="a in audit" :key="a.year">
+        <p>{{a.year}} 年 · 覆盖 {{a.known}} / {{a.days}} 天 · 来源字段完整 {{a.recorded}} / {{a.known}} 天 · 无来源 {{a.noSource.length}} 天 · 来源异常 {{a.invalid.length}} 天</p>
+        <div class="table-tools">
+          <span v-if="a.missing.length">缺 {{a.missing.length}} 天，最早 {{a.missing[0]}}</span>
+          <n-button v-if="a.missing.length" size="tiny" @click="template(a.year)">下载 {{a.year}} 缺口清单</n-button>
+          <n-button v-if="a.noSource.length" size="tiny" @click="template(a.year,a.noSource)">下载 {{a.year}} 待补来源清单</n-button>
+        </div>
+        <details v-if="a.invalid.length"><summary>已有来源待复核 · 不自动覆盖</summary>
+          <p>提供方、工具或采集时间无效。请对照原公告检查以下日期。</p>
+          <p>{{a.invalid.map(s=>s.trade_date).join('、')}}</p>
+        </details>
+      </div>
+      <details :open="year===-1">
+        <summary>按年度分批核实、预览与补全</summary>
+        <ol>
+          <li>先下载各年度缺口清单，优先核对临近开市日期。按交易所公告填写开市或休市，不能确认的日期删除并保持未知。</li>
+          <li>无来源日期另用待补来源清单，第二列是站内原记录。请独立核实，状态冲突时先排查，勿直接沿用。</li>
+          <li>按同一来源、同一采集批次分别提交两类清单。填写提供方、工具和采集时间，逐日预览。保存后复查各年度缺口和来源完整性。</li>
+        </ol>
+        <div class="table-tools">
+          <n-button size="small" :disabled="busy||!listing.missing.length" @click="prepare(false)">补全未知日期</n-button>
+          <n-button size="small" :disabled="busy||!audit.some(a=>a.noSource.length)" @click="prepare(true)">仅为已核对日期补来源</n-button>
+        </div>
+        <p>切换模式保留已有输入，请核对清单与来源。来源字段完整仅表示有可追溯记录，仍须核实公告内容。</p>
+      </details>
+    </section>
     <details v-if="listing">
       <summary>逐月覆盖核验 · 已覆盖 {{coverage.reduce((n,m)=>n+m.known,0)}} 天 · {{preview?'预览后':'仍'}}缺 {{coverage.reduce((n,m)=>n+m.left,0)}} 天</summary>
       <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>有来源记录</th><th>拟补</th><th>剩余缺口</th></tr></thead>
@@ -156,13 +196,13 @@ onMounted(refresh)
       <div class="table-tools"><n-button v-for="month in months" :key="month" size="small" @click="template(month)">{{month}} · {{listing.missing.filter(d=>d.startsWith(month)).length}} 天</n-button></div>
     </details>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
-    <details>
+    <details ref="batchPanel">
       <summary>批量补入开休市日期</summary>
       <p>每行填写日期及开市或休市，支持粘贴表格的两列。未列出的日期保持原状，每次最多 732 天。</p>
       <fieldset :disabled="busy">
         <details>
           <summary>MCP 日历补全向导 · 获取、核对、确认</summary>
-          <p>先选范围，例如上方「核对 2027 全年」。复制请求给可读取日历的 MCP 客户端，再粘贴返回的预检参数。请勿粘贴令牌。</p>
+          <p>先选范围，例如上方「核对 {{currentYear+1}} 全年」。复制请求给可读取日历的 MCP 客户端，再粘贴返回的预检参数。请勿粘贴令牌。</p>
           <textarea :value="prompt" readonly aria-label="MCP 日历查询请求" rows="4"/>
           <textarea v-model="mcp" maxlength="131072" aria-label="日历预检参数 JSON" rows="4"/>
           <p v-if="mcp.trim()">请先解析或清空 JSON，再预览下方清单。</p>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { sessions, type MarketSession } from '../marketSessions'
-import { dotPrompt } from '../dotPublication'
+import { api } from '../api'
+import type { PublicationData } from '../publications'
+import { dotPrompt, checkReceipt, checkArchive } from '../dotPublication'
 import example from '../dotExample.json?raw'
 
 const session = ref<MarketSession>('post_market')
@@ -10,6 +12,22 @@ const sample = ref(false)
 const notice = ref('')
 const area = ref<HTMLTextAreaElement>()
 const text = computed(()=>sample.value?example:dotPrompt(session.value))
+const day=ref(''),receipt=ref(''),result=ref(''),busy=ref(false)
+let seq=0
+watch([day,session,receipt,sample],()=>{result.value='';seq++},{flush:'sync'})
+async function verify(){
+  if(busy.value)return
+  const checked=checkReceipt(receipt.value,day.value,session.value)
+  if(!checked.version){result.value=checked.error??'未取得有效回执';return}
+  const id=++seq
+  busy.value=true
+  result.value=''
+  try{
+    const data=await api<PublicationData>('/publications?days=1&end_date='+encodeURIComponent(day.value))
+    if(id===seq)result.value=checkArchive(data.rows,day.value,session.value,checked.version)
+  }catch{if(id===seq)result.value='未能读取正式记录，请稍后重试。'}
+  finally{busy.value=false}
+}
 async function copy() {
   const value=text.value
   try {
@@ -24,7 +42,7 @@ async function copy() {
 <template>
   <details class="dot">
     <summary>Dot 自动发布模板与完整测试示例</summary>
-    <p class="muted small">v1.1.17 · 先检查当前连接是否支持预检、测试标记及三时段。旧接口仅可继续聊天交付，请勿降级试投。复制后在已授权的 Dot 任务中使用。模板要求先预检并开启严格模式，开盘分析与盘后复盘要求指数和板块可用率至少 1%，盘后还要求收盘价至少 1%。本页不会配置或执行外部任务。</p>
+    <p class="muted small">v1.1.18 · 先检查当前连接是否支持预检、测试标记及三时段。旧接口仅可继续聊天交付，请勿降级试投。复制后在已授权的 Dot 任务中使用。模板要求先预检并开启严格模式，开盘分析与盘后复盘要求指数和板块可用率至少 1%，盘后还要求收盘价至少 1%。本页不会配置或执行外部任务。</p>
     <div class="table-tools">
       <label>模板时段 <select v-model="session" :disabled="sample" class="archive-date" @change="notice=''">
         <option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option>
@@ -35,6 +53,17 @@ async function copy() {
     </div>
     <p v-if="sample">示例含虚构数据，只供测试预检。请保留 dry_run=true 和 is_test=true，切勿用作正式报告。</p>
     <textarea ref="area" rows="8" readonly :value="text" :aria-label="sample?'盘后测试示例':'Dot 模板'"></textarea>
+    <details v-if="!sample">
+      <summary>用精简回执核对正式入库</summary>
+      <p>选择上方模板时段，填写目标交易日和回执中的 success、status、dry_run、is_test、trade_date、report_type、version 七个字段。只在本页解析，仅读取目标日的站内归档状态。请勿粘贴令牌或报告原文。</p>
+      <label>目标交易日 <input type="date" v-model="day"></label>
+      <textarea aria-label="精简回执 JSON" v-model="receipt" maxlength="2048" rows="3" autocomplete="off" spellcheck="false"/>
+      <div class="table-tools">
+        <n-button size="small" :loading="busy" :disabled="!day||!receipt.trim()" @click="verify">核对正式记录</n-button>
+        <n-button size="small" @click="receipt=''">清空回执</n-button>
+      </div>
+      <p role="status">{{result}}</p>
+    </details>
   </details>
 </template>
 <style scoped>

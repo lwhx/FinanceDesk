@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, ValidationError
 from sqlalchemy import select
 
-from .source_match import matches
+from .source_match import compatible_set
 from .portfolio import LedgerError
 from .report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
 from .report_values import timely_sources, closing_sources
@@ -66,7 +66,7 @@ def prepare(conn, request):
         if number > len(data[section]):
             raise LedgerError("evidence_row_invalid", 422)
         row = data[section][number - 1]
-        if any(not matches(section, row, sources[k]) for k in ids):
+        if not compatible_set(section, row, [sources[k] for k in ids], quote=row.get("close") is not None):
             raise LedgerError("evidence_incompatible", 422)
         if (section in ("stock_daily", "portfolio_snapshot") and row.get("close") is not None
                 and row.get("price_basis") != "unadjusted"):

@@ -197,7 +197,7 @@ onMounted(async()=>{
     <p v-if="!rows.length&&!busy" class="muted">{{plans.length && session==='post_market' ? '测试区暂无已迁入的日报，待迁移版本见上方预览。' : '暂无测试日报'}}</p>
     <details v-if="detail"><summary>查看归档原文</summary><pre>{{archiveJson(detail.report,2)}}</pre></details>
   </n-card>
-  <ReportQuality v-if="detail" :quality="detail.quality"/>
+  <ReportQuality v-if="detail" :quality="detail.quality" :identity="{trade_date:detail.report.trade_date,report_type:detail.report_type,version:detail.version,is_test:true}"/>
 </template>
 <style scoped>
 .plan{padding:14px 0;border-bottom:1px solid var(--border)}.plan pre{background:var(--bg);padding:12px}.plan>div{margin:10px 0}

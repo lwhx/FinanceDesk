@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import PublicationReview from './PublicationReview.vue'
 import WindowPicker from './WindowPicker.vue'
 import {windowDays} from '../publicationWindow'
-import { watch, computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { nextTick, watch, computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, ApiError } from '../api'
 import CalendarWarnings from './CalendarWarnings.vue'
@@ -17,6 +18,7 @@ import {
 const emit = defineEmits<{
   open: [day:string, version:number, session:MarketSession]
   backfill: [day:string, session:MarketSession]
+  review: [day:string, version:number, session:MarketSession]
   notifications: []
   calendar: [year?:number]
   monitor: []
@@ -60,6 +62,17 @@ const sourceLabels: Record<string,string> = { mcp:'MCP', manual:'网页导入', 
 const calendarLabels = {open:'交易日',closed:'休市',unknown:'日历未覆盖'}
 const format = (ts?:number|null)=>stamp(ts ?? null,data.value?.timezone)
 const slotKey = (row:Slot)=>row.trade_date+'-'+row.report_type
+async function resolve(row:Slot){
+  if(error.value||busy.value||retrying.value||!data.value?.rows.includes(row))return
+  if(row.migration_pending)return emit('migration')
+  if(row.version)return emit('review',row.trade_date,row.version,row.report_type)
+  if(row.schedule){
+    gapFilter.value=''
+    expanded.value=slotKey(row)
+    await nextTick()
+    document.getElementById('trace-'+slotKey(row))?.scrollIntoView({block:'center'})
+  }else if(canBackfill(row)&&gapKind(row)==='missing')emit('backfill',row.trade_date,row.report_type)
+}
 function toggle(row:Slot) {
   if (retrying.value) return
   expanded.value = expanded.value===slotKey(row) ? '' : slotKey(row)
@@ -187,6 +200,8 @@ async function retry(row:Slot) {
         {{gaps.migrationDays.join('、')}} · 请先备份并核对版本。迁移后请核对保留的正式版本。缺报时可补录，已有正式稿需修订时请基于最新版本提交。
         <n-button size="tiny" @click="emit('migration')">查看迁移预览</n-button>
       </n-alert>
+      <PublicationReview v-if="data.plans" :data="data" :disabled="busy||retrying||!!error"
+        @resolve="resolve" @refresh="refresh()" @monitor="emit('monitor')"/>
       <PublicationPlans v-if="data.plans" :data="data" :revision="data.plans_revision"
         :disabled="busy || retrying || !!error" @saved="refresh()" @open="(day,version,session)=>emit('open',day,version,session)" @monitor="emit('monitor')" @notifications="emit('notifications')" />
       <details class="panel">
@@ -242,7 +257,7 @@ async function retry(row:Slot) {
               <small v-if="failedBatches(slot) && slot.delivery?.status!=='failed'" class="warn">曾失败 {{failedBatches(slot)}} 批</small>
             </button>
           </div>
-          <section class="trace" v-if="selected && selected.trade_date===day">
+          <section class="trace" v-if="selected && selected.trade_date===day" :id="'trace-'+slotKey(selected)">
             <div class="line">
               <strong>{{day}} · {{sessionTitle(selected.report_type)}}</strong>
               <n-button v-if="selected.version" size="small" @click="emit('open',day,selected.version,selected.report_type)">查看 V{{selected.version}}</n-button>

@@ -3,18 +3,20 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NCard, NTag } from 'naive-ui'
 import { sessionTitle } from '../marketSessions'
 import type { ReportQuality } from '../api'
+import { exportIdentity, type EvidenceIdentity } from '../repairTools'
 import { repairRows, applicableMetric, verificationCoverage, percentage } from '../recheck'
 import { reasonLabels, rowRanges } from '../qualityHints'
 import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
-const props = defineProps<{ quality: ReportQuality; identity?:string }>()
+const props = defineProps<{ quality: ReportQuality; identity:EvidenceIdentity }>()
+const context=computed(()=>exportIdentity(props.identity))
 const all=computed(()=>repairRows(props.quality))
 const sectionFilter=ref(''), fieldFilter=ref(''), copied=ref('')
 const sectionsWithIssues=computed(()=>Array.from(new Set(all.value.map(r=>r.section))))
 const fields=computed(()=>Array.from(new Set(all.value.flatMap(r=>r.issues.map(i=>i.field)))))
 const fixes=computed(()=>all.value.filter(r=>!sectionFilter.value||r.section===sectionFilter.value)
   .map(r=>({...r,issues:r.issues.filter(i=>!fieldFilter.value||i.field===fieldFilter.value)})).filter(r=>r.issues.length))
-const prompt=computed(()=>['请只核对 '+(props.identity||props.quality.session)+' 的下列问题，行号从 1 开始。',
+const prompt=computed(()=>['请只核对 '+context.value.report+' 的下列问题，行号从 1 开始。',
   '依据原始来源逐项提出更正和待确认项。不要猜测、覆盖旧版、自动发布或改写持仓。保留其他字段，修订前核对最新版本并严格预检。',
   ...fixes.value.map(r=>r.section+' 第 '+r.row+' 行 · '+r.issues.map(i=>i.field+' '+(reasonLabels[i.reason]||i.reason)).join('，'))].join('\n'))
 async function copyPrompt(){
@@ -25,23 +27,23 @@ const page=ref(0)
 watch(fixes,()=>{page.value=0;copied.value=''})
 watch(()=>props.quality,()=>{sectionFilter.value='';fieldFilter.value=''})
 function exportRows(){
-  const data={report:props.identity,session:props.quality.session,index_base:1,rows:fixes.value}
+  const data={...context.value,session:props.quality.session,index_base:1,rows:fixes.value}
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
-  a.download='financedesk-'+(props.identity??props.quality.session)+'-rows.json'
+  a.download='financedesk-'+context.value.report+'-rows.json'
   a.click()
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 const verification = computed(()=>verificationCoverage(props.quality))
 const missing = computed(()=>(props.quality.exclusions||[]).filter(item=>item.missing_count))
 function exportIssues(){
-  const data = {session:props.quality.session, warnings:props.quality.warnings, index_base:0, row_number_base:1,
+  const data = {...context.value,session:props.quality.session, warnings:props.quality.warnings, index_base:0, row_number_base:1,
     exclusions:(props.quality.exclusions??[]).map(e=>({...e,row_numbers:e.indices.map(i=>i+1),
       missing_row_numbers:(e.missing_indices??[]).map(i=>i+1)}))}
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   const a=document.createElement('a')
   a.href=url
-  a.download='financedesk-'+props.quality.session+'-quality.json'
+  a.download='financedesk-'+context.value.report+'-quality.json'
   a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }

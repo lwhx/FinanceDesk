@@ -5,6 +5,7 @@ import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
 import { stamp } from '../time'
+import { draftKey, gapDraft, openDraft } from '../gapDraft'
 import {
   classifyGaps, exemptions, gapBatches, holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
   type SavedTask, type TaskProgress, type TaskScope,
@@ -26,12 +27,52 @@ const rawExemptions=ref(''),applied=ref(''),classError=ref('')
 const original=computed(()=>detail.value?taskIssues(detail.value):[])
 const issues=computed(()=>classifyGaps(original.value,applied.value))
 const exempted=computed(()=>issues.value.filter(i=>i.reasons.some(k=>k in exemptions)).length)
-watch(detail,()=>{rawExemptions.value=applied.value=classError.value=''},{flush:'sync'})
-watch(rawExemptions,()=>{applied.value=classError.value=''})
+const draftInfo=ref(''),draftNote=ref(''),hasDraft=ref(false)
+function draft(action:'check'|'load'|'save'|'delete'){
+  if(!detail.value)return
+  const key=draftKey(detail.value)
+  draftNote.value=''
+  try{
+    const store=window.localStorage
+    if(action==='delete'){
+      store.removeItem(key)
+      draftNote.value='已删除此范围的浏览器草稿，当前输入仍保留。'
+    }
+    if(action==='save'){
+      store.setItem(key,gapDraft(key,original.value,rawExemptions.value))
+      draftNote.value='已保存至此浏览器。'
+    }
+    const value=store.getItem(key)
+    hasDraft.value=value!==null
+    draftInfo.value=''
+    if(value===null)return
+    const saved=openDraft(key,original.value,value)
+    draftInfo.value='本地草稿 · '+stamp(saved.at)+'（北京时间）'+
+      (saved.stale.length?' · 已不符合免补条件的记录序号 '+saved.stale.join('、')+'，请移除或重新核对。':'')
+    if(action==='load'){
+      rawExemptions.value=saved.raw
+      applied.value=''
+      resetFilters()
+      draftNote.value='已载入，尚未应用。请重新核实每条公告与当前缺口。'
+    }
+  }catch(e){
+    draftNote.value=e instanceof Error&&!(e instanceof DOMException)&&!(e instanceof SyntaxError)
+      ?e.message:'浏览器存储不可用或草稿损坏。仍可手工核对并导出。'
+  }
+}
+watch(detail,()=>{
+  rawExemptions.value=applied.value=classError.value=draftInfo.value=draftNote.value=''
+  hasDraft.value=false
+  if(detail.value)draft('check')
+},{flush:'sync'})
+watch(rawExemptions,()=>{
+  applied.value=classError.value=draftNote.value=''
+  if(reason.value in exemptions)resetFilters()
+},{flush:'sync'})
 function classify(){
   try{
     classifyGaps(original.value,rawExemptions.value)
-    applied.value=rawExemptions.value;classError.value='';resetFilters()
+    applied.value=rawExemptions.value;classError.value='';draftNote.value='已应用至当前清单，刷新后须再次核实。';resetFilters()
   }catch(e){classError.value=(e as Error).message}
 }
 const dates=computed(()=>[...new Set(issues.value.map(x=>x.day))])
@@ -196,12 +237,20 @@ onMounted(()=>void browse(false,0))
         <span>待补 {{detail.quotes_needed-exempted}} 条 · 已核实无需报价 {{exempted}} 条</span>
         <span>量价冲突 {{detail.conflicts}} 条</span>
       </div>
-      <details v-if="detail.quotes_needed">
-        <summary>区分停牌、上市前和退市后缺口</summary>
-        <p>仅凭已核实公告逐行填入证券、日期、原因、依据，用英文逗号分隔。仅用于本次清单和导出，刷新后清除。不会改写行情或永久任务。</p>
+      <details v-if="detail.quotes_needed||hasDraft">
+        <summary>区分停牌、上市前和退市后缺口{{hasDraft?' · 有本地草稿':''}}</summary>
+        <p>逐行填写证券、日期、原因、公告编号或公开链接，用英文逗号分隔。应用前请逐行核对原始公告。分类仅用于本次清单与导出，不改写行情和任务。</p>
+        <p>点保存后，代码、日期与依据将保留在本浏览器，退出账号后仍保留。请勿在共用设备保存或填入私密信息。重新打开相同任务或临时清单时可载入，刷新后需重新核实再应用。</p>
+        <p v-if="draftInfo">{{draftInfo}}</p>
+        <p v-if="draftNote" role="status">{{draftNote}}</p>
         <textarea v-model="rawExemptions" maxlength="500000" aria-label="已核实免补日期" placeholder="SZ000823,YYYY-MM-DD,停牌,公告编号" rows="3"/>
-        <button type="button" @click="classify">应用已核实分类</button>
-        <button type="button" @click="rawExemptions=''">清除</button>
+        <div class="row">
+          <n-button size="small" :disabled="busy||!rawExemptions.trim()" @click="classify">应用已核实分类</n-button>
+          <n-button size="small" :disabled="busy||!rawExemptions.trim()" @click="draft('save')">{{hasDraft?'更新本地草稿':'保存本地草稿'}}</n-button>
+          <n-button size="small" v-if="hasDraft" :disabled="busy||!!rawExemptions.trim()" @click="draft('load')">载入草稿至空白输入框</n-button>
+          <n-button size="small" @click="rawExemptions=''">清除输入及本次分类</n-button>
+          <n-button size="small" v-if="hasDraft" :disabled="busy" @click="draft('delete')">删除本地草稿</n-button>
+        </div>
         <p v-if="classError" role="alert">{{classError}}</p>
       </details>
       <details v-if="filtered.length">

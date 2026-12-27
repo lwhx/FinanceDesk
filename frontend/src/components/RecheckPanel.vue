@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError, type ReportIndex, type ReportQuality, type Receipt } from '../api'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
@@ -12,9 +12,11 @@ import BatchRepair from './BatchRepair.vue'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
 
-const props = defineProps<{ governance: boolean }>()
+const props = defineProps<{ governance: boolean;target?:ReportKey }>()
 const emit = defineEmits<{ changed:[]; open: [day: string, version: number, session: MarketSession] }>()
-const start = ref(''), end = ref(''), kind = ref('all'), size = ref(10), page = ref(0)
+const start = ref(props.target?.trade_date??''), end = ref(start.value), kind = ref<string>(props.target?.report_type??'all')
+const size = ref(10), page = ref(0)
+let pendingTarget=props.target
 const today = ref(beijingToday())
 const index = shallowRef<Inventory>()
 const checked = shallowRef(new Map<number, Finding>())
@@ -68,7 +70,10 @@ function query(offset:number, limit:number, pinned=false) {
   const q = new URLSearchParams({report_type:kind.value, limit:String(limit), offset:String(offset)})
   if (start.value) q.set('start_date', start.value)
   if (end.value) q.set('end_date', end.value)
-  if (pinned && index.value) q.set('snapshot',index.value.snapshot)
+  if (pinned && index.value) {
+    q.set('snapshot',index.value.snapshot)
+    if (props.target) q.set('template_check','true')
+  }
   return q
 }
 function stop() { sequence++; busy.value = '' }
@@ -111,7 +116,23 @@ async function load(target = 0, reset = false) {
     index.value = data
     page.value = target
     busy.value = ''
-    if (props.governance && canScan.value && !task.value && !error.value) void run(false)
+    if (pendingTarget && !inactive) {
+      const pinned=pendingTarget
+      pendingTarget=undefined
+      const current=data.items[0]
+      if (!current || current.trade_date!==pinned.trade_date || current.report_type!==pinned.report_type ||
+          current.version!==pinned.version || !canScan.value) {
+        error.value='所选版本已变化或无法核验，请重新查询最新版本。'
+        return
+      }
+      await run(false)
+      if(inactive||index.value!==data||error.value||busy.value)return
+      if(checked.value.get(0)?.quality){
+        await inspect(current,0)
+        await nextTick()
+        if(!inactive&&index.value===data)document.getElementById('review-details')?.scrollIntoView({block:'start'})
+      }
+    } else if (props.governance && canScan.value && !task.value && !error.value) void run(false)
   } catch {
     if (id === sequence) error.value = '读取目录失败，请重试。已显示的内容为上一次查询结果。'
   } finally {
@@ -228,6 +249,7 @@ onActivated(() => {
         </template>
       </div>
       <p class="muted small">仅检查筛选范围内的正式报告最新版本。每批最多 10 份，不改写原文、创建版本或发送通知。切换到其他功能时自动暂停。</p>
+      <p v-if="target" class="muted small">从入库清单进入，本页复检沿用 Dot 严格模板。重新从导航打开历史复检可恢复常规检查。</p>
       <n-alert v-if="index && !index.snapshot" type="warning">当前服务未提供新版复检目录，已回退到历史列表。请在系统健康中核对部署版本。</n-alert>
       <n-alert v-if="saved" type="success" closable @close="saved=''">{{saved}}</n-alert>
       <n-alert v-if="error" type="error">{{ error }}</n-alert>
@@ -365,9 +387,9 @@ onActivated(() => {
                   <span v-if="result && !result.quality">请核对备份</span>
                 </div></td>
               </tr>
-              <tr v-if="detail?.offset===offset"><td colspan="8" class="detail">
+              <tr v-if="detail?.offset===offset"><td colspan="8" class="detail" id="review-details">
                 <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>fieldLabel(k)).join('、')}}</p>
-                <QualityDetails :quality="detail.quality" :identity="key.trade_date+'-'+key.report_type+'-v'+key.version"/>
+                <QualityDetails :quality="detail.quality" :identity="key"/>
                 <details class="revision">
                   <summary>修订或补全此报告 · 先预览变更</summary>
                   <ReportImport :revision="key" @saved="revised"/>
