@@ -18,13 +18,14 @@ const pending = computed(() => plans.value.map(plan => ({ plan, ...reviewProgres
 const rows = ref<ReportIndex[]>([])
 const detail = ref<ReportEnvelope>()
 const busy = ref(false)
+const missingFormal=ref<string[]>([])
 const message = ref('')
 const error = ref('')
 const page = ref(0)
 const size = 50
 const day = ref('')
 const version = ref('')
-const emit = defineEmits<{ migrated: []; backup: [] }>()
+const emit = defineEmits<{ migrated: []; backup: []; backfill:[day:string]; governance:[] }>()
 
 async function open(date:string, v='') {
   busy.value = true
@@ -97,6 +98,7 @@ async function move(plan: Plan) {
   try {
     await api('/test-migrations',{ trade_date:plan.trade_date, confirmation:plan.confirmation, reviews })
     message.value = '迁移完成，已保留原始日报、时间和版本号。'+impact(plan)
+    if(!plan.retained?.length&&!missingFormal.value.includes(plan.trade_date))missingFormal.value.push(plan.trade_date)
     emit('migrated')
     page.value=0
     await load()
@@ -127,7 +129,12 @@ onMounted(async()=>{
   <SessionTabs :active="session" :disabled="busy" @select="selectSession"/>
   <n-alert type="info">测试版单独编号，仅用于联调。系统管理中导入或 MCP 投递时设置 is_test 为 true。</n-alert>
   <n-alert v-if="error" type="error">{{error}}</n-alert>
-  <n-alert v-if="message" type="success">{{message}}</n-alert>
+  <n-alert v-if="message" type="success">{{message}}
+    <n-button size="small" @click="emit('governance')">复检保留的正式稿</n-button>
+  </n-alert>
+  <p v-for="date in missingFormal" :key="date">{{date}} · 迁移时无保留正式版。请另行准备当日正式稿，预检时重查归档状态，禁止直接转换测试稿。
+    <n-button size="small" :disabled="busy" @click="emit('backfill',date)">前往盘后补报</n-button>
+  </p>
   <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
     <n-alert type="warning" title="迁移前请备份并核对测试标记">
       这些版本已暂停参与正式统计，对应日期的盘后正式报告暂不能入库。迁移只移动下列测试版本，保留原文、时间及版本号。

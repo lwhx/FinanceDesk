@@ -158,6 +158,20 @@ def _archives(conn, start, end):
     return archives, test_keys | migrations, migrations
 
 
+def _archive_sources(conn, start, end, archives):
+    """Join on the actual formal version, ignoring retries, tests and later failures."""
+    c = logs.c
+    result = {}
+    query = select(c.trade_date, c.report_type, c.version, c.source).where(
+        c.trade_date.between(start, end), c.is_test == 0, c.report_type.in_(SESSIONS),
+        c.status.in_(("created", "updated"))).order_by(c.id)
+    for day, session, version, source in conn.execute(query):
+        key = day, session
+        if key in archives and archives[key][0] == version:
+            result[key] = source if source in ("mcp", "scheduled", "manual") else "unknown"
+    return result
+
+
 def _schedules(conn, start, end):
     c = scheduled_reports.c
     rows = conn.execute(select(c.trade_date, c.report_type, c.id, c.run_at, c.status, c.attempts, c.next_attempt)
@@ -226,6 +240,7 @@ def publications(engine, settings, end_date=None, days=14, *, now=None, diagnost
         plans, revision = read_plans(conn)
         schedules, failed = _schedules(conn, start_iso, end_iso)
         archives, test_keys, migrations = _archives(conn, start_iso, end_iso)
+        origins = _archive_sources(conn, start_iso, end_iso, archives)
         submissions, test_times, attempts = _submissions(conn, start_iso, end_iso)
         used = conn.scalar(select(func.count()).select_from(notification_attempts).where(
             notification_attempts.c.channel == "serverchan", notification_attempts.c.attempted_at >= day_start(now)))
@@ -264,7 +279,7 @@ def publications(engine, settings, end_date=None, days=14, *, now=None, diagnost
                         delivery.update(can_retry=False, retry_blocked=reason)
             rows.append(dict(trade_date=ds, report_type=session, calendar=market, state=state, overdue=overdue,
                              planned=plan, deadline=deadline, monitor_enabled=mon.enabled and mon.rules.get(rule, False),
-                             version=version, archived_at=saved, last_test_at=test_times.get(key),
+                             version=version, archived_at=saved, archive_source=origins.get(key), last_test_at=test_times.get(key),
                              in_plan=expected, historical_gap=gap and not expected, gap_kind=kind,
                              schedule=schedules.get(key), schedule_failed=key in failed,
                              migration_pending=key in migrations, submission=submission, delivery=delivery,

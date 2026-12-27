@@ -3,6 +3,8 @@ import base64
 from typing import Literal
 
 import tempfile
+import sqlite3
+from .. import local_drill
 import os
 from datetime import datetime
 from pathlib import Path
@@ -312,19 +314,22 @@ def local_snapshots(root=Path("/backups"), *, live=None):
     try:
         if root.is_symlink() or not root.is_dir():
             return None
-        active = os.stat(live) if live else None
-        with os.scandir(root) as items:
-            for entry in items:
-                if not entry.name.lower().endswith((".sqlite", ".sqlite3", ".db")):
-                    continue
-                if entry.is_file(follow_symlinks=False):
-                    stat = entry.stat(follow_symlinks=False)
-                    if stat.st_size and (active is None or not os.path.samestat(stat, active)):
-                        count += 1
-                        latest = max(latest or 0, int(stat.st_mtime))
+        for _, meta in local_drill.candidates(root, live):
+            count += 1
+            latest = max(latest or 0, int(meta.st_mtime))
     except OSError:
         return None
     return {"count": count, "latest": latest}
+
+
+@router.post("/api/v1/backups/local-drill", dependencies=[Depends(require_session), Depends(browser_write)])
+def local_drill_check(ctx: AppContext = Depends(get_ctx)):
+    try:
+        return local_drill.rehearse(ctx.engine.url.database)
+    except BackupError as exc:
+        raise HTTPException(409, exc.code) from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(409, "snapshot_unreadable") from None
 
 
 @router.get("/api/v1/backups/readiness", dependencies=[Depends(require_session)])

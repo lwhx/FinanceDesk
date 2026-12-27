@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { scopeDiff,scopeLabel, oauthErrorLabel, compareGrant, type McpTool } from '../mcpScopes'
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { stamp } from '../monitor'
@@ -27,7 +27,15 @@ const data=ref<Activity>()
 const now=ref(0)
 const before=ref<string[]|null>(null)
 const ready=computed(()=>props.active&&aligned(props.saved,props.target))
-function begin(){if(data.value)before.value=data.value.grants.map(g=>g.ref)}
+const until=ref(0)
+const watching=computed(()=>!!before.value&&ready.value&&now.value<until.value&&!newReviews.value.some(r=>r.ready))
+function begin(){
+  if(!data.value||!ready.value)return
+  before.value=data.value.grants.map(g=>g.ref)
+  until.value=now.value+300
+}
+watch([()=>props.saved?.join(' '),()=>props.active,ready],()=>{before.value=null})
+function focus(){if(watching.value)void load()}
 const reviews=computed(()=>(data.value?.grants??[]).map(g=>({g,...accessReview(g,props.saved??[],props.tools,now.value)})))
 const newReviews=computed(()=>reviews.value.filter(r=>before.value&&!before.value.includes(r.g.ref)))
 const busy=ref(false)
@@ -67,8 +75,10 @@ async function revoke(ref:string){
   finally{busy.value=false}
   await load()
 }
-onMounted(()=>{ void load();timer=window.setInterval(()=>{now.value=Math.floor(Date.now()/1000)+clockOffset},1000);sync=window.setInterval(load,60000) })
-onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
+onMounted(()=>{ void load();timer=window.setInterval(()=>{now.value=Math.floor(Date.now()/1000)+clockOffset},1000);let ticks=0
+  sync=window.setInterval(()=>{ticks++;if(!document.hidden&&(watching.value||ticks%12===0))void load()},5000)
+  window.addEventListener('focus',focus) })
+onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEventListener('focus',focus) })
 </script>
 <template>
   <n-card id="oauth-tools" class="panel" title="OAuth 续期记录">
@@ -92,12 +102,15 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
           <li>点击开始核对，保持本页打开。在 ChatGPT 中重新连接，逐项核对同意页。</li>
-          <li>刷新客户端工具列表，再返回此处刷新状态。每分钟也会自动核对一次。</li>
+          <li>刷新客户端工具列表，返回本页自动核对。完成后恢复每分钟检查一次。</li>
         </ol>
         <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>
         <p v-if="!ready">请先启用服务并保存目标权限。</p>
         <p v-else-if="before&&!error" role="status">{{recheckAccess(data.grants,before,target,now)}}</p>
         <div v-if="before&&ready&&!error" aria-live="polite">
+          <p v-if="watching">已开启自动复核 · 页面可见时每 5 秒检查一次，返回窗口时立即检查。剩余 {{until-now}} 秒。</p>
+          <p v-else-if="!newReviews.some(r=>r.ready)">快速核对已结束，可刷新状态继续比对原记录。</p>
+          <n-button size="tiny" @click="before=null">结束核对</n-button>
           <p v-for="r in newReviews" :key="r.g.ref">新授权 {{r.g.ref.slice(0,8)}} · {{r.reason}} · 返回 {{r.seen??'—'}} / 目标 {{r.required??'—'}} 个工具</p>
           <strong v-if="newReviews.some(r=>r.ready)">新授权和目录核对完成。请再对比客户端参数并进行严格预检。</strong>
         </div>

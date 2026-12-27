@@ -15,7 +15,8 @@ export interface Notice {
 export interface Channel {resets_at?:number;state:string;attempts_today:number;daily_limit:number;test_pending:boolean;test_available_at:number|null}
 export interface MonitorStatus {
   notify_revision?:string;future_missing?:string[];year_boundary?:YearBoundary|null;active_by_kind?:Record<string,number>;
-  report_sessions?:string[];report_updates?:boolean;
+  report_sessions?:string[];report_updates?:boolean
+  report_diagnostics?:Record<string,{trade_date:string;version:number;status:string}|null>
   enabled:boolean;notify_enabled:boolean;worker_running:boolean;config_error:string|null;report_deadline:string;timezone:string;
   disk_used_threshold_pct:number;min_free_mib:number;last_check:number|null;last_error:string|null;
   disk:{total_bytes:number;free_bytes:number;used_pct:number|null}|null;database:string;
@@ -120,13 +121,16 @@ export function activeIncidentGroups(data:Pick<MonitorStatus,'active_by_kind'|'i
 export function reportRoute(data:MonitorStatus,session:string){
   const subscribed=!!data.report_sessions?.includes(session)
   const channel=data.channels.serverchan
-  const receipt=data.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'&&n.report_type===session)
   const archive=data.latest_by_session[session]
+  const latest=data.report_diagnostics?.[session]
+  const receipt=data.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'&&n.report_type===session&&
+    n.trade_date===archive&&(!latest||n.version===latest.version))
+  const status=latest?.trade_date===archive?latest.status:receipt?.status
   const step=!subscribed?'未订阅，按需勾选并保存':!data.notify_enabled?'请开启外发通知':
     channel?.state!=='configured'?'检查 SendKey':!data.worker_running?'检查后台服务':
     channel.attempts_today>=channel.daily_limit?'今日请求额度已用完':!archive?'等待首次正式归档':
-    !receipt||receipt.trade_date!==archive?'近期无最新归档的回执，请查发布中心':
-    receipt.status==='accepted'?'平台已受理，请核对微信收件':
-    receipt.status==='failed'?'请查失败原因和重试条件':stateLabels[receipt.status]||'请核对回执'
+    !status||status==='unknown'?'近期无最新归档的回执，请查发布中心':
+    status==='accepted'?'平台已受理，请核对微信收件':
+    status==='failed'?'请查失败原因和重试条件':status==='updates_disabled'?'未订阅修订版':stateLabels[status]||'请核对回执'
   return {subscribed,step,receipt}
 }

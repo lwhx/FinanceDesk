@@ -96,3 +96,17 @@ export function diagnoseSchema(input:string) {
     return ['无法解析。请只粘贴 publish_daily_report 的 inputSchema JSON，引用须使用本地 $defs。']
   }
 }
+
+// An initialize result identifies server software, not the cached tool contract.
+export function handshake(raw:string,site:string){
+  if(!raw.trim())return ''
+  try{
+    if(raw.length>32768)throw Error()
+    const data=JSON.parse(raw)
+    const {protocolVersion:p,serverInfo:s}=data?.result??data
+    if(typeof p!=='string'||!/^\d{4}-\d\d-\d\d$/.test(p)||typeof s?.version!=='string'||
+       !/^v?\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(s.version))throw Error()
+    const v=s.version.replace(/^v/,'')
+    return 'MCP 协议 '+p+' · 握手版本 '+v+' · '+(v===site?'与站点版本一致，仍需核对工具定义':'与站点版本不同，请检查连接地址、桥接服务和缓存')
+  }catch{return '无法核对版本，请提供含 protocolVersion 和 serverInfo.version 的 initialize 结果。'}
+}

@@ -2,6 +2,7 @@
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { downloadReport, sendReport, defaultTargets, type Receipt, validTargets } from '../api'
+import {sessionGoals} from '../dotPublication'
 import EvidenceSelection from './EvidenceSelection.vue'
 import QualityTargets from './QualityTargets.vue'
 import { rejectionHints } from '../publications'
@@ -22,6 +23,7 @@ type RevisionReceipt = Receipt & {repair?:{
 const props = defineProps<{ target?: {day:string;session:MarketSession}; revision?:ReportKey; batch?:boolean }>()
 
 const goals = ref(defaultTargets())
+const strict=ref(true),automatic=ref(true)
 function submit(action:'preview'|'import',report:string) {
   const r=props.revision
   if(r) {
@@ -29,9 +31,9 @@ function submit(action:'preview'|'import',report:string) {
     if(action==='preview')return sendReport<RevisionReceipt>('/report-repairs/preview',report,body)
     return sendReport<RevisionReceipt>('/report-repairs/confirm',report,{...body,confirmation:receipt.value?.repair?.confirmation})
   }
-  const targeted=Object.values(goals.value).some(Boolean)
+  const targeted=strict.value||Object.values(goals.value).some(Boolean)
   return sendReport<RevisionReceipt>('/reports/'+action+(targeted?'/targets':'')+targetQuery(),
-    report,targeted?{...goals.value}:undefined)
+    report,targeted?{...goals.value,require_clean:strict.value}:undefined)
 }
 function targetQuery() {
   const t=props.target
@@ -49,6 +51,7 @@ function statusText(code:string) {
 }
 const problems: Record<string,string> = {
   ...rejectionHints,
+  quality_review_required:'严格检查拦截，未入库。请按下方字段和行号核对原始证据，修正后重新预检。',
   report_unreadable:'原版无法读取，请先核对备份。', version_not_found:'未找到该版本，请刷新历史目录。',
   repair_test_not_allowed:'测试报告不能作为正式修订稿。',
   repair_target_mismatch:'交易日、时段或基准版本不匹配，请从所选版本重新准备修订稿。',
@@ -91,6 +94,10 @@ async function previewDraft(report:string) {
   reset()
   busy.value=true
   try {
+    if(!props.revision&&automatic.value&&strict.value){
+      const session=JSON.parse(report)?.report_type
+      goals.value=sessionGoals(session==='pre_market'||session==='intraday'?session:'post_market')
+    }
     const result=await submit('preview',report)
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
@@ -137,7 +144,10 @@ async function save() {
     <p class="muted small">底稿含原文和可能的持仓信息，请妥善保管。底稿和提交保留原始数字，编辑时请使用支持超长整数的工具。依据原始来源补全记录，保留交易日、时段和 base_version={{revision.version}}，更新 generated_at 为实际修订时间。请勿更改测试标记或降低已有核实状态。</p>
     <p>预检只展示差异。确认后将新增正式版本，保留原版，并按现有订阅发送通知。</p>
   </template>
-  <QualityTargets v-if="!batch" v-model="goals" :busy="busy||building" @changed="reset"/>
+  <p v-if="!revision&&!batch"><label><input type="checkbox" v-model="strict" :disabled="busy" @change="reset();if(automatic)goals=defaultTargets()"> 严格导入（推荐）</label>
+    {{strict?'预检和写入均拦截警告及排除项。':'兼容导入仍检查已设质量目标，未核实行情可能无法用于统计。'}}</p>
+  <label v-if="strict&&!revision&&!batch"><input type="checkbox" v-model="automatic" :disabled="busy" @change="reset();goals=defaultTargets()"> 预检时按稿件时段应用最低目标，手动修改目标后取消自动</label>
+  <QualityTargets v-if="!batch" v-model="goals" :busy="busy||building" @changed="automatic=false;reset()"/>
   <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
   <div v-if="!batch" class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || building || !validTargets(goals)" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>

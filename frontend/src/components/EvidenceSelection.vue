@@ -3,7 +3,7 @@ import {computed,ref,watch} from 'vue'
 import {api,type ReportEnvelope} from '../api'
 import type {ReportKey} from '../recheck'
 import {fieldLabel} from '../sections'
-import {candidates} from '../repairTools'
+import {candidates,candidateGroups} from '../repairTools'
 import {stamp} from '../time'
 const props=defineProps<{revision:ReportKey;busy:boolean}>()
 const emit=defineEmits<{draft:[raw:string];reset:[];working:[boolean]}>()
@@ -20,6 +20,10 @@ const sources=computed(()=>(report.value?.report.data_sources as Source[]||[]).f
 function suggest(row:Row){
   const r=report.value?.report
   return r?candidates(section.value,row,sources.value,props.revision.trade_date,r.generated_at,props.revision.report_type==='post_market'):[]
+}
+const groups=computed(()=>candidateGroups(records.value,suggest))
+function choose(id:string,lines:number[]){
+  ids.value=[id];numbers.value=lines.slice(0,500);page.value=Math.floor((lines[0]-1)/10);reviewed.value=false
 }
 const labels:Record<string,string>={
   evidence_review_required:'请核实来源及行号。',evidence_conflict:'已有来源或日期冲突，请改用完整修订稿。',
@@ -65,6 +69,16 @@ async function build(){
         <template v-else>
           <label v-for="s in sources" :key="s.id" class="line"><input type="checkbox" v-model="ids" :value="s.id"> {{s.id}} · {{s.provider}} / {{s.tool}} · {{stamp(s.acquired_at)}} 北京时间</label>
           <p class="muted small">展开一行查看候选来源，按原行引用、工具类型与采集时间提示。候选不证明数值属实。请先核对原文，勾选来源后再选行。</p>
+          <details>
+            <summary>按唯一候选来源批量选行 · {{groups.length}} 组</summary>
+            <p>仅匹配原始单一引用或唯一同类工具。跳过多义、日期冲突及证据齐全的行。选择会替换当前勾选，仍需人工逐行确认。</p>
+            <div v-for="g in groups" :key="g.id">
+              <button v-for="n in Math.ceil(g.lines.length/500)" :key="n" type="button" @click="choose(g.id,g.lines.slice((n-1)*500,n*500))">
+                选择 {{g.id}} · 第 {{n}} 批（{{g.lines.slice((n-1)*500,n*500).length}} 行）
+              </button>
+            </div>
+            <p v-if="numbers.length">待复核行号 {{numbers.join('、')}}</p>
+          </details>
           <p>仅勾选上述来源直接支持的记录，同批应用相同来源。已选 {{numbers.length}} / 500 行</p>
           <details v-for="(row,index) in records.slice(page*10,page*10+10)" :key="section+':'+(page*10+index)">
             <summary><label><input type="checkbox" v-model="numbers" :value="page*10+index+1">第 {{page*10+index+1}} 行 · {{row.name||row.code||row.series_id||row.thscode||'查看原文'}}</label></summary>

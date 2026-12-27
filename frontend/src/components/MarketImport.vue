@@ -9,6 +9,7 @@ type Coverage={count:number;last_day:string|null}
 type Preview={provider:string;tool:string;acquired_at:string;prices?:Array<{market:string;code:string;trade_date:string;close:string}>;calendar?:{start_date:string;end_date:string;open_dates:string[]}}
 type Conflict={market:string;code:string;trade_date:string;fields:string[];source:'report'|'supplement'}
 type Result={price_conflict_count:number;price_conflicts:Conflict[];status:string;confirmation?:string;calendar_added:number;calendar_conflicts:string[];prices_added:number;prices_enriched:number;prices_unchanged:number}
+defineProps<{initialYear?:number}>()
 const emit=defineEmits<{changed:[]}>()
 const coverage=ref<{calendar:Coverage;prices:Coverage}>(),result=ref<Result>()
 const error=ref(''),busy=ref(false)
@@ -50,7 +51,7 @@ onMounted(load)
       <div>补充日线 <strong>{{coverage.prices.count}}</strong> 条 · 最近日期 {{coverage.prices.last_day||'—'}}</div>
     </div>
     <p class="muted">可由获授权的 MCP 客户端调用 sync_market_data，或在此导入同格式文件。仅提交来源明确、范围完整的交易日历。已有日期不会被覆盖，校正请使用下方手工日历入口。</p>
-    <CalendarBatch @changed="load();emit('changed')"/>
+    <CalendarBatch :initial-year="initialYear" @changed="load();emit('changed')"/>
     <label>预览补全文件 <input type="file" accept=".json" :disabled="busy" @change="select"></label>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <template v-if="result">

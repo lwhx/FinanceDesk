@@ -3,7 +3,7 @@ import type { DailySection } from './marketSeries'
 
 export const reasonLabels: Record<string, string> = {
   placeholder_source:'来源编号、提供方或工具名称含占位内容，请核对原始来源',
-  placeholder:'正文只有占位符，请提供实际结论或复盘正文',only_empty_verified:'已核实模块均无有效内容',
+  placeholder:'正文只有占位符，请提供实际结论或复盘正文',no_verified_content:'至少需要一个有有效内容和来源的已核实模块',only_empty_verified:'已核实模块均无有效内容',
   duplicate_source:'模块来源编号重复，请核实后去重', empty_body:'缺少市场结论或 AI 复盘正文', no_sources:'缺少数据来源',
   alias_conflict: '涨跌幅字段数值冲突',
   invalid_unit: '涨跌幅单位应为 % 或 percent',

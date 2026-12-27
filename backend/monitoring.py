@@ -395,7 +395,16 @@ class Monitor:
         with self.engine.begin() as conn:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
             active=[dict(x) for x in conn.execute(select(incidents).where(incidents.c.state=="active")).mappings()]
-            by_key={r["incident_key"]:r for r in active}
+            # Keep one active episode per rule key, even after importing an
+            # archive with duplicate episodes. Do not record a false recovery.
+            by_key = {}
+            for row in sorted(active, key=lambda x: (x["first_seen"], x["id"])):
+                if row["incident_key"] in by_key:
+                    conn.execute(update(incidents).where(incidents.c.id == row["id"]).values(
+                        state="expired", finished_at=ts, last_seen=ts))
+                else:
+                    by_key[row["incident_key"]] = row
+            active = list(by_key.values())
             new=[]
             for key,(kind,subject,state,message) in make_checks(conn,now,cfg,self.backup,disk,active).items():
                 existing=by_key.get(key)

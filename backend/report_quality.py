@@ -352,6 +352,8 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
         for section in late_sections:
             flag(section, None, "invalid_source_time")
     goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session, strict=strict)
+    if strict and not goals["verified"]["usable"] and not goals["verified_empty"]:
+        problems.append("data_quality.no_verified_content")
     if strict and goals["verified_empty"] and not goals["verified"]["usable"]:
         problems.append("data_quality.only_empty_verified")
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),

@@ -62,6 +62,7 @@ export type Slot = {
   deadline: string
   monitor_enabled: boolean
   version: number | null
+  archive_source?: Submission['source']|null
   archived_at: number | null
   last_test_at: number | null
   submission: Submission | null

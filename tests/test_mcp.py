@@ -51,6 +51,8 @@ def test_mcp_write_only_protocol(monkeypatch):
         }))
         assert init.status_code == 200, init.text
         assert "result" in init.json()
+        from backend import __version__
+        assert init.json()["result"]["serverInfo"]["version"] == __version__
         tools = client.post("/mcp", headers=headers, json=rpc("tools/list", request_id=2))
         assert tools.status_code == 200, tools.text
         assert [t["name"] for t in tools.json()["result"]["tools"]] == ["publish_daily_report"]

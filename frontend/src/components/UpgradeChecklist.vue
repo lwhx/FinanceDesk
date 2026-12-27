@@ -2,6 +2,7 @@
 import { ref, computed, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { NButton, NCard } from 'naive-ui'
 import { api } from '../api'
+import {businessRows} from '../business'
 import { acceptance, type Destination, type Probes } from '../acceptance'
 import {backupStatus,clientStatus,deliveryStatus,type Connection,type Activity,type BackupState} from '../readiness'
 import type { Build, Runtime } from '../deployment'
@@ -22,6 +23,10 @@ const extra=computed(()=>{
     {title:'备份与恢复',action:'backup',ok:b.ok,note:[b.local,b.remote,b.restore].join(' · ')},
     {title:'任务与订阅',action:'publications',...delivery},
   ] as const
+})
+const operations=computed(()=>{
+  const d=results.value.center
+  return d&&Array.isArray(d.rows)&&Array.isArray(d.report_sessions)?businessRows(d):[]
 })
 const acceptanceRows=computed(()=>{
   const r=results.value.review?.items?.[0]
@@ -90,6 +95,22 @@ onBeforeUnmount(()=>{sequence++})
           <span class="muted small">{{item.note}}</span><span class="destination small">{{names[item.action]}} →</span>
         </button>
       </div>
+      <section v-if="operations.length" aria-label="业务可用性">
+        <div class="line"><strong>业务可用性 · 近 7 天</strong>
+          <n-button size="tiny" @click="go('calendar',2027)">核对 2027 日历</n-button>
+          <n-button size="tiny" @click="go('publications')">核对投递</n-button>
+          <n-button size="tiny" @click="emit('settings','notify')">核对微信订阅</n-button>
+          <n-button size="tiny" @click="go('governance')">补全行情与来源</n-button>
+          <n-button v-if="server?.pending_tests?.versions" size="tiny" @click="go('test')">处理待迁移版本</n-button>
+        </div>
+        <div class="health">
+          <button v-for="s in operations" :key="s.id" type="button" @click="go('publications')">
+            <strong>{{s.title}} · {{s.latest?s.latest.day+' '+s.latest.archive:'本期暂无正式稿'}}</strong>
+            <span :class="{issue:s.overdue}">正式稿 {{s.archived}} · 最新版自动入库 {{s.automatic}} · 超期 {{s.overdue}}</span>
+            <span>Server酱 · {{s.push}} · 受理 {{s.accepted}} 份</span>
+          </button>
+        </div>
+      </section>
       <details :open="!home">
         <summary>端到端验收 · 基础检查通过后仍需核对配置和实际交付</summary>
         <p v-for="line in acceptanceRows" :key="line[0]"><strong>{{line[0]}}</strong> · {{line[1]}}</p>

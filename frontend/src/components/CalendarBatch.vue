@@ -3,7 +3,7 @@ import { ref, watch, onMounted, computed } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { beijingToday } from '../portfolio'
-import { calendarDraft, explicitSessions } from '../marketRepair'
+import { calendarDraft, explicitSessions, combineCalendar, monthCoverage } from '../marketRepair'
 type Range = {start_date:string; end_date:string; missing:string[]}
 type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
@@ -29,13 +29,15 @@ const preview=ref<{batch:Batch;result:Summary}>()
 watch(mcp,()=>{preview.value=undefined;verified.value=false},{flush:'sync'})
 watch([source,acquired,text,tool,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
 const currentYear=Number(beijingToday().slice(0,4))
-const year=ref(0)
+const props=defineProps<{initialYear?:number}>()
+const year=ref(props.initialYear??0)
 const outstanding=computed(()=>{
   if(!listing.value || !preview.value) return []
   const provided=new Set(preview.value.batch.sessions.map(s=>s.trade_date))
   return listing.value.missing.filter(day=>!provided.has(day))
 })
 watch([source,acquired,text,tool],()=>{verified.value=false;imported.value=undefined},{flush:'sync'})
+const coverage=computed(()=>listing.value?monthCoverage(listing.value,preview.value?.batch.sessions??[]):[])
 const months=computed(()=>Array.from(new Set(listing.value?.missing.map(d=>d.slice(0,7)))))
 function template(month=''){
   if(!listing.value)return
@@ -46,20 +48,19 @@ function template(month=''){
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
 async function readFile(event:Event){
-  const field=event.target as HTMLInputElement, file=field.files?.[0]
+  const field=event.target as HTMLInputElement, files=Array.from(field.files??[])
   field.value=''
-  if(!file || busy.value)return
+  if(!files.length || busy.value)return
   busy.value=true
   preview.value=undefined
   error.value=''
   verified.value=false
   text.value=''
   try{
-    if(file.size>48000)throw Error('文件过大，请分批处理。')
+    if(files.length>24||files.some(f=>f.size>48000))throw Error('文件过大，请分批处理。')
     tool.value="web-calendar"
-    const raw=(await file.text()).trim()
-    explicitSessions(raw)
-    text.value=raw
+    text.value=combineCalendar(await Promise.all(files.map(file=>file.text())))
+    notice.value='合并 '+files.length+' 份清单，共 '+explicitSessions(text.value).length+' 天。请确认全部文件来自同一来源及采集批次。'
   }catch(e){error.value=e instanceof Error?e.message:'读取失败'}
   finally{busy.value=false}
 }
@@ -91,6 +92,7 @@ async function submit(save:boolean) {
       notice.value='已补入 '+result.calendar_added+' 天。已有日历保持不变。'
       emit('changed')
       await refresh()
+      notice.value+=listing.value?' 刷新后仍缺 '+listing.value.missing.length+' 天。':' 尚未核实剩余缺口。'
     }else{
       if(!source.value.trim()||!acquired.value)throw new Error('请填写来源和采集时间。')
       if(!tool.value.trim())throw new Error('请填写来源工具。')
@@ -129,10 +131,24 @@ onMounted(refresh)
     <n-alert v-if="listing?.missing.some(d=>d.slice(0,4)!==listing?.start_date.slice(0,4))" type="warning">
       跨年日历待补。请先按交易所公告逐日核对开市与休市，再展开下方批量补入，预览、确认并刷新缺口。未知日期不可直接当作休市。
     </n-alert>
+    <details v-if="listing">
+      <summary>逐月覆盖核验 · 已覆盖 {{coverage.reduce((n,m)=>n+m.known,0)}} 天 · {{preview?'预览后':'仍'}}缺 {{coverage.reduce((n,m)=>n+m.left,0)}} 天</summary>
+      <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>拟补</th><th>剩余缺口</th></tr></thead>
+        <tbody><tr v-for="m in coverage" :key="m.month"><td>{{m.month}}</td><td>{{m.days}}</td><td>{{m.known}}</td><td>{{m.added}}</td><td>{{m.left}}</td></tr></tbody>
+      </table></div>
+      <p>仅统计明确记录的开休市日期。若有冲突请先核实，已覆盖不表示来源已复核。</p>
+    </details>
     <details v-if="listing?.missing.length">
       <summary>分月补全向导 · {{months.length}} 个月待核对</summary>
       <p>按月下载缺失日期，对照交易所公告填写开市或休市，再导入并预览冲突。只补缺口，未确认的日期请从 CSV 中移除。</p>
       <div class="table-tools"><n-button v-for="month in months" :key="month" size="small" @click="template(month)">{{month}} · {{listing.missing.filter(d=>d.startsWith(month)).length}} 天</n-button></div>
+    </details>
+    <details v-if="listing">
+      <summary>逐月覆盖核验 · 已覆盖 {{coverage.reduce((n,m)=>n+m.known,0)}} 天 · {{preview?'预览后':'仍'}}缺 {{coverage.reduce((n,m)=>n+m.left,0)}} 天</summary>
+      <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>拟补</th><th>剩余缺口</th></tr></thead>
+        <tbody><tr v-for="m in coverage" :key="m.month"><td>{{m.month}}</td><td>{{m.days}}</td><td>{{m.known}}</td><td>{{m.added}}</td><td>{{m.left}}</td></tr></tbody>
+      </table></div>
+      <p>仅统计明确记录的开休市日期。若有冲突请先核实，已覆盖不表示来源已复核。</p>
     </details>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
     <details>
@@ -152,7 +168,7 @@ onMounted(refresh)
           <label>日历来源 <input v-model="source" maxlength="120" placeholder="例如交易所公告编号"></label>
           <label>采集时间（北京） <input v-model="acquired" type="datetime-local" step="1"></label>
         </div>
-        <label>导入两列 CSV（无表头，第二列填开市或休市）<input type="file" accept=".csv,.txt" @change="readFile"></label>
+        <label>批量导入同来源两列 CSV（无表头，第二列填开市或休市）<input type="file" multiple accept=".csv,.txt" @change="readFile"></label>
         <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
         <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
       </fieldset>

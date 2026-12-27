@@ -345,7 +345,9 @@ async function marketChanged(){
   marketRevision=undefined
   await Promise.all([invalidateMarket(),loadCalendar(),checkVersion()])
 }
+const calendarTarget=ref<number>()
 function openCalendar(target?:number){
+  calendarTarget.value=target
   year.value=target?String(target):beijingToday().slice(0,4)
   calendar.value=[]
   systemTab.value='data'
@@ -366,6 +368,7 @@ function navigate(id:string,initialOpeningDate?:string){
   if(window.matchMedia('(max-width:850px)').matches)window.scrollTo({top:0})
   if(id!=='stock'){searchRequest++;searchBusy.value=false}
   menu.value=id;mobileNav.value=false;error.value='';notice.value=''
+  if(id!=='system')calendarTarget.value=undefined
   if(id==='system')void loadSystem()
   if(id==='monitor'||id==='home')void checkVersion()
 }
@@ -495,7 +498,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <MarketGaps :key="'governance'+marketEpoch" v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>
         <VersionChanges v-if="menu==='review'&&detail&&!detail.is_test&&detail.version>1" :current="detail" :key="selectedDate+selectedSession+detail.version"/>
         <ReportQuality v-if="menu==='review'&&detail" :identity="detail.report.trade_date+'-'+detail.report_type+'-v'+detail.version" :quality="detail.quality"/>
-        <template v-if="menu==='test'"><TestArchive @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
+        <template v-if="menu==='test'"><TestArchive @backfill="navigate('publications');prepareBackfill($event,'post_market')" @governance="navigate('governance')" @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
         <template v-else-if="menu==='home'">
           <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?session.title+'尚未归档':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
           <template v-else-if="r">
@@ -554,7 +557,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
           <BackupPanel v-else-if="systemTab==='backup'" @changed="checkVersion"/>
           <NotificationSettings v-else-if="systemTab==='notify'"/>
           <template v-else>
-            <MarketImport @changed="marketChanged"/>
+            <MarketImport :initial-year="calendarTarget" @changed="marketChanged"/>
             <n-card title="导入与维护" class="panel"><p class="muted">先导入核实过的交易日历。日报 JSON 必须符合结构化协议；导入与 MCP 使用相同校验和版本控制。</p><div class="import-row"><label>交易日历 JSON <input type="file" accept=".json,application/json" :disabled="busy" @change="uploadCalendar"></label></div><ReportImport @saved="reportSaved"/><n-button size="small" @click="navigate('test')">测试归档与迁移</n-button> <n-button size="small" @click="loadSystem">刷新记录</n-button></n-card>
             <div class="history-tools">
               <label>投递时段 <select class="archive-date" v-model="logSession" @change="loadSystem"><option value="">全部时段</option><option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option></select></label>

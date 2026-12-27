@@ -1,0 +1,76 @@
+"""Rehearse restoration of the newest standalone CLI snapshot in isolation."""
+import os
+import shutil
+import sqlite3
+import stat
+import tempfile
+import threading
+from contextlib import closing
+from pathlib import Path
+
+from .webdav_backup import BackupError, _stage_restored_copy, check_database
+
+ROOT = Path("/backups")
+_LOCK = threading.Lock()
+
+
+def candidates(directory, live):
+    active = os.stat(live) if live else None
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name.lower().endswith((".sqlite", ".sqlite3", ".db")):
+                meta = entry.stat(follow_symlinks=False)
+                if (stat.S_ISREG(meta.st_mode) and meta.st_size and
+                        (active is None or not os.path.samestat(meta, active))):
+                    yield entry.name, meta
+
+
+def fingerprint(meta):
+    return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+
+
+def rehearse(live):
+    # No path input from HTTP. Pin the directory and file before copying.
+    if not _LOCK.acquire(blocking=False):
+        raise BackupError("drill_busy")
+    try:
+        directory = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            newest = max(candidates(directory, live), key=lambda pair: (pair[1].st_mtime_ns, pair[0]), default=None)
+            if not newest:
+                raise BackupError("snapshot_missing")
+            name, meta = newest
+            with tempfile.TemporaryDirectory(prefix="fd-drill-") as folder:
+                if shutil.disk_usage(folder).free < meta.st_size * 3 + 16 * 1024**2:
+                    raise BackupError("drill_space")
+                raw, restored = Path(folder) / "input.db", Path(folder) / "restored.db"
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                       dir_fd=directory), "rb") as source:
+                    def stable():
+                        if (fingerprint(os.fstat(source.fileno())) != fingerprint(meta) or
+                                fingerprint(os.stat(name, dir_fd=directory, follow_symlinks=False)) != fingerprint(meta)):
+                            raise BackupError("snapshot_changed")
+                        for tail in ("-wal", "-journal", "-shm"):
+                            try:
+                                os.stat(name + tail, dir_fd=directory, follow_symlinks=False)
+                            except FileNotFoundError:
+                                continue
+                            raise BackupError("snapshot_in_use")
+                    stable()
+                    with raw.open("xb") as target:
+                        shutil.copyfileobj(source, target)
+                    stable()
+                # The existing restore path checks schema and integrity, clears
+                # sessions and prevents replay of pending tasks on the copy.
+                _stage_restored_copy(raw, restored)
+                with closing(sqlite3.connect(restored.as_uri() + "?mode=ro", uri=True)) as db:
+                    revision = check_database(db)
+                    if db.execute("PRAGMA foreign_key_check").fetchone():
+                        raise BackupError("restore_database_invalid")
+                    count = db.execute("SELECT COUNT(*) FROM report_versions").fetchone()[0]
+                return dict(verified=True, modified=int(meta.st_mtime), size=meta.st_size,
+                            revision=revision, versions=count)
+        finally:
+            os.close(directory)
+    finally:
+        _LOCK.release()
