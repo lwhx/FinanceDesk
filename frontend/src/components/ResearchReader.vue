@@ -18,27 +18,65 @@ let generation = 0
 let selected: { element: HTMLElement; top: number } | undefined
 
 const query=ref(''), at=ref(-1), total=ref(0)
+import {searchRanges} from '../readerSearch'
+let hits:Range[]=[]
+const registry=(globalThis.CSS as unknown as {highlights?:Map<string,unknown>})?.highlights
+const Mark=(globalThis as unknown as {Highlight?:new(...ranges:Range[])=>unknown}).Highlight
+const findName='fd-find-'+prefix,currentName='fd-active-'+prefix
+let sheet:HTMLStyleElement|undefined
+function clearMarks(){
+  registry?.delete(findName);registry?.delete(currentName)
+  sheet?.remove();sheet=undefined
+  hits=[]
+}
+function reveal(){
+  const hit=hits[at.value]
+  if(!hit)return
+  if(registry&&Mark)registry.set(currentName,new Mark(hit))
+  else {
+    const selection=window.getSelection()
+    selection?.removeAllRanges();selection?.addRange(hit)
+  }
+  const rect=hit.getBoundingClientRect()
+  const host=full.value?frame.value:window
+  if(!host)return
+  const middle=host instanceof HTMLElement?host.getBoundingClientRect().top+host.clientHeight/2:window.innerHeight/2
+  host.scrollBy({top:rect.top+rect.height/2-middle})
+}
 function search(step=1){
-  const term=query.value.trim().toLowerCase()
-  if(!frame.value||!term)return
-  const hits=Array.from(frame.value.querySelectorAll<HTMLElement>('article h1,article .reader-summary,.reader-body :is(h2,h3,h4,p,li,tr,pre)'))
-    .filter(el=>el.textContent?.toLowerCase().includes(term))
-  total.value=hits.length
   if(!hits.length)return
   at.value=at.value<0?(step>0?0:hits.length-1):(at.value+step+hits.length)%hits.length
-  const hit=hits[at.value]
-  hit.scrollIntoView({block:'center'})
-  hit.animate?.([{backgroundColor:'rgba(237,179,64,.55)'},{backgroundColor:'transparent'}],{duration:1400})
+  reveal()
 }
-watch([query,view,preview,full],()=>{at.value=-1;total.value=0})
-function close() {
+watch([query,view,()=>props.summary],()=>{at.value=-1})
+watch([query,view,()=>props.summary,preview,frame],()=>{
+  clearMarks()
+  const article=frame.value?.querySelector('article')
+  if(article&&!preview.value&&query.value.trim())hits=searchRanges(article,query.value.trim())
+  total.value=hits.length
+  if(!hits.length)return
+  if(registry&&Mark){
+    sheet=document.createElement('style')
+    sheet.textContent='::highlight('+findName+'){background:#ffe58c;color:#212121}::highlight('+currentName+'){background:#f88331;color:#171717}'
+    document.head.append(sheet)
+    registry.set(findName,new Mark(...hits.slice(0,2000)))
+  }
+},{flush:'post'})
+function continueReading(id:string){
+  if(!frame.value||preview.value)return
+  if(hits[at.value])reveal()
+  else if(id)frame.value.querySelector<HTMLElement>('[id="'+id+'"]')?.scrollIntoView({block:'start'})
+}
+function close(resume=true) {
   if (!full.value) return
+  const id=active.value
   full.value = false
   document.body.style.overflow = overflow
-  nextTick(() => toggle.value?.focus({ preventScroll: true }))
+  nextTick(() => {toggle.value?.focus({ preventScroll: true });if(resume&&frame.value?.isConnected)continueReading(id)})
 }
 async function fullscreen() {
   if (full.value) return close()
+  const id=active.value
   overflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
   full.value = true
@@ -48,11 +86,12 @@ async function fullscreen() {
   if (dialog.showModal) dialog.showModal()
   else dialog.setAttribute('open', '')
   toggle.value?.focus()
+  continueReading(id)
 }
-onBeforeUnmount(() => { generation++; close() })
+onBeforeUnmount(() => { generation++; clearMarks(); close(false) })
 watch(() => [props.source, props.title, props.archive], () => {
   generation++
-  close()
+  close(false)
   collapsed.value = false
   active.value = ''
   original.value = false
@@ -140,7 +179,7 @@ function download() {
 
 <template>
   <component :is="full ? 'dialog' : 'div'" ref="frame" class="research-reader"
-    :aria-label="view.title" @close="close" @keydown.esc="close">
+    :aria-label="view.title" @close="close()" @keydown.esc="close()">
     <div class="reader-tools">
       <span class="reader-meta">{{ archive || title }}</span>
       <button v-if="!preview && view.chapters.length" type="button" class="reader-fold"
@@ -148,10 +187,10 @@ function download() {
         {{ collapsed ? '展开目录' : '收起目录' }}
       </button>
       <template v-if="!preview">
-        <input type="search" v-model="query" aria-label="搜索正文" placeholder="搜索正文" @keydown.enter.prevent="search()">
+        <input type="search" v-model="query" aria-label="搜索正文" placeholder="搜索正文" @keydown.enter.prevent="search($event.shiftKey?-1:1)">
         <button type="button" :disabled="!query.trim()" @click="search(-1)">上一处</button>
         <button type="button" :disabled="!query.trim()" @click="search()">下一处</button>
-        <span v-if="query" role="status">{{at+1}} / {{total}} 段</span>
+        <span v-if="query" role="status">{{at+1}} / {{total}} 处{{total>2000?"（高亮前 2000 处）":""}}</span>
       </template>
       <button v-if="!view.raw" type="button" @click="original = !original; notice = ''">{{ original ? '返回阅读' : '查看原文' }}</button>
       <button type="button" @click="copy">复制全文</button>

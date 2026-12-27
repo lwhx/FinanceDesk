@@ -6,7 +6,8 @@ import { fieldValue } from '../sections'
 import McpCatalog from './McpCatalog.vue'
 import McpScopePicker from './McpScopePicker.vue'
 import OAuthSettings from './OAuthSettings.vue'
-import { ref, onMounted } from 'vue'
+import {deadline} from '../accessCheck'
+import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut } from '../api'
 
@@ -215,7 +216,11 @@ function fmtTime(iso: string | null) {
   return stamp(iso, props.timezone)
 }
 
-onMounted(() => void load())
+const clock=ref(Date.now())
+let tick:number
+const expired=(t:TokenMeta)=>t.expired||!!(t.expires_at&&Date.parse(t.expires_at)<=clock.value)
+onMounted(()=>{void load();tick=window.setInterval(()=>{clock.value=Date.now()},60000)})
+onBeforeUnmount(()=>clearInterval(tick))
 </script>
 
 <template>
@@ -258,7 +263,7 @@ onMounted(() => void load())
     </form>
   </n-card>
 
-  <McpCatalog :tokens="tokens" @catalog="tools=$event"/>
+  <McpCatalog :tokens="tokens.map(t=>({...t,expired:expired(t)}))" @catalog="tools=$event"/>
   <OAuthSettings :enabled="config.enabled" :tools="tools" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
@@ -282,12 +287,12 @@ onMounted(() => void load())
             <td>{{ t.name }}</td><td><div v-for="s in t.scopes" :key="s">{{scopeLabel(s)}} <code class="muted small">{{s}}</code></div></td>
             <td><code>{{ t.token_prefix }}...</code></td>
             <td>
-              <n-tag size="small" :type="t.status === 'active' && !t.expired ? 'success' : t.expired ? 'warning' : 'default'">
-                {{ t.status === 'paused' ? '已暂停' : t.status === 'revoked' ? '已吊销' : t.expired ? '已过期' : '有效' }}
+              <n-tag size="small" :type="t.status === 'active' && !expired(t) ? 'success' : expired(t) ? 'warning' : 'default'">
+                {{ t.status === 'paused' ? '已暂停' : t.status === 'revoked' ? '已吊销' : expired(t) ? '已过期' : '有效' }}
               </n-tag>
             </td>
             <td>{{ fmtTime(t.created_at) }}</td>
-            <td>{{ t.expires_at ? fmtTime(t.expires_at) : '永不过期' }}<div v-if="t.expires_at&&t.status!=='revoked'">{{expiryHint(t.expires_at)}}</div></td>
+            <td>{{ t.expires_at ? fmtTime(t.expires_at) : '永不过期' }}<div v-if="t.expires_at&&t.status!=='revoked'">{{expiryHint(t.expires_at,clock)}}<div v-if="deadline((Date.parse(t.expires_at)-clock)/1000)"><strong>{{deadline((Date.parse(t.expires_at)-clock)/1000)}}</strong> · 可在管理中续期，密钥不变{{t.status==='paused'?'，请另行检查暂停状态':''}}</div></div></td>
             <td>{{ fmtTime(t.last_used_at) }}</td>
             <td>
               <n-button size="tiny" @click="selected=t">{{t.status==='revoked'?'记录':'管理'}}</n-button>

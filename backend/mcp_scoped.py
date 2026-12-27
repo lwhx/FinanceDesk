@@ -17,7 +17,8 @@ Check quality.preflight.rates_pct and zero_usable. Inspect quality.exclusions by
 Use quality.preflight.next_step. Correct only from verified evidence, then repeat dry_run.
 Never invent calendar dates or change verification status to remove a warning.
 For strict submissions set require_clean=true on preview and submit. Include data_sources
-and a nonblank market_summary.conclusion or ai_analysis.report_markdown. Any diagnostic
+and substantive market_summary.conclusion or ai_analysis.report_markdown.
+Placeholders and empty verified modules do not count toward strict coverage. Any diagnostic
 warning or exclusion returns quality_review_required without publishing. The default
 remains advisory. Optional min_completeness and min_verified (integer percent, 0-100,
 0 disables) compare non-empty and verified modules against all applicable modules.

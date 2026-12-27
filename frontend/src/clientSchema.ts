@@ -28,9 +28,19 @@ export function diagnoseSchema(input:string) {
   if (!input.trim()) return []
   try {
     if (input.length>131072) throw Error()
-    const source:unknown=JSON.parse(input)
-    if (!object(source)) throw Error()
-    const root=source.inputSchema ?? source
+    let source:unknown=JSON.parse(input)
+    if(object(source)&&object(source.result))source=source.result
+    if(object(source)&&Array.isArray(source.tools))source=source.tools
+    const unwrap=(item:unknown)=>object(item)&&object(item.function)?item.function:item
+    if(Array.isArray(source)){
+      const tools=source.map(unwrap).filter(t=>object(t)&&t.name==='publish_daily_report')
+      if(!tools.length)return ['目录未列出 publish_daily_report，请检查连接权限和客户端缓存。']
+      if(tools.length!==1)return ['发现重复投递定义，请单独核对各连接。']
+      source=tools[0]
+    }
+    source=unwrap(source)
+    if (!object(source)||('name' in source&&source.name!=='publish_daily_report')) throw Error()
+    const root=source.inputSchema ?? source.parameters ?? source
     if (!object(root) || !object(root.properties) || !root.properties.report) throw Error()
     const paths=new Map<string,string>()
     const notes:string[]=[]

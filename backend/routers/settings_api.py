@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from .. import admin_history
 from ..mcp_permissions import SCOPES
-from ..mcp_tokens import edit_token, create_token, list_tokens, revoke_token
+from ..mcp_tokens import active_count as count_active_tokens, edit_token, create_token, list_tokens, revoke_token
 from ..schemas import SH
 from ..security import verify_password
 from ..settings import BackupSettings, webdav_host_key
@@ -271,14 +271,25 @@ def post_mcp_token_revoke(token_id: int, ctx: AppContext = Depends(get_ctx)):
 
 @router.get("/api/v1/settings/mcp/catalog", dependencies=[Depends(require_session)])
 async def mcp_catalog(ctx: AppContext = Depends(get_ctx)):
-    return {**await ctx.mcp_diagnostics(), "last_preview": ctx.last_preview}
+    from starlette.concurrency import run_in_threadpool
+
+    def observations():
+        with ctx.engine.connect() as conn:
+            return ctx.usage.snapshot(conn)
+
+    cfg = ctx.settings_store.snapshot()
+    rule = "credential_deadline"
+    reminders = {"monitor": bool(cfg.mcp.enabled and cfg.monitor.enabled and cfg.monitor.rules.get(rule)),
+                 "subscribed": cfg.notify.enabled and rule in cfg.notify.events}
+    return {**await ctx.mcp_diagnostics(), "last_preview": ctx.last_preview, "reminders": reminders,
+            "usage": await run_in_threadpool(observations)}
 
 
 @router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
 def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
     enabled = ctx.settings_store.snapshot().mcp.enabled
-    tokens = list_tokens(ctx.engine, limit=200, offset=0)
-    active_count = sum(1 for t in tokens if t["status"] == "active" and not t.get("expired"))
+    with ctx.engine.connect() as conn:
+        active_count = count_active_tokens(conn)
     endpoint = ctx.settings_store.snapshot().mcp.public_url or (ctx.current_origin() + "/mcp")
     return {
         "ok": True,

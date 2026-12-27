@@ -1,0 +1,82 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import {api,type ReportEnvelope} from '../api'
+import type {ReportKey} from '../recheck'
+import {fieldLabel} from '../sections'
+import {stamp} from '../time'
+const props=defineProps<{revision:ReportKey;busy:boolean}>()
+const emit=defineEmits<{draft:[raw:string];reset:[];working:[boolean]}>()
+type Source={id:string;data_date:string;provider:string;tool:string;status:string;acquired_at:string}
+type Row=Record<string,unknown>
+const report=ref<ReportEnvelope>(),loading=ref(false),error=ref('')
+const sections=['market_indices','sector_rankings','stock_daily','dragon_tiger_list','portfolio_snapshot']
+const section=ref('market_indices'),ids=ref<string[]>([]),numbers=ref<number[]>([]),reviewed=ref(false)
+const changes=ref<{row:number;fields:string[]}[]>([]),page=ref(0)
+const records=computed(()=>(report.value?.report[section.value]??[]) as Row[])
+const meta=computed(()=>report.value?.report.data_quality[section.value])
+const sources=computed(()=>(report.value?.report.data_sources as Source[]||[]).filter(s=>
+  meta.value?.source_ids?.includes(s.id)&&s.data_date===props.revision.trade_date&&s.status==='verified'))
+const labels:Record<string,string>={
+  evidence_review_required:'请核实来源及行号。',evidence_conflict:'已有来源或日期冲突，请改用完整修订稿。',
+  evidence_source_invalid:'来源日期、采集时间或核实状态不符。收盘来源须在当日 15:00 后取得。',
+  evidence_module_invalid:'模块尚未核实或来源重复，请先用完整修订稿核对。',repair_duplicate:'所选证据与原记录一致。',
+  base_version_mismatch:'已有新版，请重新复检。'
+}
+watch(section,()=>{ids.value=[];numbers.value=[];page.value=0})
+watch([section,ids,numbers],()=>{reviewed.value=false})
+watch([section,ids,numbers,reviewed],()=>{emit('reset');changes.value=[];error.value=''})
+async function load(){
+  const r=props.revision
+  loading.value=true
+  try{
+    const data=await api<ReportEnvelope>('/reports/'+r.trade_date+'?report_type='+r.report_type+'&version='+r.version)
+    if(data.version!==r.version||data.is_test||data.latest_version!==r.version)throw Error()
+    report.value=data
+    section.value=sections.find(s=>(data.report[s] as Row[])?.length)??sections[0]
+  }catch{error.value='无法取得最新正式稿，请重新复检。'}
+  finally{loading.value=false;emit('working',false)}
+}
+async function build(){
+  emit('working',true);loading.value=true;error.value='';emit('reset')
+  const {trade_date,report_type,version}=props.revision
+  try{
+    const draft=await api<{raw:string;changes:typeof changes.value}>('/report-repairs/evidence',{
+      trade_date,report_type,version,section:section.value,rows:numbers.value,source_ids:ids.value,reviewed:reviewed.value})
+    changes.value=draft.changes
+    emit('draft',draft.raw)
+  }catch(e){error.value=(e instanceof Error&&labels[e.message])||'无法生成修订稿，请核对后重试。'}
+  finally{loading.value=false;emit('working',false)}
+}
+</script>
+<template>
+  <details>
+    <summary>按原始来源补全行证据</summary>
+    <p>仅对照同日已核实来源补充日期、来源编号和行核实状态。不会填入价格、覆盖冲突来源或提升整个模块的状态。</p>
+    <fieldset :disabled="busy||loading">
+      <button v-if="!report" type="button" @click="load">读取此版来源与原始记录</button>
+      <template v-else>
+        <label>待核模块 <select v-model="section"><option v-for="s in sections" :key="s" :value="s">{{fieldLabel(s)}}</option></select></label>
+        <p v-if="!sources.length||!['partial','verified'].includes(meta?.status||'')">无可用模块来源，请用完整修订稿补充原始证据。</p>
+        <template v-else>
+          <label v-for="s in sources" :key="s.id" class="line"><input type="checkbox" v-model="ids" :value="s.id"> {{s.id}} · {{s.provider}} / {{s.tool}} · {{stamp(s.acquired_at)}} 北京时间</label>
+          <p>仅勾选上述来源直接支持的记录，同批应用相同来源。已选 {{numbers.length}} / 500 行</p>
+          <details v-for="(row,index) in records.slice(page*10,page*10+10)" :key="section+':'+(page*10+index)">
+            <summary><label><input type="checkbox" v-model="numbers" :value="page*10+index+1">第 {{page*10+index+1}} 行 · {{row.name||row.code||row.series_id||row.thscode||'查看原文'}}</label></summary>
+            <div v-for="(value,key) in row" :key="key">{{key}} · {{typeof value==='object'?JSON.stringify(value):String(value)}}</div>
+          </details>
+          <button type="button" :disabled="!page" @click="page--">上一组</button>
+          <button type="button" :disabled="(page+1)*10>=records.length" @click="page++">下一组</button>
+          <label class="line"><input type="checkbox" v-model="reviewed"> 我已逐行核对原始证据，确认交易日、来源和记录内容均属实。</label>
+          <button type="button" :disabled="!reviewed||!ids.length||!numbers.length||numbers.length>500" @click="build">生成修订稿并预检</button>
+        </template>
+      </template>
+    </fieldset>
+    <p v-if="error" role="alert">{{error}}</p>
+    <div v-if="changes.length">本次拟修改 {{changes.length}} 行，请在下方核对预检结果后再确认。
+      <div v-for="c in changes" :key="c.row">第 {{c.row}} 行 · {{c.fields.join('、')}}</div>
+    </div>
+  </details>
+</template>
+<style scoped>
+fieldset{border:0;padding:6px 0;min-width:0}details{margin:10px 0;overflow-wrap:anywhere}summary{cursor:pointer}.line{display:block;margin:8px 0}
+</style>

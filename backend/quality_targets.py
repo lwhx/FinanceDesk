@@ -1,4 +1,6 @@
 """Compare declared module coverage and usable market rows without rounding."""
+import re
+import unicodedata
 from typing import Annotated
 
 from pydantic import Field
@@ -25,10 +27,35 @@ def meets(usable, total, minimum):
     return minimum == 0 or (total > 0 and 100 * usable >= minimum * total)
 
 
-def coverage_targets(payload, modules, targets: Targets, *, stats=None, session=None):
+_PLACEHOLDERS = {"待补", "待补充", "待更新", "待填写", "待核实", "占位", "暂无", "暂无数据", "无数据", "无",
+                 "未提供", "未填写", "待生成", "空", "todo", "tbd", "pending", "na", "null", "none", "placeholder"}
+
+
+def substantive(text):
+    if not isinstance(text, str):
+        return False
+    stripped = re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text)).casefold()
+    return bool(stripped) and stripped not in _PLACEHOLDERS
+
+
+def has_content(value):
+    # Status, dates and references alone do not constitute a report.
+    if isinstance(value, dict):
+        return any(has_content(v) for k, v in value.items()
+                   if k not in {"is_test", "verification_status", "source_ids", "trade_date"})
+    if isinstance(value, list):
+        return any(has_content(v) for v in value)
+    return substantive(value) if isinstance(value, str) else value is not None and not isinstance(value, bool)
+
+
+def coverage_targets(payload, modules, targets: Targets, *, stats=None, session=None, strict=False):
     applicable = {k: v for k, v in modules.items() if v != "not_applicable"}
     missing = [k for k in applicable if not payload.get(k)]
     unverified = [k for k, v in applicable.items() if v != "verified"]
+    declared_empty = [k for k in applicable if modules[k] == "verified" and not has_content(payload.get(k))]
+    if strict:
+        missing = [k for k in applicable if not has_content(payload.get(k))]
+        unverified = [k for k in applicable if modules[k] != "verified" or k in missing]
     total = len(applicable)
 
     def metric(gaps, minimum):
@@ -39,7 +66,7 @@ def coverage_targets(payload, modules, targets: Targets, *, stats=None, session=
     complete = metric(missing, targets.min_completeness)
     verified = metric(unverified, targets.min_verified)
     result = {"completeness": complete, "verified": verified, "met": complete["met"] and verified["met"],
-              "verified_empty": [k for k in missing if modules[k] == "verified"]}
+              "verified_empty": declared_empty}
     rows = {}
     for key, minimum in (("market_indices", targets.min_indices), ("sector_rankings", targets.min_sectors),
                          ("closes", targets.min_closes)):

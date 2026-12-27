@@ -154,6 +154,34 @@ def read_portfolio(conn, query):
             "sync": summary(saved) if saved else None, "quantity_comparison": comparison}
 
 
+def reconcile(conn, day, version=None):
+    """Compare only known quantities from the same reporting day, never assume an absent book is flat."""
+    ledger = from_ledger(conn, day)
+    snapshot = latest(conn, day)
+    current = snapshot and snapshot["as_of"] == day
+    payload, report_version, saved_at = exact_report_record(conn, day, version)
+    opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
+    report = archive_quantities(payload, saved_at=saved_at) if opened == 1 and payload else None
+
+    def quantities(rows):
+        return {symbol(p): p["quantity"] for p in rows if p["quantity"]} if rows is not None else None
+
+    books = {"ledger": quantities(ledger),
+             "synced": quantities(saved_positions(snapshot)) if current else None,
+             "report": {m+c: n for (m, c), n in report.items() if n} if report is not None else None}
+    symbols = sorted(set().union(*(book or {} for book in books.values())))
+    rows = []
+    for key in symbols:
+        values = {k: b.get(key, 0) if b is not None else None for k, b in books.items()}
+        known = [n for n in values.values() if n is not None]
+        rows.append(dict(symbol=key, **values, state="different" if len(set(known)) > 1
+                         else "matched" if len(known) > 1 else "unknown"))
+    return dict(day=day, version=report_version, snapshot=summary(snapshot) if snapshot else None,
+                available={k: b is not None for k, b in books.items()}, rows=rows,
+                report_state="absent" if not payload else "calendar" if opened != 1
+                else "unverified" if report is None else "available")
+
+
 def changes(previous, proposed):
     old = {symbol(p): p for p in previous}
     new = {symbol(p): p for p in proposed}

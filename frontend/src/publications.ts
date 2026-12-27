@@ -488,3 +488,22 @@ export function automaticTrend(rows:Slot[]) {
   }
   return [...days.entries()].sort(([a],[b])=>a.localeCompare(b))
 }
+
+export function deliveryPath(data:PublicationData,id:MarketSession){
+  const plan=data.plans[id],active=plan.enabled&&(!plan.start_date||plan.start_date<=data.today)
+  const row=data.rows.find(r=>r.report_type===id)
+  const check=!!row?.monitor_enabled&&data.monitor_enabled!==false
+  const receipt=data.report_sessions.includes(id)
+  const evidence=data.diagnostics?.[id]
+  const source=!evidence?'待查询':evidence.mcp?'最近 MCP 归档 '+evidence.mcp.trade_date:
+    evidence.running||evidence.appointment_at?'存在站内预约':'暂无 MCP 归档或预约'
+  const next=!active&&(check||receipt)?'核对计划外的监控或订阅':
+    !active?'未进入计划':!row?'请刷新时段状态':
+    data.worker_running===false?'检查后台服务':
+    !check?'核对缺报规则':
+    evidence&&!evidence.mcp&&!evidence.running&&!evidence.appointment_at?'核对外部任务是否向本站投递':
+    !receipt?'仅归档，如需微信日报请订阅':
+    data.serverchan_state!=='configured'?'检查 Server酱 通道':
+    data.attempts_today>=data.daily_limit?'已达今日推送上限':'核对最新报告回执'
+  return {source,next,active,receipt,check}
+}

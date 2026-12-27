@@ -52,7 +52,7 @@ async function load(){
     const query=new URLSearchParams({market:props.stock.market,code:props.stock.code,limit:String(size.value),end_date:end.value})
     const data=await api<{items:Row[];conflicts:string[];volume_conflicts?:string[];latest_excluded?:QuoteExclusion|null}>('/market/chart?'+query)
     if(id!==seq)return
-    if(data.items.length)emit("range",{start:data.items[0].trade_date,end:end.value,symbol:props.stock.market+props.stock.code})
+    if(data.items.length)emit("range",{start:data.items[0].trade_date,end:data.items[data.items.length-1].trade_date,symbol:props.stock.market+props.stock.code})
     rows.value=data.items;conflicts.value=data.conflicts;volumeConflicts.value=data.volume_conflicts??[]
     latestExcluded.value=data.latest_excluded??null
   }catch{if(id===seq)error.value='日线加载失败，请检查日期。'}

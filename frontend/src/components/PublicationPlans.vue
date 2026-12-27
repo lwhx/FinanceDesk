@@ -7,7 +7,7 @@ import { stamp } from '../time'
 import PublicationWizard from './PublicationWizard.vue'
 import PublicationQuality from './PublicationQuality.vue'
 import { sessions, type MarketSession } from '../marketSessions'
-import {archiveQuality, gapBreakdown, plansDiffer, planPreset, planChanges, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
+import {deliveryPath,archiveQuality, gapBreakdown, plansDiffer, planPreset, planChanges, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
 
 const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
 const emit = defineEmits<{open:[day:string,version:number,session:MarketSession];saved:[];monitor:[];notifications:[]}>()
@@ -32,7 +32,7 @@ const issue = ref('')
 const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
 const summary = computed(()=>publicationChecks(props.data).map(s=>({
-  ...s, activity:props.data.diagnostics?.[s.id],
+  ...s, path:deliveryPath(props.data,s.id), activity:props.data.diagnostics?.[s.id],
   gaps:gapBreakdown(props.data.rows.filter(row=>row.report_type===s.id)),
 })))
 const capability = ref('正在核对本站工具目录…')
@@ -110,11 +110,13 @@ async function next() {
       <section v-for="s in summary" :key="s.id">
         <div class="bar">
           <strong>{{s.title}} · {{s.time}}（北京）</strong>
-          <span class="small" :class="s.issues.length?'attention':'muted'">{{s.issues.length?'待核对':s.planned?'本地配置齐全':'计划外'}}</span>
+          <span class="small" :class="s.issues.length?'attention':'muted'">{{s.issues.length?'待核对':s.planned?s.path.receipt?'本地配置齐全':'仅归档，未订阅':'计划外'}}</span>
         </div>
         <dl>
           <template v-if="data.timezone!=='Asia/Shanghai' && s.localPlan"><dt>预计投递（站点）</dt><dd>{{s.localPlan}}</dd></template>
           <dt>统计范围</dt><dd>{{s.scope}}</dd>
+          <dt>交付来源</dt><dd>{{s.path.source}}</dd>
+          <dt>建议操作</dt><dd>{{s.path.next}}</dd>
           <dt>报告推送</dt><dd>{{s.report}}</dd>
           <dt>缺报检查（站点）</dt><dd>{{s.check}}</dd>
           <dt>新告警推送</dt><dd>{{s.alert}}</dd>

@@ -7,7 +7,9 @@ import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
 import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Preview={at:number;actor:string;strict:boolean;session:string;test:boolean;success:boolean;code?:string}
-type Catalog={last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
+import ToolActivity from './ToolActivity.vue'
+import type {Usage} from '../accessCheck'
+type Catalog={reminders?:{monitor:boolean;subscribed:boolean};usage?:Record<string,Usage>;last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
 const catalog=ref<Catalog>(), selection=ref(0), busy=ref(false), failed=ref(false)
@@ -56,6 +58,14 @@ onMounted(load)
     </div>
     <n-alert v-if="failed" type="error">无法读取服务端目录，请确认前后端版本一致。</n-alert>
     <template v-if="catalog">
+      <p v-if="catalog?.reminders">凭据到期提醒 · {{catalog.reminders.monitor?'已开启 30、7、1 天检查':'检查未开启，请核对 MCP 和监控规则'}} · {{catalog.reminders.subscribed?'已订阅外发事件，实际送达需核对通道':'未启用外发或未订阅此事件'}}</p>
+      <details>
+        <summary>Bearer 实际调用与协议检查</summary>
+        <p class="muted">仅记录升级后的调用。目录读取和预检仅在当前进程保留，重启后显示最近持久化的调用。缺少参数只能说明本次未传入。</p>
+        <div v-for="t in tokens.filter(t=>!selection||t.id===selection)" :key="t.id">
+          <strong>{{t.name}} #{{t.id}}</strong><ToolActivity :usage="catalog?.usage?.['bearer:'+t.id]"/>
+        </div>
+      </details>
       <p>全部注册工具显示本站目录总数。可在此筛选独立 Bearer 令牌，或<a href="#oauth-tools">核对各项 OAuth 实际授权</a>。</p>
       <n-alert v-if="issues.length" type="warning">本站目录与本版不符，请检查运行版本。{{issues.join('、')}}</n-alert>
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
@@ -65,7 +75,7 @@ onMounted(load)
         <summary>对比客户端 publish_daily_report 投递参数</summary>
         <p>可粘贴客户端工具定义核对完整结构，也可在下方逐项核对名称。所有对比只在当前页面运行。请勿粘贴密钥、令牌或报告内容。</p>
         <label>客户端 inputSchema JSON
-          <textarea v-model="clientSchema" rows="4" maxlength="131072" autocomplete="off" spellcheck="false" placeholder="粘贴 publish_daily_report 的 inputSchema 或单个工具定义" />
+          <textarea v-model="clientSchema" rows="4" maxlength="131072" autocomplete="off" spellcheck="false" placeholder="粘贴 publish_daily_report 的 inputSchema、单个工具定义或 tools/list 结果" />
         </label>
         <n-alert v-if="clientSchema.trim()" :type="clientIssues.length?'warning':'success'" :show-icon="false">
           <p v-for="issue in clientIssues" :key="issue">{{issue}}</p>

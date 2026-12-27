@@ -158,3 +158,21 @@ export function repairRows(quality:ReportQuality) {
   }
   return [...grouped.values()].sort((a,b)=>a.section.localeCompare(b.section)||a.row-b.row)
 }
+
+export function repairTask(row:Finding) {
+  if(!row.quality)return {rank:0,hint:'无法解析，先核对备份和原稿'}
+  if(row.issues.some(s=>/conflict|invalid_source|source_missing/.test(s)))
+    return {rank:0,hint:'先查来源或冲突，勿直接覆盖'}
+  if(matchesCoverage(row,'coverage:zero',1))return {rank:0,hint:'行情全部不可用，请逐行查证来源和日期'}
+  if(row.issues.length||metrics.some(k=>{
+    const stat=metricCoverage(row,k)
+    return stat&&stat.total>stat.usable
+  }))return {rank:1,hint:'打开质量明细，核对警告和排除项'}
+  if(matchesCoverage(row,'coverage:empty',1))return {rank:2,hint:'核对无样本指标是否需要补录'}
+}
+export function rankRepairs(rows:Finding[]){
+  return rows.flatMap(row=>{
+    const task=repairTask(row)
+    return task?[{row,...task}]:[]
+  }).sort((a,b)=>a.rank-b.rank||b.row.trade_date.localeCompare(a.row.trade_date)||a.row.offset-b.row.offset)
+}
