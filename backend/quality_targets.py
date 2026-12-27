@@ -22,6 +22,11 @@ class Targets(StrictModel):
         return Targets(**{k: getattr(self, k) for k in Targets.model_fields})
 
 
+def template_targets(session):
+    return Targets(min_completeness=1, min_verified=1, min_indices=int(session != "pre_market"),
+                   min_sectors=int(session != "pre_market"), min_closes=int(session == "post_market"))
+
+
 def guarded_targets(session, values):
     required = ["min_completeness", "min_verified"]
     if session in ("intraday", "post_market"):

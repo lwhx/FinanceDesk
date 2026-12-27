@@ -1,3 +1,4 @@
+import {everAutomatic,latestAutomatic,capability,centerChannel,expectation} from './deliveryAudit.ts'
 import {sessions,type MarketSession} from './marketSessions.ts'
 import {gapKind,gapBreakdown,deliveryLabels,type PublicationData,type Slot} from './publications.ts'
 import type {Incident} from './monitor.ts'
@@ -6,13 +7,13 @@ const origins={mcp:'MCP',scheduled:'站内定时',manual:'手动',unknown:'来�
 export function traceSlot(row:Slot){
   const archived=!!row.version
   const origin=row.archive_source??'unknown'
-  const automatic=archived&&(origin==='mcp'||origin==='scheduled')
+  const automatic=latestAutomatic(row)
   const gap=gapKind(row)
   const task=gap==='unconfirmed'?'计划待核对':row.schedule?.status==='running'?'预约执行中':row.schedule?'已预约':
     row.schedule_failed?'有预约失败记录':row.migration_pending?'待迁移测试稿':
     row.state==='rejected'?'投递被拒':row.state==='test_only'?'仅测试稿':gap==='missing'?'超期未归档':'未见进行中预约'
   const receipt=row.delivery?.status??'unknown'
-  return {automatic,task,archive:archived?origins[origin]+' V'+row.version:'无正式稿',
+  return {automatic,ever:everAutomatic(row),task,archive:archived?origins[origin]+' V'+row.version:'无正式稿',
     receipt:archived?deliveryLabels[receipt]??'回执未知':'—',accepted:archived&&receipt==='accepted',
     prior:row.delivery_history?.some(e=>e.status==='accepted'&&e.version!==row.version)??false}
 }
@@ -29,7 +30,8 @@ export function reconcile(data:PublicationData,id:MarketSession){
   const push=!subscribed?'未订阅':data.serverchan_state!=='configured'?'通道待检查':
     !latest?'等待正式稿':latest.accepted?'最新版本平台已受理':
     latest.prior?'仅见其他版本已受理，当前版待核对':(latest.version??0)>1&&!data.report_updates?'当前仅订阅首版，请核对修订记录':'最新版 · '+latest.receipt
-  return {items,latest,push,subscribed,archived:archives.length,automatic:archives.filter(i=>i.automatic).length,
+  return {items,latest,push,subscribed,ever:archives.filter(i=>i.ever).length,
+    ability:capability(centerChannel(data),id),scope:data.plans?.[id]?expectation(data,id).label:'计划待核对',archived:archives.length,automatic:archives.filter(i=>i.automatic).length,
     overdue:gaps.missing,unconfirmed:gaps.unconfirmed,accepted:archives.filter(i=>i.accepted).length}
 }
 export function businessRows(data:PublicationData){

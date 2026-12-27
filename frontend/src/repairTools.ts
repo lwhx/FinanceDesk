@@ -3,8 +3,11 @@ import type {ReportKey} from './recheck'
 type Source={symbols?:string[];security_type?:string;price_basis?:string;id:string;provider:string;tool:string;acquired_at:string;data_date:string;status:string}
 type Row=Record<string,unknown>
 // Keep in sync with backend/source_match.py. The server repeats all checks.
+const dragon=/dragon_?(?:and_?)?tiger|long_?hu_?bang|(?:^|_)lhb(?:_|$)|龙虎榜/i
+const toolName=(s:Source)=>s.tool.replace(/[-.\s]+/g,'_')
 export function purpose(s:Source){
-  const tool=s.tool
+  const tool=toolName(s)
+  if(dragon.test(tool)||/margin_?(?:trad|financ|lend|balance)|securities_?lending|financing_?(?:and_?)?(?:securities|balance)|asset_?(?:allocation|composition|distribution)|fund_?(?:allocation|holdings)|融资融券|两融|融资余额|融券余额|资产配置/i.test(tool))return 'other'
   if(/special_data|backtest|constituents?|catalog|valuations?|managers?|profile|ipo_|diagnostics|tickers?|quota_|offerings?|fund_(?:portfolio|holders|indicators|performance|companies)|龙虎榜|持有人|基金经理|成分股|涨停池|估值|研判|交易日历/i.test(tool))return 'other'
   if(s.price_basis==='nav'||/news|announc|disclos|notices?|bulletin|filings?|calendar|research|reports?|financial|fundamental|balance_sheet|income_statement|cash_flow|earnings|dividend|headlines?|flash|opinion|sentiment|corporate_action|fund_flow|money_flow|新闻|资讯|公告|披露|快讯|日历|财务|财报|研报|业绩|分红|资金流|舆情|(^|[^a-z])nav([^a-z]|$)|net_asset_value|净值/i.test(tool))return 'other'
   if(/portfolio|holdings?|positions?|ledger|持仓|账本/i.test(tool))return 'position'
@@ -20,6 +23,7 @@ export const purposeLabel = {
   quote:'通用行情',legacy:'用途待核实'
 }
 export function sourceFits(section:string,row:Row,s:Source){
+  if(section==='dragon_tiger_list')return dragon.test(toolName(s))&&!/news|announc|新闻|公告/i.test(s.tool)||purpose(s)==='legacy'
   if(!['market_indices','sector_rankings','stock_daily','portfolio_snapshot'].includes(section))return true
   const symbol=String(row.market??'')+String(row.code??'')
   if(s.symbols&&!s.symbols.includes(symbol))return false
@@ -34,7 +38,7 @@ export function sourceFits(section:string,row:Row,s:Source){
 }
 function explanation(section:string,row:Row,s:Source){
   if(['stock_daily','portfolio_snapshot'].includes(section)&&row.code&&!s.symbols)return '代码范围未声明，请人工核实'
-  if(section==='dragon_tiger_list')return /dragon|tiger|龙虎榜/i.test(s.tool)?'工具类型相符':'仅日期和模块相符'
+  if(section==='dragon_tiger_list')return dragon.test(toolName(s))?'工具类型相符':'仅日期和模块相符'
   if(purpose(s)==='legacy'||section==='portfolio_snapshot'&&purpose(s)!=='position')return '仅日期和模块相符'
   return '工具类型相符'
 }
@@ -95,10 +99,11 @@ export function groupedRows(groups:{id:string;lines:number[]}[]){
   return groups.flatMap(g=>g.lines.map(n=>({n,id:g.id}))).sort((a,b)=>a.n-b.n)
 }
 
-export type EvidenceIdentity=Omit<ReportKey,'version'>&{version:number|null;is_test?:boolean;preview?:boolean}
+export type EvidenceIdentity=Omit<ReportKey,'version'>&{version:number|null;is_test?:boolean;preview?:boolean;base_version?:number}
 export function exportIdentity(id:EvidenceIdentity){
   const {trade_date,report_type,version}=id
-  const report=[trade_date,report_type,version==null?'unversioned':'v'+version,
+  const revision=id.base_version==null?{}:{base_version:id.base_version,projected_version:id.base_version+1}
+  const report=[trade_date,report_type,version==null?(id.base_version?'from-v'+id.base_version:'unversioned'):'v'+version,
     id.is_test&&'test',id.preview&&'preview'].filter(Boolean).join('-')
-  return {report,trade_date,report_type,version,is_test:!!id.is_test,preview:!!id.preview}
+  return {report,trade_date,report_type,version,...revision,is_test:!!id.is_test,preview:!!id.preview}
 }

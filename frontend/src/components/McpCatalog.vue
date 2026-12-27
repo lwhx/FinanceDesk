@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
-import { catalogDiff, diagnoseSchema, handshake } from '../clientSchema'
+import { catalogDiff, clientUpgrade, handshake } from '../clientSchema'
 import { stamp } from '../time'
 import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
@@ -29,9 +29,11 @@ const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'
 const initResult=ref('')
 const clientSchema=ref('')
 const clientList=computed(()=>catalogDiff(clientSchema.value,visible.value.map(t=>t.name)))
-const clientIssues=computed(()=>diagnoseSchema(clientSchema.value))
+
 const input=ref(''), fields=ref(''), types=ref('')
 const schema=computed(()=>catalog.value?.publication_schema)
+const upgrade=computed(()=>clientUpgrade(input.value,fields.value,types.value,clientSchema.value,catalog.value?.version??'',initResult.value))
+const clientIssues=computed(()=>upgrade.value.issues)
 const comparison=computed(()=>comparePublication(schema.value, fields.value, types.value))
 const comparisons=computed(()=>[
   {name:'report 子字段',diff:comparison.value?.nested},
@@ -42,6 +44,7 @@ const issues=computed(()=>[...catalogIssues(catalog.value?.tools),...publication
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 const nameMismatch=computed(()=>[differences.value,...comparisons.value.map(d=>d.diff)]
   .some(d=>d&&(d.invalid||d.missing.length||d.extra.length)))
+const blocked=computed(()=>!!(nameMismatch.value||upgrade.value.blocked||issues.value.length))
 async function load(){
   busy.value=true;failed.value=false
   try{
@@ -94,18 +97,28 @@ onMounted(load)
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
       <p v-else-if="!issues.length">已核对 {{schema?.fields.length}} 个报告子字段、嵌套类型和必填标记。投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
-      <n-alert v-if="publish" :type="nameMismatch||clientIssues.length||issues.length?'warning':'info'" :show-icon="false">
+      <n-alert v-if="publish" :type="blocked?'warning':'info'" :show-icon="false">
         <strong>投递协议综合诊断</strong>
+        <p v-if="blocked" role="alert">暂停客户端归档与试投，保留聊天交付。先核对以下差异。</p>
+        <p v-for="note in upgrade.notes" :key="note">{{note}}</p>
         <p>站点目录{{issues.length?'待核对':'正常'}} · {{selection?'选中令牌可投递':'请单独核对授权'}} · 客户端定义{{nameMismatch?'已填写的参数名有差异':!clientSchema.trim()?'待提供':clientIssues.length?'存在差异':'与本站一致'}}</p>
         <details><summary>核对 MCP 握手版本与客户端缓存</summary>
           <label>粘贴脱敏的 initialize 结果（仅本地解析，请勿粘贴密钥或请求头）
             <textarea v-model="initResult" rows="2" maxlength="32768" autocomplete="off" spellcheck="false"/>
           </label>
           <p role="status">{{handshake(initResult,catalog.version)||'待提供握手信息'}} · 站点 {{catalog.version}}</p>
-          <p>{{!clientSchema.trim()?'请继续对比下方投递参数':nameMismatch||clientIssues.length||issues.length?'协议存在差异，请刷新工具后再核对':'参数匹配，可进行只读预检'}}</p>
+          <p>{{!clientSchema.trim()?'请继续对比下方投递参数':blocked?'协议存在差异，请刷新工具后再核对':'参数匹配，可进行只读预检'}}</p>
         </details>
         <p v-if="selection">{{protocolHint(catalog?.usage?.['bearer:'+selection])}}</p>
-        <span>先核对权限，再刷新客户端目录、粘贴最新定义并执行严格预检。此处不会触发实际投递。</span>
+        <details :open="blocked">
+          <summary>ChatGPT 连接升级向导</summary>
+          <ol>
+            <li>仅有一个工具时，先<a href="#oauth-tools">对照实际授权</a>。只选投递权限时返回一个工具符合预期。需要新增权限时保留原连接，在 ChatGPT 重新授权。自动续期不会扩权。</li>
+            <li>核对连接域名和 /mcp 路径，刷新客户端工具列表。若仍只有 report 参数或 daily_market 时段，请核对桥接版本，重新连接后再比较参数。重读本站目录不会清除客户端缓存。</li>
+            <li>在下方粘贴脱敏的工具定义或逐项核对名称。确认全部参数后，用同一授权按模板严格预检，显式填写 dry_run=true 和 is_test，不得通过正式提交测试。</li>
+            <li>等待下一次获授权的正常投递，核对回执和入库质量，再考虑开启正式投递保护。此向导不修改授权或任务。</li>
+          </ol>
+        </details>
       </n-alert>
       <details v-if="publish">
         <summary>对比客户端 publish_daily_report 投递参数</summary>
@@ -122,6 +135,7 @@ onMounted(load)
         <label>只粘贴客户端列出的顶层参数名，以逗号、顿号或空格分隔。不要输入令牌或报告。仅在此页面比较，不上传、不保存。
           <textarea v-model="input" maxlength="1024" rows="2" autocomplete="off" spellcheck="false" placeholder="例如 report, dry_run" />
         </label>
+        <p v-if="blocked" role="status">检测到协议差异，勿直接试投。<a href="#contract-review">查看升级步骤</a></p>
         <p v-if="differences?.invalid">格式无法识别，请只填写参数名。</p>
         <template v-else-if="differences">
           <p v-if="differences.missing.length">客户端缺少 {{differences.missing.join('、')}}。可能仍使用旧版目录。先核对服务地址并刷新工具列表，缺少预检参数时请先在网页预检，勿直接正式试投。</p>

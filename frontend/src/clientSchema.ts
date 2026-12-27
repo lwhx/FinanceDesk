@@ -98,8 +98,8 @@ export function diagnoseSchema(input:string) {
 }
 
 // An initialize result identifies server software, not the cached tool contract.
-export function handshake(raw:string,site:string){
-  if(!raw.trim())return ''
+function handshakeCheck(raw:string,site:string){
+  if(!raw.trim())return {label:'',mismatch:false}
   try{
     if(raw.length>32768)throw Error()
     const data=JSON.parse(raw)
@@ -107,8 +107,12 @@ export function handshake(raw:string,site:string){
     if(typeof p!=='string'||!/^\d{4}-\d\d-\d\d$/.test(p)||typeof s?.version!=='string'||
        !/^v?\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(s.version))throw Error()
     const v=s.version.replace(/^v/,'')
-    return 'MCP 协议 '+p+' · 握手版本 '+v+' · '+(v===site?'与站点版本一致，仍需核对工具定义':'与站点版本不同，请检查连接地址、桥接服务和缓存')
-  }catch{return '无法核对版本，请提供含 protocolVersion 和 serverInfo.version 的 initialize 结果。'}
+    return {mismatch:v!==site,label:'MCP 协议 '+p+' · 握手版本 '+v+' · '+(v===site?'与站点版本一致，仍需核对工具定义':'与站点版本不同，请检查连接地址、桥接服务和缓存')}
+  }catch{return {mismatch:true,label:'无法核对版本，请提供含 protocolVersion 和 serverInfo.version 的 initialize 结果。'}}
+}
+
+export function handshake(raw:string,site:string){
+  return handshakeCheck(raw,site).label
 }
 
 // A single inputSchema carries no information about other tool grants.
@@ -128,4 +132,23 @@ export function catalogDiff(input:string,names:string[]){
     return '目录匹配 '+seen.size+' / '+names.length+' 个，重复、未知或不在所选范围 '+(value.length-seen.size)+' 个。'+
       (missing.length?'缺少 '+missing.join('、')+'。请先核对授权范围。':'')
   }catch{return ''}
+}
+
+// Summarise only known capability gaps. An observed grant, a pasted schema and
+// the server's own catalog are independent; none proves the other two.
+export function clientUpgrade(input:string,fields:string,types:string,raw:string,site:string,init:string){
+  const names=(s:string)=>new Set(s.trim().split(/[，,、\s]+/).filter(Boolean))
+  const args=names(input),keys=names(fields),sessions=names(types)
+  const notes:string[]=[]
+  const issues=diagnoseSchema(raw)
+  if(args.size===1&&args.has('report'))notes.push('客户端仅有 report，缺少预检开关、严格模式和五项质量目标。')
+  else if(args.size){
+    const missing=Object.keys(expected.properties).filter(k=>!args.has(k))
+    if(missing.length)notes.push('顶层参数缺少 '+missing.join('、')+'。')
+  }
+  if(keys.size&&!keys.has('is_test'))notes.push('缺少 report.is_test，无法安全区分测试稿。')
+  if(sessions.size===1&&sessions.has('daily_market'))notes.push('仅支持 daily_market，无法选择三个明确时段。')
+  if(issues.length)notes.push(issues[0])
+  if(handshakeCheck(init,site).mismatch)notes.push('未确认当前握手属于本站版本，请核对网关地址和独立桥接服务。')
+  return {notes,issues,blocked:notes.length>0}
 }

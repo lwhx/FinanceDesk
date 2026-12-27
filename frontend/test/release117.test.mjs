@@ -15,8 +15,10 @@ test('an old cached client cannot pass joint acceptance after an incomplete subm
   const preview={time:12,tool:name,ok:true,scopes,strict:true,thresholds:true,preview:true,missing:[]}
   const check=(publication,unexpected=0)=>jointReview({scopes,last_access_scopes:scopes,last_access_expires:25,
     refresh_expires:50,usage:{discovery:{time:11,scopes,ok:true,count:1,unexpected},preflight:preview,publication}},scopes,tools,20)
-  assert.ok(check(preview).complete)
-  assert.ok(!check(preview,1).complete)
+  assert.ok(check(preview).prepared)
+  assert.ok(!check(preview).complete)
+  assert.ok(!check(preview,1).prepared)
+  assert.ok(!check({...preview,time:14,preview:false,missing:['dry_run']}).prepared)
   assert.ok(!check({...preview,time:14,preview:false,missing:['dry_run']}).complete)
 })
 

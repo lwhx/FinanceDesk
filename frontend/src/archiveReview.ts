@@ -1,8 +1,10 @@
-import {gapKind,type Slot,type PublicationData,type ArchiveMetric} from './publications.ts'
+import {everAutomatic,latestAutomatic,expectation} from './deliveryAudit.ts'
+import {gapKind,type Slot,type PublicationData} from './publications.ts'
 import {sessions} from './marketSessions.ts'
 import type {ReportKey} from './recheck.ts'
 
-export type Verdict={met:boolean;warnings:number;exclusions:number;empty:number;verified:number;failed:ArchiveMetric[];zero_usable:ArchiveMetric[]}
+export type {TemplateVerdict as Verdict} from './api'
+import type {TemplateVerdict as Verdict} from './api'
 export type Batch={items:(ReportKey & {quality:Verdict|null})[];snapshot:string;more:boolean}
 export type Reviews=Map<string,Verdict|null>
 export const slotId=(r:Pick<Slot,'trade_date'|'report_type'|'version'>)=>[r.trade_date,r.report_type,r.version].join('/')
@@ -39,6 +41,7 @@ export function qualityNote(q:Verdict|null){
   if(!q)return '无法解析，先检查归档原文'
   const reasons=[
     ...q.failed.map(k=>labels[k]+(q.zero_usable.includes(k)?'无可用记录':'未达标')),
+    q.evidence_missing&&'行级证据缺 '+q.evidence_missing+' 项'+(q.inherited_rows?'（涉及 '+q.inherited_rows+' 行继承模块依据）':''),
     !q.verified&&'无已核实有效模块',q.empty&&q.empty+' 个空模块',
     q.warnings&&q.warnings+' 项警告',q.exclusions&&q.exclusions+' 组排除项',
   ].filter(Boolean)
@@ -68,21 +71,22 @@ export function alertAudit(d:PublicationData){
     const unconfirmed=active.filter(r=>gapKind(r)==='unconfirmed')
     const gaps=rows.filter(r=>gapKind(r)==='missing')
     const missing=gaps.filter(r=>r.missing_alert).length
-    const automatic=rows.filter(r=>r.version&&(r.archive_source==='mcp'||r.archive_source==='scheduled')).length
+    const automatic=rows.filter(everAutomatic).length
+    const latest=rows.filter(latestAutomatic).length
     const monitored=!!rows[0]?.monitor_enabled
-    const plan=d.plans[s.id]
-    const planned=plan.enabled&&(!plan.start_date||plan.start_date<=d.today)
+    const scope=expectation(d,s.id)
+    const planned=scope.required
     const other=active.length-missing-unconfirmed.length
     const appointment=rows.some(r=>r.schedule)
     const advice=[
-      !planned&&monitored&&'当前计划外仍监控，核对检查规则',
+      !planned&&monitored&&(d.plans_revision==='initial'?'监控已开启，请确认交付方式和实际起始日':'当前计划外仍监控，核对检查规则'),
       unconfirmed.length>0&&'有告警尚未确认计划，请先核对交付时段与起始日',
       other>0&&'另有 '+other+' 组告警，请核对范围和最新恢复状态',
       planned&&!monitored&&'当前计划内未监控，核对截止时间与规则',
-      planned&&monitored&&!automatic&&!appointment&&'本期无自动入库或有效预约，请核对外部任务',
+      planned&&monitored&&!automatic&&!appointment&&gaps.length>0&&'本期无自动入库或有效预约，请核对外部任务',
       gaps.length>missing&&'部分缺报无活动告警，请核对监控窗口',
     ].filter(Boolean).join('。')
-    return {...s,automatic,missing,planned,monitored,advice,alerts:active.length,
+    return {...s,automatic,latest,scope:scope.label,missing,planned,monitored,advice,alerts:active.length,
       days:active.map(r=>r.trade_date),unconfirmed:unconfirmed.length}
   })
 }

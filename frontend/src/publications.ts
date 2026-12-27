@@ -1,3 +1,4 @@
+import {everAutomatic} from './deliveryAudit.ts'
 import type { ReportQuality } from './api'
 import { sessions, type MarketSession } from './marketSessions.ts'
 
@@ -34,6 +35,7 @@ type Coverage = { total:number; usable:number; minimum:number; met:boolean; reas
 export type ArchiveMetric = 'market_indices'|'sector_rankings'|'closes'
 export type ArchiveCheck = {
   met:boolean; warnings:number; exclusions:number; empty:number
+  evidence_missing?:number; inherited_rows?:number
   rows:Record<ArchiveMetric,Coverage>
   details?:ReportQuality['exclusions']
   zero_usable?:ArchiveMetric[]
@@ -182,6 +184,7 @@ export function archiveQuality(check:ArchiveCheck|null) {
   })
   if (check.warnings) metrics.push(check.warnings+' 项警告')
   if (check.exclusions) metrics.push(check.exclusions+' 组排除项')
+  if (check.evidence_missing) metrics.push('行级证据缺 '+check.evidence_missing+' 项'+(check.inherited_rows?'（涉及 '+check.inherited_rows+' 行继承模块依据）':''))
   if (check.empty) metrics.push(check.empty+' 个适用模块为空')
   return [check.met?'模板门槛达标':'未达模板门槛',...metrics].join(' · ')
 }
@@ -492,7 +495,7 @@ export function automaticTrend(rows:Slot[]) {
     const day=days.get(slot.trade_date)??{total:0,success:0,manual:0}
     day.total++
     if(slot.version){
-      if(slot.submission?.automated_archive)day.success++
+      if(everAutomatic(slot))day.success++
       else day.manual++
     }
     days.set(slot.trade_date,day)

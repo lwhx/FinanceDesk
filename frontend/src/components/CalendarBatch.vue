@@ -7,7 +7,21 @@ import { calendarDraft, explicitSessions, combineCalendar, monthCoverage } from 
 import {stamp} from '../time'
 import {calendarAudit, credible, evidenceState, type CalendarRange as Range, type Evidence} from '../calendarAudit'
 function traceable(s:Evidence){return evidenceState(s)==='recorded'}
-type Summary = {sources_added?:number;calendar_added:number;calendar_conflicts:string[];confirmation:string}
+type Trace={provider:string;tool:string;acquired_at:string}
+type Previous=Trace & {trade_date:string}
+type Revision={at:string;before:Previous[];after:Trace}
+const correcting=ref(false),history=ref<Revision[]>(),auditError=ref(false)
+let historyId=0
+async function loadHistory(){
+  const request=++historyId
+  auditError.value=false
+  history.value=undefined
+  try{
+    const result=await api<{entries:Revision[]}>('/market/calendar/corrections')
+    if(request===historyId)history.value=result.entries
+  }catch{if(request===historyId)auditError.value=true}
+}
+type Summary = {corrections?:Previous[];sources_added?:number;calendar_added:number;calendar_conflicts:string[];confirmation:string|null}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
 const emit = defineEmits<{changed:[]}>()
 const rangeError=ref(false)
@@ -30,17 +44,19 @@ function importDraft(){
 }
 const preview=ref<{batch:Batch;result:Summary}>()
 watch(mcp,()=>{preview.value=undefined;verified.value=false},{flush:'sync'})
-watch(provenance,()=>{preview.value=undefined;verified.value=false;notice.value=""},{flush:"sync"})
+watch(provenance,()=>{correcting.value=false},{flush:'sync'})
+watch([provenance,correcting],()=>{preview.value=undefined;verified.value=false;notice.value=""},{flush:"sync"})
 watch([source,acquired,text,tool,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
 const currentYear=Number(beijingToday().slice(0,4))
 const props=defineProps<{initialYear?:number}>()
 const year=ref(props.initialYear??0)
-const years=computed(()=>[...new Set([currentYear-1,currentYear,currentYear+1,2027,props.initialYear??0])].filter(x=>x>0).sort())
+const years=computed(()=>[...new Set([currentYear-1,currentYear,currentYear+1,props.initialYear??0])].filter(x=>x>0).sort())
 const audit=computed(()=>listing.value?calendarAudit(listing.value):[])
 const batchPanel=ref<HTMLDetailsElement>()
-function prepare(evidence:boolean){
+function prepare(evidence:boolean,correct=false){
   if(!batchPanel.value||busy.value||!listing.value)return
   provenance.value=evidence
+  correcting.value=correct
   verified.value=false
   preview.value=undefined
   batchPanel.value.open=true
@@ -100,14 +116,15 @@ async function submit(save:boolean) {
   if(busy.value || !verified.value) return
   busy.value=true; error.value='';notice.value=''
   try {
-    const url=provenance.value?'/market/calendar/evidence':'/market/calendar/sync'
+    const url=provenance.value?'/market/calendar/evidence'+(correcting.value?'?correct_invalid=true':''):'/market/calendar/sync'
     if(save){
       const p=preview.value
       if(!p?.result.confirmation)return
       const result=await api<Summary>(url,{...p.batch,dry_run:false,confirmation:p.result.confirmation})
       preview.value=undefined
       verified.value=false
-      notice.value=provenance.value?'已补录 '+result.sources_added+' 天来源，开休市记录未变。':'已补入 '+result.calendar_added+' 天。已有日历保持不变。'
+      if(correcting.value)void loadHistory()
+      notice.value=correcting.value?'已订正 '+result.corrections?.length+' 天异常来源，开休市记录未变。':provenance.value?'已补录 '+result.sources_added+' 天来源，开休市记录未变。':'已补入 '+result.calendar_added+' 天。已有日历保持不变。'
       emit('changed')
       await refresh()
       notice.value+=listing.value?' 刷新后仍缺 '+listing.value.missing.length+' 天。':' 尚未核实剩余缺口。'
@@ -117,6 +134,7 @@ async function submit(save:boolean) {
       if(!credible(source.value)||!credible(tool.value))throw Error('请填写可核实的来源及工具名称。')
       const batch:Batch={provider:source.value.trim(),tool:tool.value.trim(),status:'verified',
         acquired_at:imported.value?.acquired_at??(acquired.value+(acquired.value.length===16?':00':'')+'+08:00'),sessions:explicitSessions(text.value)}
+      if(correcting.value&&batch.sessions.length>90)throw Error('订正异常来源每次最多 90 天。')
       if(imported.value&&(!listing.value||batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
         throw Error('已切换查询范围，请重新导入日历。')
       if(year.value===-1 && (!listing.value || batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
@@ -163,6 +181,8 @@ onMounted(refresh)
         <details v-if="a.invalid.length"><summary>已有来源待复核 · 不自动覆盖</summary>
           <p>提供方、工具或采集时间无效。请对照原公告检查以下日期。</p>
           <p>{{a.invalid.map(s=>s.trade_date).join('、')}}</p>
+          <n-button size="tiny" @click="template(a.year,a.invalid)">下载异常日期</n-button>
+          <n-button size="tiny" :disabled="busy" @click="prepare(true,true)">订正异常来源</n-button>
         </details>
       </div>
       <details :open="year===-1">
@@ -196,6 +216,16 @@ onMounted(refresh)
       <div class="table-tools"><n-button v-for="month in months" :key="month" size="small" @click="template(month)">{{month}} · {{listing.missing.filter(d=>d.startsWith(month)).length}} 天</n-button></div>
     </details>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
+    <details @toggle="($event.target as HTMLDetailsElement).open && loadHistory()">
+      <summary>异常来源修订记录 · 最近 20 批</summary>
+      <p v-if="auditError">修订记录读取失败，请重新展开。</p>
+      <p v-else-if="history?.length===0">尚无订正记录</p>
+      <details v-for="r in history" :key="r.at">
+        <summary>{{stamp(r.at)}} · 订正 {{r.before.length}} 天 · {{r.after.provider}} / {{r.after.tool}}</summary>
+        <p>新采集时间 {{stamp(r.after.acquired_at)}} · 开休市状态未变</p>
+        <p v-for="old in r.before" :key="old.trade_date">{{old.trade_date}} 原来源 {{old.provider}} / {{old.tool}} · {{old.acquired_at}}</p>
+      </details>
+    </details>
     <details ref="batchPanel">
       <summary>批量补入开休市日期</summary>
       <p>每行填写日期及开市或休市，支持粘贴表格的两列。未列出的日期保持原状，每次最多 732 天。</p>
@@ -216,20 +246,26 @@ onMounted(refresh)
         <label>批量导入同来源两列 CSV（无表头，第二列填开市或休市）<input type="file" multiple accept=".csv,.txt" @change="readFile"></label>
         <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
         <label><input type="checkbox" v-model="provenance" :disabled="busy"> 仅为已有日历补录来源</label>
-        <p v-if="provenance">请独立核对公告并逐日填写。已留来源的日期跳过，缺少日期或状态不符会阻止整批提交。不新增日期，不覆盖原记录。</p>
+        <label v-if="provenance"><input type="checkbox" v-model="correcting"> 仅订正已有的异常来源（最多 90 天）</label>
+        <p v-if="correcting">逐行核对公告，保留修订前后记录。包含未知日期、开休市冲突、无来源或来源有效的日期时整批停止。</p>
+        <p v-else-if="provenance">请独立核对公告并逐日填写。已留来源的日期跳过，缺少日期或状态不符会阻止整批提交。不新增日期，不覆盖原记录。</p>
         <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
       </fieldset>
       <n-button size="small" :disabled="!!mcp.trim()||!verified||busy" @click="submit(false)">预览日历变更</n-button>
       <div v-if="preview">
-        <p>提交清单 · 开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天 · 休市 {{preview.batch.sessions.filter(s=>!s.is_open).length}} 天 · 已有相同记录 {{preview.batch.sessions.length-preview.result.calendar_added-preview.result.calendar_conflicts.length}} 天</p>
+        <template v-if="correcting">
+          <p>拟订正 {{preview.result.corrections?.length}} 天，开休市状态不变。新来源 {{preview.batch.provider}} / {{preview.batch.tool}} · {{stamp(preview.batch.acquired_at)}}</p>
+          <p v-for="old in preview.result.corrections" :key="old.trade_date">{{old.trade_date}} 原来源 {{old.provider}} / {{old.tool}} · {{old.acquired_at}}</p>
+        </template>
+        <p v-else>提交清单 · 开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天 · 休市 {{preview.batch.sessions.filter(s=>!s.is_open).length}} 天 · 已有相同记录 {{preview.batch.sessions.length-preview.result.calendar_added-preview.result.calendar_conflicts.length}} 天</p>
         <p v-if="listing">当前范围仍有 {{outstanding.length}} 天未覆盖，空缺继续保持未知。</p>
         <details><summary>逐日核对本批全部开休市状态</summary>
           <div v-for="day in preview.batch.sessions" :key="day.trade_date">{{day.trade_date}} · {{day.is_open?'开市':'休市'}}</div>
         </details>
-        <p v-if="provenance">拟补录来源 {{preview.result.sources_added}} 天 · 不修改开休市记录</p>
-        <p v-else>已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
-        <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">{{provenance?'以下日期不存在或开休市冲突，请重新核对':'冲突日期保留本站记录'}} {{preview.result.calendar_conflicts.join('、')}}</n-alert>
-        <n-button type="primary" size="small" :disabled="busy||!preview.result.confirmation||!(preview.result.calendar_added||preview.result.sources_added)" @click="submit(true)">{{provenance?'确认补录来源':'确认补入日历'}}</n-button>
+        <p v-if="provenance&&!correcting">拟补录来源 {{preview.result.sources_added}} 天 · 不修改开休市记录</p>
+        <p v-else-if="!correcting">已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
+        <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">{{correcting?'以下日期不符合异常来源订正条件':provenance?'以下日期不存在或开休市冲突，请重新核对':'冲突日期保留本站记录'}} {{preview.result.calendar_conflicts.join('、')}}</n-alert>
+        <n-button type="primary" size="small" :disabled="busy||!preview.result.confirmation||!(preview.result.calendar_added||preview.result.sources_added||preview.result.corrections?.length)" @click="submit(true)">{{correcting?'确认订正来源':provenance?'确认补录来源':'确认补入日历'}}</n-button>
       </div>
     </details>
     <n-alert v-if="notice" type="success">{{notice}}</n-alert>

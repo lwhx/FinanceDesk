@@ -4,11 +4,11 @@ import json
 from datetime import date
 from itertools import zip_longest
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from .crypto import ConfigCrypto, CryptoError
 from .portfolio import LedgerError
-from .quality_targets import Targets
+from .quality_targets import Targets, template_targets
 from .report_quality import assess
 from .report_spaces import session_name, test_marker
 from .schemas import DailyReport, ReportType, SECTION_NAMES
@@ -19,6 +19,14 @@ class RepairDraft(Targets):
     report_type: ReportType
     version: int = Field(strict=True, ge=1)
     report: DailyReport
+    require_clean: StrictBool = False
+
+    def thresholds(self):
+        requested = super().thresholds()
+        if not self.require_clean:
+            return requested
+        floor = template_targets(session_name(self.report_type))
+        return Targets(**{k: max(getattr(requested, k), getattr(floor, k)) for k in Targets.model_fields})
 
 
 class RepairConfirmation(RepairDraft):
@@ -75,15 +83,16 @@ class RepairCheck:
         if (body.trade_date != body.report.trade_date or body.version != body.report.base_version
                 or session_name(body.report_type) != session_name(body.report.report_type)):
             raise LedgerError("repair_target_mismatch", 422)
+        self.require_clean = body.require_clean
         self.crypto = crypto
         self.confirmation = body.confirmation if isinstance(body, RepairConfirmation) else None
 
     def check(self, previous, payload, quality, dry_run, *, conn, saved_at):
         # Called inside the archive transaction. A different draft, base, target or
         # changed quality result (e.g. a new conflicting quote) needs a new preview.
-        prior = assess(previous, conn, saved_at=saved_at)
+        prior = assess(previous, conn, saved_at=saved_at, strict=self.require_clean)
         baseline = {key: prior["statistics"][key] for key in quality["targets"]["rows"]}
-        snapshot = json.dumps([previous, payload, quality, baseline], sort_keys=True, separators=(",", ":"))
+        snapshot = json.dumps([previous, payload, quality, baseline, self.require_clean], sort_keys=True, separators=(",", ":"))
         fingerprint = hashlib.sha256(snapshot.encode()).hexdigest()
         if dry_run:
             return {"confirmation": self.crypto.encrypt("report-repair", fingerprint),

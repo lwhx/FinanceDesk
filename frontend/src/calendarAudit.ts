@@ -4,7 +4,7 @@ export type Evidence={trade_date:string;is_open:number;provider:string|null;tool
 export type CalendarRange={sources:Evidence[];start_date:string;end_date:string;missing:string[]}
 
 export function credible(value:string|null){
-  return !!value?.trim()&&!/^(未知|待补|待核实|暂无|unknown|n\/a|[-—]+)$/i.test(value.trim())
+  return !!value?.trim()&&!/^(未知|待补|待核实|暂无|unknown|n\/a|null|none|未提供|[-—]+)$/i.test(value.trim())
 }
 
 export function evidenceState(s:Evidence,now=Date.now()){
@@ -33,4 +33,9 @@ export function calendarAudit(range:CalendarRange,now=Date.now()){
     years.set(year,row)
   }
   return [...years.values()]
+}
+
+export function calendarFocus(d?:{today:string;future_missing:string[];year_boundary?:{missing:string[]}|null},fallback=''){
+  const earliest=[...(d?.future_missing??[]),...(d?.year_boundary?.missing??[])].sort()[0]
+  return Number((earliest||d?.today||fallback).slice(0,4))
 }

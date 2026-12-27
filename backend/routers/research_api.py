@@ -167,13 +167,13 @@ def evidence_draft(body: EvidenceSelection, ctx: AppContext = Depends(get_ctx)):
 @router.post("/api/v1/report-repairs/preview", dependencies=[Depends(require_session), Depends(browser_write)])
 def preview_repair(body: RepairDraft, ctx: AppContext = Depends(get_ctx)):
     return _persist_report(ctx, body.report, "manual", dry_run=True, targets=body.thresholds(),
-                           repair=RepairCheck(ctx.settings_store.crypto, body))
+                           require_clean=body.require_clean, repair=RepairCheck(ctx.settings_store.crypto, body))
 
 
 @router.post("/api/v1/report-repairs/confirm", dependencies=[Depends(require_session), Depends(browser_write)])
 def confirm_repair(body: RepairConfirmation, ctx: AppContext = Depends(get_ctx)):
     return _persist_report(ctx, body.report, "manual", targets=body.thresholds(),
-                           repair=RepairCheck(ctx.settings_store.crypto, body))
+                           require_clean=body.require_clean, repair=RepairCheck(ctx.settings_store.crypto, body))
 
 
 class TargetedReport(Targets):

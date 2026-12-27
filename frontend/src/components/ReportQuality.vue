@@ -18,7 +18,7 @@ const fixes=computed(()=>all.value.filter(r=>!sectionFilter.value||r.section===s
   .map(r=>({...r,issues:r.issues.filter(i=>!fieldFilter.value||i.field===fieldFilter.value)})).filter(r=>r.issues.length))
 const prompt=computed(()=>['请只核对 '+context.value.report+' 的下列问题，行号从 1 开始。',
   '依据原始来源逐项提出更正和待确认项。不要猜测、覆盖旧版、自动发布或改写持仓。保留其他字段，修订前核对最新版本并严格预检。',
-  ...fixes.value.map(r=>r.section+' 第 '+r.row+' 行 · '+r.issues.map(i=>i.field+' '+(reasonLabels[i.reason]||i.reason)).join('，'))].join('\n'))
+  ...fixes.value.map(r=>fieldLabel(r.section)+' 第 '+r.row+' 行 · '+r.issues.map(i=>qualityFieldLabel(i.field)+'（'+i.field+'） '+(reasonLabels[i.reason]||i.reason)).join('，'))].join('\n'))
 async function copyPrompt(){
   try{await navigator.clipboard.writeText(prompt.value);copied.value='已复制'}
   catch{copied.value='请手动复制下方文本'}
@@ -27,7 +27,9 @@ const page=ref(0)
 watch(fixes,()=>{page.value=0;copied.value=''})
 watch(()=>props.quality,()=>{sectionFilter.value='';fieldFilter.value=''})
 function exportRows(){
-  const data={...context.value,session:props.quality.session,index_base:1,rows:fixes.value}
+  const data={...context.value,session:props.quality.session,index_base:1,
+    rows:fixes.value.map(r=>({...r,section_label:fieldLabel(r.section),
+      issues:r.issues.map(i=>({...i,field_label:qualityFieldLabel(i.field),reason_label:reasonLabels[i.reason]||i.reason}))}))}
   const a=document.createElement('a')
   a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   a.download='financedesk-'+context.value.report+'-rows.json'
@@ -38,7 +40,7 @@ const verification = computed(()=>verificationCoverage(props.quality))
 const missing = computed(()=>(props.quality.exclusions||[]).filter(item=>item.missing_count))
 function exportIssues(){
   const data = {...context.value,session:props.quality.session, warnings:props.quality.warnings, index_base:0, row_number_base:1,
-    exclusions:(props.quality.exclusions??[]).map(e=>({...e,row_numbers:e.indices.map(i=>i+1),
+    exclusions:(props.quality.exclusions??[]).map(e=>({...e,section_label:fieldLabel(e.section),field_label:qualityFieldLabel(e.field),reason_label:reasonLabels[e.reason]||e.reason,row_numbers:e.indices.map(i=>i+1),
       missing_row_numbers:(e.missing_indices??[]).map(i=>i+1)}))}
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   const a=document.createElement('a')
@@ -132,7 +134,7 @@ function explain(code:string) {
       <section v-for="item in fixes.slice(page*10,page*10+10)" :key="item.section+item.row">
         <strong>{{fieldLabel(item.section)}} · 第 {{item.row}} 行</strong>
         <div v-for="(issue,i) in item.issues" :key="i" class="small">
-          {{issue.missing?'缺少':'核对'}} <code>{{issue.field}}</code> · {{reasonLabels[issue.reason]||issue.reason}}　{{issue.hint}}
+          {{issue.missing?'缺少':'核对'}} <strong>{{qualityFieldLabel(issue.field)}}</strong> <code class="muted">{{issue.field}}</code> · {{reasonLabels[issue.reason]||issue.reason}}　{{issue.hint}}
         </div>
       </section>
       <div v-if="fixes.length>10"><button type="button" :disabled="!page" @click="page--">上一组</button>

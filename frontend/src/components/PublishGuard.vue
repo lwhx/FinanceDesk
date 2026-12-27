@@ -26,7 +26,7 @@ onMounted(refresh)
 </script>
 <template>
   <h3>MCP 正式投递保护 · {{enabled===undefined?'读取未完成':enabled?'已开启':'兼容模式'}}</h3>
-  <p>开启后会拦截旧版正式投递。请先升级客户端与独立桥接服务并预检。须显式传入时段、正式标记、预检开关、严格模式及五项阈值。完整率和核实率须大于零，盘中和盘后另要求指数、板块阈值大于零，盘后还要求收盘价阈值大于零。预检、测试稿和手工归档不受影响。</p>
+  <p>开启后会拦截旧版正式投递以及逐行证据不完整的正式稿。请先升级客户端与独立桥接服务并预检。须显式传入时段、正式标记、预检开关、严格模式及五项阈值。完整率和核实率须大于零，盘中和盘后另要求指数、板块阈值大于零，盘后还要求收盘价阈值大于零。正式稿的严格预检也会复核行级证据。测试稿和手工归档不受此开关影响。</p>
   <n-button v-if="enabled===undefined" @click="refresh">重新读取</n-button>
   <template v-else>
     <n-input v-model:value="password" type="password" placeholder="管理员当前密码" :disabled="busy" style="max-width:260px" />

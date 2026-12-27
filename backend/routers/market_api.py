@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from typing import Annotated
 from sqlalchemy import select, func
 
+from .. import admin_history
+from ..calendar_evidence import valid_record
 from ..db import calendar, calendar_sources, market_daily, market_tasks
 from ..market_tasks import describe, progress, save_scope
 from ..market_batches import BackfillPlan, CalendarBatch, PriceBatch, calendar_gaps, plan
@@ -31,7 +33,7 @@ def upload_calendar(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
 
 
 @router.post("/calendar/evidence", dependencies=[Depends(browser_write)])
-def attach_calendar_sources(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
+def attach_calendar_sources(batch: CalendarBatch, correct_invalid: bool = False, ctx: AppContext = Depends(get_ctx)):
     """Attach provenance only. Never infer, create or change trading sessions."""
     import hashlib
     import json
@@ -39,27 +41,48 @@ def attach_calendar_sources(batch: CalendarBatch, ctx: AppContext = Depends(get_
         normalized = batch.normalized()
     except ValueError:
         raise HTTPException(422, "validation_failed") from None
-    if any(x.strip().lower() in {"未知", "待补", "待核实", "暂无", "unknown", "n/a", "-", "—"}
-           for x in (batch.provider, batch.tool)):
-        raise HTTPException(422, "validation_failed")
     proposed = normalized.calendar.expand()
+    if correct_invalid and len(proposed) > 90:
+        raise HTTPException(422, "correction_batch_too_large")
     with ctx.engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if batch.dry_run else "BEGIN IMMEDIATE")
         c, s = calendar.c, calendar_sources.c
         known = dict(conn.execute(select(c.trade_date, c.is_open).where(c.trade_date.in_(proposed.keys()))).all())
-        existing = set(conn.scalars(select(s.trade_date).where(s.trade_date.in_(proposed.keys()))))
+        existing = {row["trade_date"]: dict(row) for row in conn.execute(
+            select(calendar_sources).where(s.trade_date.in_(proposed.keys()))).mappings()}
         conflicts = [d for d, value in proposed.items() if known.get(d) != value]
         eligible = sorted(d for d in proposed if d not in existing and d not in conflicts)
-        state = [batch.model_dump(mode="json", exclude={"dry_run", "confirmation"}), eligible, conflicts]
+        corrections = []
+        if correct_invalid:
+            # Correction is intentionally separate from the additive endpoint.
+            # Reject mixed batches, including races in which an administrator fixed a row.
+            eligible = []
+            corrections = sorted(d for d in proposed if d in existing
+                                 and not valid_record(existing[d]) and d not in conflicts)
+            conflicts = sorted(set(proposed).difference(corrections))
+        state = [batch.model_dump(mode="json", exclude={"dry_run", "confirmation"}),
+                 correct_invalid, eligible, conflicts, existing]
         token = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        ready = bool((eligible or corrections) and not conflicts)
+        before = [existing[d] for d in corrections]
         if not batch.dry_run:
-            if conflicts or not eligible or token != batch.confirmation:
+            if not ready or token != batch.confirmation:
                 raise HTTPException(409, "market_preview_changed")
-            conn.execute(calendar_sources.insert(), [
-                dict(trade_date=d, provider=batch.provider.strip(), tool=batch.tool.strip(),
-                     acquired_at=batch.acquired_at.isoformat(), actor="web") for d in eligible])
+            source = dict(provider=batch.provider.strip(), tool=batch.tool.strip(),
+                          acquired_at=batch.acquired_at.isoformat(), actor="web")
+            if corrections:
+                conn.execute(calendar_sources.update().where(s.trade_date.in_(corrections)).values(**source))
+                admin_history.append(conn, "calendar_correction", dict(before=before, after=source), limit=20)
+            else:
+                conn.execute(calendar_sources.insert(), [dict(trade_date=d, **source) for d in eligible])
         return {"calendar_added": 0, "sources_added": len(eligible), "calendar_conflicts": conflicts,
-                "confirmation": token if batch.dry_run and eligible and not conflicts else None}
+                "corrections": before, "confirmation": token if batch.dry_run and ready else None}
+
+
+@router.get("/calendar/corrections")
+def calendar_corrections(ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return {"entries": admin_history.recent(conn, "calendar_correction")}
 
 
 @router.get("/calendar/gaps")

@@ -62,7 +62,7 @@ watch([scanKey,again],async(_,__,cleanup)=>{
       <summary>计划、自动入库与缺报告警对照 · 本期未恢复 {{alerts.reduce((n,r)=>n+r.alerts,0)}} 组</summary>
       <p class="muted small">按交易日和时段匹配当前仍有效的缺报告警，重复告警合并。监控窗口与统计范围独立，投递失败等其他事件请到系统健康核对。</p>
       <div v-for="r in alerts" :key="r.id" class="rule">
-        <b>{{r.title}}</b> · 当前{{r.planned?'计划内':'计划外'}} · {{r.monitored?'已监控':'未监控'}} · 自动入库 {{r.automatic}} 份
+        <b>{{r.title}}</b> · {{r.scope}} · {{r.monitored?'已监控':'未监控'}} · 曾自动入库 {{r.automatic}} 份 · 最新版自动入库 {{r.latest}} 份
         <div>未恢复 {{r.alerts}} 组 · 其中确认缺报 {{r.missing}}，计划待核对 {{r.unconfirmed}} <span v-if="r.days.length">（{{r.days.join('、')}}）</span></div>
         <div v-if="r.advice">{{r.advice}}</div>
       </div>

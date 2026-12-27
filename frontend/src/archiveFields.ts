@@ -3,7 +3,8 @@ import { decimalText, financeUnitCompatible } from './financeFormat.ts'
 // View metadata only. Never write normalized keys or rounded display values into the archive.
 type Row = Record<string, unknown>
 export type FieldGroup = { key: string; fields: string[]; conflict: boolean; incomplete: boolean }
-type Family = { keys: string[]; kind: 'name'|'count'|'percent'|'cash' }
+type Family = { keys: string[]; kind: 'name'|'count'|'percent'|'cash'|'price' }
+const close: Family = { keys: ['close','close_price','收盘价'], kind: 'price' }
 const change: Family = { keys: ['pct_change', 'change_pct', 'price_change_ratio_pct'], kind: 'percent' }
 const turnover: Family = { keys: ['turnover_cny', 'turnover', 'amount_cny'], kind: 'cash' }
 const breadth: Family[] = [
@@ -11,9 +12,11 @@ const breadth: Family[] = [
   { keys: ['decline_count', 'down_count'], kind: 'count' },
 ]
 const aliases: Record<string, Family[]> = {
-  sector_rankings: [{ keys: ['name','sector_name'], kind: 'name' }, change, turnover],
-  market_indices: [{ keys: ['name','index_name'], kind: 'name' }, change, turnover],
-  stock_daily: [change, turnover],
+  sector_rankings: [{ keys: ['name','sector_name'], kind: 'name' }, change, turnover, close],
+  market_indices: [{ keys: ['name','index_name'], kind: 'name' }, change, turnover, close],
+  stock_daily: [change, turnover, close],
+  portfolio_snapshot: [close],
+  dragon_tiger_list: [close],
   market_funds: [{ keys: ['turnover_cny', 'amount_cny'], kind: 'cash' }],
   market_summary: breadth,
   market_sentiment: breadth,
@@ -24,7 +27,7 @@ function comparable(row: Row, key: string, kind: Family['kind']) {
   const value = row[key]
   if (kind === 'name') return typeof value === 'string' ? value.trim() : undefined
   if (typeof value !== 'number' && typeof value !== 'bigint' && typeof value !== 'string') return
-  if ((kind==='cash' || kind==='percent') && !financeUnitCompatible(row,key)) return
+  if ((kind==='cash' || kind==='percent' || kind==='price') && !financeUnitCompatible(row,key)) return
   if (kind === 'count' && !/^\d+$/.test(String(value))) return
   const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(decimalText(value))
   if (!parts) return

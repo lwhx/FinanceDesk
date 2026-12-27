@@ -64,7 +64,8 @@ def publish_receipt(result):
                 "failed_targets": failed,
                 "blocked": result.get("error_code") in ("quality_review_required", "quality_target_missed"),
                 "next_step": "review_targets" if result.get("error_code") == "quality_target_missed"
-                else "review_fields" if groups or quality.get("warnings") else "no_quality_warnings",
+                else "review_fields" if groups or quality.get("warnings") or result.get("error_code") == "quality_review_required"
+                else "no_quality_warnings",
                 "review_groups": len(groups),
                 "missing_groups": sum(bool(g.get("missing_count")) for g in groups)}
         receipt["quality"] = {**quality, "exclusions": groups, "preflight": plan}

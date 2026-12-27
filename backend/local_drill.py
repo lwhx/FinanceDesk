@@ -30,6 +30,17 @@ def candidates(directory, live):
                     yield entry.name, meta
 
 
+def in_use(directory, name):
+    """Readiness and rehearsal must agree on the newest snapshot, even when busy."""
+    for tail in ("-wal", "-journal", "-shm"):
+        try:
+            os.stat(name + tail, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def fingerprint(meta):
     return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
 
@@ -59,11 +70,7 @@ def rehearse(live):
                         if (fingerprint(os.fstat(source.fileno())) != fingerprint(meta) or
                                 fingerprint(os.stat(name, dir_fd=directory, follow_symlinks=False)) != fingerprint(meta)):
                             raise BackupError("snapshot_changed")
-                        for tail in ("-wal", "-journal", "-shm"):
-                            try:
-                                os.stat(name + tail, dir_fd=directory, follow_symlinks=False)
-                            except FileNotFoundError:
-                                continue
+                        if in_use(directory, name):
                             raise BackupError("snapshot_in_use")
                     stable()
                     with raw.open("xb") as target:

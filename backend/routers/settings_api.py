@@ -310,22 +310,27 @@ def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
 
 def local_snapshots(root=Path("/backups"), *, live=None, identify=False):
     """Only metadata of nonempty, regular CLI snapshot candidates. Never follow links."""
-    latest, count = None, 0
     try:
-        if root.is_symlink() or not root.is_dir():
-            return None
-        newest = None
-        for name, meta in local_drill.candidates(root, live):
-            if newest is None or (meta.st_mtime_ns, name) > newest[:2]:
-                newest = (meta.st_mtime_ns, name, local_drill.snapshot_id(meta))
-            count += 1
-            latest = max(latest or 0, int(meta.st_mtime))
+        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            count = 0
+            newest = None
+            for name, meta in local_drill.candidates(directory, live):
+                count += 1
+                if newest is None or (meta.st_mtime_ns, name) > newest[:2]:
+                    newest = (meta.st_mtime_ns, name, meta)
+            result = {"count": count, "latest": int(newest[2].st_mtime) if newest else None}
+            if identify and newest:
+                _, name, meta = newest
+                if local_drill.in_use(directory, name):
+                    result["blocked"] = "snapshot_in_use"
+                else:
+                    result["snapshot"] = local_drill.snapshot_id(meta)
+            return result
+        finally:
+            os.close(directory)
     except OSError:
         return None
-    result = {"count": count, "latest": latest}
-    if identify and newest:
-        result["snapshot"] = newest[2]
-    return result
 
 
 @router.post("/api/v1/backups/local-drill", dependencies=[Depends(require_session), Depends(browser_write)])

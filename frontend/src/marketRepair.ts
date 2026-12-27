@@ -33,6 +33,15 @@ export type FieldSource = {
   original_unit?:string; multiplier?:number; original_field?:string
   contributors?:{id:string;provider?:string;tool?:string;acquired_at?:string}[]
 }
+export type QuoteEvidence = {field:string; value:string|number; source:FieldSource; reason?:string}
+export function supplementReason(reason?:string){
+  if(reason==='missing_source')return '缺少字段来源'
+  if(reason==='invalid_close_time')return '采集时间不符合收盘要求'
+  return '来源用途或证券类型与行情不符'
+}
+export function reviewVersion(entries:QuoteEvidence[]){
+  return entries.find(e=>e.source.version)?.source.version
+}
 export function sourceLabel(source:FieldSource) {
   const kind = source.section === 'portfolio_snapshot' ? '持仓快照' : '个股行情'
   const row=source.row_index===undefined ? '' : '第 '+(source.row_index+1)+' 行'

@@ -50,11 +50,19 @@ export function percentage(value: Counts) {
 
 export function moduleCoverage(quality: Review['quality']) {
   if (!quality) return counts()
+  if(quality.targets) {
+    const {usable,total}=quality.targets.completeness
+    return {usable,total}
+  }
   const { total } = verificationCoverage(quality)
   return { usable: total - quality.empty_modules.length, total }
 }
 
 export function verificationCoverage(quality: ReportQuality) {
+  if(quality.targets) {
+    const {usable,total}=quality.targets.verified
+    return {usable,total}
+  }
   const total = Object.keys(quality.modules).length - (quality.counts.not_applicable ?? 0)
   return { usable: quality.counts.verified ?? 0, total }
 }
@@ -63,6 +71,11 @@ export function finding(row: Review, offset: number): Finding {
   const q = row.quality
   const issues = q ? [...new Set([
     ...q.warnings,
+    ...(q.acceptance?.failed??[]).map(k=>k+'.target_missed'),
+    ...(q.targets && !q.targets.completeness.met ? ['template.completeness'] : []),
+    ...(q.targets && !q.targets.verified.met ? ['template.verified'] : []),
+    ...(q.acceptance?.exclusions ? ['template.exclusions'] : []),
+    ...(q.acceptance?.evidence_missing ? ['template.evidence'] : []),
     ...q.empty_modules.map(section => section + '.empty_module'),
   ])] : ['report_unreadable']
   return { ...row, offset, issues }
@@ -156,6 +169,19 @@ export function repairRows(quality:ReportQuality) {
       grouped.set(key,entry)
     }
   }
+  // Strict verification can fail solely because a valid legacy module lacks
+  // explicit evidence. Keep these rows actionable without double-counting.
+  for(const missing of quality.preflight?.explicit_evidence??[]) {
+    for(const row of missing.row_numbers??[]) {
+      const key=missing.section+'/'+(row-1)
+      const entry=grouped.get(key)??{section:missing.section,row,issues:[] as Reason[]}
+      if(!entry.issues.some(i=>i.field===missing.field)) {
+        entry.issues.push({field:missing.field,reason:'missing_row_evidence',missing:true,
+          hint:'对照原始来源补全本行。无法核实请保留原状。'})
+      }
+      grouped.set(key,entry)
+    }
+  }
   return [...grouped.values()].sort((a,b)=>a.section.localeCompare(b.section)||a.row-b.row)
 }
 
@@ -163,7 +189,11 @@ export function repairTask(row:Finding) {
   if(!row.quality)return {rank:0,hint:'无法解析，先核对备份和原稿'}
   if(row.issues.some(s=>/conflict|invalid_source|source_missing/.test(s)))
     return {rank:0,hint:'先查来源或冲突，勿直接覆盖'}
+  if(row.quality.acceptance?.evidence_missing)
+    return {rank:0,hint:'逐行补齐交易日、核实状态和来源编号，保留无法证实的记录'}
   const names={market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+  if(row.quality.acceptance?.failed.length)
+    return {rank:0,hint:row.quality.acceptance.failed.map(k=>names[k]).join('、')+' 未达到时段最低目标'}
   const zero=metrics.flatMap(k=>{
     const stat=metricCoverage(row,k)
     return stat?.total&&!stat.usable?[names[k]+' 0/'+stat.total]:[]

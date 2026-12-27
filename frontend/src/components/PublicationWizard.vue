@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
+import {proposal} from '../deliveryAudit'
 import { api, ApiError } from '../api'
 import { sessions, type MarketSession } from '../marketSessions'
 import { deliveryMode, setDelivery, linkPlans, planScope, plansDiffer, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
@@ -38,6 +39,16 @@ function preset(selected?:MarketSession[]) {
   draft.value = linkPlans(draft.value,props.data)
 }
 
+function chatAndClose(){
+  for(const s of sessions){
+    if(s.id==='post_market'){
+      const rule=draft.value.plans[s.id]
+      rule.enabled=true
+      rule.start_date=rule.start_date||props.data.diagnostics?.post_market?.mcp?.first_day||start.value||props.data.today
+      if(!draft.value.monitor_sessions.includes(s.id))draft.value.monitor_sessions.push(s.id)
+    }else setDelivery(draft.value,s.id,'chat','',false)
+  }
+}
 function back() {
   confirmed.value=false
   preview.value=undefined
@@ -90,6 +101,11 @@ async function next() {
         <n-button size="small" :disabled="blocked" @click="preset()">按勾选计划联动</n-button>
       </div>
       <p class="small muted">联动会按计划勾选可用的检查和通知，取消计划外时段的对应选择。未启用的服务保留原设置。修改计划后，起始日留空表示覆盖全部日期。</p>
+      <div class="actions">
+        <n-button size="small" :disabled="blocked" @click="chatAndClose">盘前和开盘仅聊天，盘后归档</n-button>
+        <n-button size="small" :disabled="blocked" @click="proposal(data,draft,start)">按首次入库日期填充空白起始日</n-button>
+      </div>
+      <p class="small">以上仅填入草稿。盘后归档方案保留盘后订阅和告警偏好，开启盘后缺报检查，取消另外两个时段的归档、检查和订阅。首次 MCP 入库日期仅作建议，未入库时使用统一起始日。请对照任务实际生效日再确认。</p>
       <label v-if="inferred && !different" class="small"><input type="checkbox" v-model="allDates" /> 停止推断，明确将三个时段的全部历史交易日纳入计划</label>
       <p class="small">仅聊天会关闭该时段计划、检查、缺报告警和报告订阅。重新启用时请核对起始日。归档模式保留原缺报告警偏好。下方可继续单项调整。</p>
       <div class="grid">
