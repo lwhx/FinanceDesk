@@ -18,7 +18,7 @@ export function dotPrompt(session:MarketSession) {
     '指数填写 market 和六位字符串 code，板块填写 thscode（如 881155.TI），也可用唯一稳定的 series_id。涨跌幅统一用 pct_change，1.2 表示上涨 1.2%。成交额按元，market_scope 区分沪深两市和沪深京三市。涨跌家数用 up_count、down_count。',
     closing
       ? '逐行核实 stock_daily、portfolio_snapshot 的 market、code、close 和 price_basis="unadjusted"。收盘来源须于当日北京时间 15:00 起取得且不晚于实际生成和归档时间。OHLC 须完整，否则只填可核实的 close。成交量用 volume_shares 或 volume 与 volume_unit。'
-      : '盘前或盘中不得将参考价、前收或最新成交价填作当日收盘价，min_closes 保持 0。',
+      : '盘前或盘中 stock_daily 的每条行情须核对 verification_status、trade_date、source_ids，部分核实模块不得省略三项。前收单独写入 previous_close，行日期为当日观察日期。不得将参考价、前收或最新成交价填作当日收盘价，min_closes 保持 0。',
     '当日行情核对北京时间的交易日、来源 data_date、acquired_at、报告生成时间。盘前和盘中也不得引用尚未获得的报价。龙虎榜逐行核对证券、trade_date、verification_status 和 source_ids。',
     '先用 dry_run=true 预检。检查 success、projected_status、quality.targets.rows、quality.preflight.zero_usable、quality.exclusions、quality.warnings。预检失败、回执不完整、未达标、出现警告或排除项时停止。列明每项可用条数和总条数，区分无样本、不适用和零可用。',
     '对照 quality.preflight.guidance，按排除项的 section、field、reason、indices、missing_indices 和 hint 列出缺失字段和核对步骤。接口行号从 0 开始，向用户显示时加 1。仅凭原始证据更正并重新预检，禁止放宽目标重试。',

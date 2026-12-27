@@ -75,7 +75,7 @@ class RowEvidence:
 
     def invalid_quote_refs(self, row):
         if "source_ids" not in row:
-            return not self.allowed or self.allowed != self.quote_refs
+            return self.status != "verified" or not self.allowed or self.allowed != self.quote_refs
         refs = row["source_ids"]
         return (not isinstance(refs, list) or not refs or len(refs) > len(self.quote_refs)
                 or not all(isinstance(ref, str) and ref in self.quote_refs for ref in refs)

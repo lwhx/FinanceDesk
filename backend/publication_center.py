@@ -174,16 +174,19 @@ def _schedules(conn, start, end):
 def _submissions(conn, start, end):
     c = logs.c
     automated = case((c.source.in_(("mcp", "scheduled")), 1), else_=0)
-    latest = select(func.max(c.id).label("last_id"), func.max(automated).label("attempted")).where(
+    accepted = case((and_(c.source.in_(("mcp", "scheduled")),
+                          c.status.in_(("created", "updated"))), 1), else_=0)
+    latest = select(func.max(c.id).label("last_id"), func.max(automated).label("attempted"),
+                    func.max(accepted).label("accepted")).where(
         c.trade_date.between(start, end), c.report_type.in_(SESSIONS)
     ).group_by(c.trade_date, c.report_type, c.is_test).subquery()
     submissions, tests, attempts = {}, {}, set()
-    for row in conn.execute(select(*COLUMNS, c.is_test, latest.c.attempted).join(latest, c.id == latest.c.last_id)):
+    for row in conn.execute(select(*COLUMNS, c.is_test, latest.c.attempted, latest.c.accepted).join(latest, c.id == latest.c.last_id)):
         key = (row.trade_date, row.report_type)
         if row.is_test:
             tests[key] = _stamp(row.saved_at)
         else:
-            submissions[key] = _submission(row)
+            submissions[key] = dict(_submission(row), automated_archive=bool(row.accepted))
             if row.attempted:
                 attempts.add(key)
     return submissions, tests, attempts

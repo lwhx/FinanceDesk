@@ -63,7 +63,7 @@ onMounted(load)
         </label>
         <n-alert v-if="clientSchema.trim()" :type="clientIssues.length?'warning':'success'" :show-icon="false">
           <p v-for="issue in clientIssues" :key="issue">{{issue}}</p>
-          <span v-if="!clientIssues.length">与本版 8 个顶层参数、24 个报告子字段、嵌套类型及四种时段取值一致。请另行确认客户端已授权投递。</span>
+          <span v-if="!clientIssues.length">与本版 8 个顶层参数、24 个报告子字段、嵌套类型、四种时段、默认值及约束一致。请另行确认客户端已授权投递。</span>
         </n-alert>
         <p>本站参数 · <code>{{publish.parameters.join('、')}}</code></p>
         <label>只粘贴客户端列出的顶层参数名，以逗号、顿号或空格分隔。不要输入令牌或报告。仅在此页面比较，不上传、不保存。

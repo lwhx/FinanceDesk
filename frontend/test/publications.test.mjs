@@ -220,7 +220,10 @@ test('向导允许独立修改各项，联动不可用的通道时保留原设�
     assert.deepEqual(linked[key],['intraday','post_market'])
   linked.report_sessions.pop()
   assert.equal(linked.monitor_sessions.length,2)
-  assert.deepEqual(wizardChecks(linked,data)[2].issues,['计划内未订阅报告'])
+  const archiveOnly=wizardChecks(linked,data)[2]
+  assert.equal(archiveOnly.unsubscribed,true)
+  assert.equal(archiveOnly.report,'未订阅')
+  assert.deepEqual(archiveOnly.issues,[])
   assert.equal(data.report_sessions.length,3)
   const offline=linkPlans(draft,{...data,alert_channels:[],monitor_enabled:false,serverchan_state:'disabled'})
   assert.deepEqual(offline,draft)

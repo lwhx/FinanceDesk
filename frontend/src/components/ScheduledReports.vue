@@ -14,13 +14,14 @@ interface Job {
   last_error:string|null; version:number|null
 }
 type List = { timezone:string; items:Job[]; more:boolean; now:number }
-type Draft = PublicationTargets & { timezone:string; run_at:string }
+type Draft = PublicationTargets & { require_clean:boolean; timezone:string; run_at:string }
 type Preview = Receipt & { run_at:number; confirmation:string; timezone:string }
 const emit = defineEmits<{ changed:[] }>()
 const path = '/scheduled-reports'
 const result = shallowRef<List>()
 const page = ref(0)
 const busy = ref(false)
+const strict = ref(true)
 const goals = ref(defaultTargets())
 const loading = ref(false)
 const file = shallowRef<File>()
@@ -34,6 +35,7 @@ const labels:Record<string,string> = {
   duplicate:'内容已存在，沿用原版本', created:'新建', updated:'修订',
 }
 const errors:Record<string,string> = {
+  quality_review_required:'严格预检未通过，请逐行核实警告和排除项。',
   quality_target_missed:'未达到已设定的质量目标，请核对模块和来源。',
   invalid_schedule_time:'时间不存在或有时区歧义，请另选时间。',
   schedule_out_of_range:'请使用站点时区，选择未来 7 天内的时间。',
@@ -107,7 +109,7 @@ async function preview() {
   busy.value=true
   try {
     const raw=await file.value.text()
-    const draft:Draft={...goals.value,timezone:result.value.timezone,run_at:runAt.value}
+    const draft:Draft={...goals.value,require_clean:strict.value,timezone:result.value.timezone,run_at:runAt.value}
     const receipt=await sendReport<Preview>(path+'/preview',raw,draft)
     if (!receipt.success) error.value=errors[receipt.error_code||''] || '预约预检未通过'
     review.value={draft,receipt,raw}
@@ -149,6 +151,8 @@ async function cancel(job:Job) {
     <DotPublication/>
     <n-alert v-if="listError" type="error">{{ listError }}</n-alert>
     <template v-if="result">
+      <label><input type="checkbox" v-model="strict" :disabled="busy" @change="invalidate"> 严格预检（推荐）</label>
+      <p class="small muted">预览、确认和到期执行均检查同一份稿件及质量门槛。严格模式遇到警告或排除项时停止发布。关闭后仍会核对已设门槛。</p>
       <QualityTargets v-model="goals" :busy="busy" @changed="invalidate"/>
       <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
       <div class="line">

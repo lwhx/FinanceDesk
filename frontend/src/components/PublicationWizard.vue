@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { sessions, type MarketSession } from '../marketSessions'
-import { linkPlans, planScope, plansDiffer, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
+import { deliveryMode, setDelivery, linkPlans, planScope, plansDiffer, planPreset, planChanges, wizardChecks, wizardDraft, type PublicationData } from '../publications'
 
 type Impact = { changed:boolean; plans_changed:boolean; confirmation:string; expired:number; reports:number; trimmed:number; sending:number }
 const props = defineProps<{data:PublicationData; disabled:boolean}>()
@@ -91,9 +91,19 @@ async function next() {
       </div>
       <p class="small muted">联动会按计划勾选可用的检查和通知，取消计划外时段的对应选择。未启用的服务保留原设置。修改计划后，起始日留空表示覆盖全部日期。</p>
       <label v-if="inferred && !different" class="small"><input type="checkbox" v-model="allDates" /> 停止推断，明确将三个时段的全部历史交易日纳入计划</label>
+      <p class="small">仅聊天会关闭该时段计划、检查、缺报告警和报告订阅。重新启用时请核对起始日。归档模式保留原缺报告警偏好。下方可继续单项调整。</p>
       <div class="grid">
         <section v-for="s in sessions" :key="s.id">
           <b>{{s.title}} · {{s.time}}（北京）</b>
+          <label>交付方式
+            <select :aria-label="s.title+'交付方式'" :value="deliveryMode(draft,s.id)"
+              @change="setDelivery(draft,s.id,($event.target as HTMLSelectElement).value,start,data.serverchan_state==='configured')">
+              <option disabled value="custom">自定义组合</option>
+              <option value="chat">仅聊天交付（不检查入库）</option>
+              <option value="archive">正式归档并检查缺报</option>
+              <option value="notify" :disabled="data.serverchan_state!=='configured'">正式归档并订阅 Server酱</option>
+            </select>
+          </label>
           <label><input type="checkbox" v-model="draft.plans[s.id].enabled" /> 纳入计划</label>
           <label>起始日 <input class="archive-date" type="date" min="0001-01-01" max="9999-12-31"
             :aria-label="s.title+'起始日'" :disabled="!draft.plans[s.id].enabled" v-model="draft.plans[s.id].start_date" /></label>
@@ -145,6 +155,6 @@ fieldset{border:0;min-width:0;padding:0;margin:0}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
 .grid section{padding:10px 12px;border-radius:8px;background:var(--bg)}
 label{display:block;max-width:100%}
-input{max-width:100%}
+input,select{max-width:100%}select{display:block;padding:5px;color:inherit;background:var(--bg)}
 @media(max-width:990px){.grid{grid-template-columns:1fr}}
 </style>

@@ -1,6 +1,6 @@
 """Admin-only previews and one-time publication of user-provided reports."""
 from fastapi import APIRouter, Depends, Path, Query
-from pydantic import Field
+from pydantic import Field, StrictBool
 from sqlalchemy import select, update
 
 from .. import scheduled_reports as scheduler
@@ -15,6 +15,7 @@ writes = [Depends(browser_write)]
 
 
 class SchedulePreview(Targets):
+    require_clean: StrictBool = False
     report: DailyReport
     run_at: str = Field(min_length=16, max_length=25)
     timezone: str = Field(min_length=1, max_length=64)

@@ -1,5 +1,6 @@
 """系统配置中心、管理员凭证、MCP 管理、WebDAV 备份与系统监控路由。"""
 import base64
+import tempfile
 import os
 from datetime import datetime
 from pathlib import Path
@@ -323,6 +324,22 @@ def backup_remote_list(ctx: AppContext = Depends(get_ctx)):
         return {"files": main_mod.list_remote_backups(cfg)}
     except BackupError as exc:
         raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+
+
+@router.post("/api/v1/backups/verify", dependencies=[Depends(require_session), Depends(browser_write)])
+def backup_verify(body: StageRestoreInput, ctx: AppContext = Depends(get_ctx)):
+    """Run the actual offline restore checks without retaining a plaintext copy."""
+    if not valid_name(body.filename):
+        raise HTTPException(422, "invalid_backup_name")
+    try:
+        cfg = _effective_webdav_config(ctx, require_key=True)
+        with tempfile.TemporaryDirectory(prefix=".fd-check-", dir=_staging_root(ctx).parent) as folder:
+            restore_to_file(cfg, body.filename, Path(folder) / "checked.sqlite3")
+        return {"verified": True, "filename": body.filename, "checked_at": datetime.now(SH).isoformat()}
+    except BackupError as exc:
+        raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
+    except OSError:
+        raise HTTPException(503, "verification_storage_failed") from None
 
 
 @router.post("/api/v1/backups/stage-restore", dependencies=[Depends(require_session), Depends(browser_write)])

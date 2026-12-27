@@ -129,3 +129,32 @@ export async function scan(
     offset += limit
   }
 }
+
+
+export function verifiedTrend(rows:Finding[]){
+  const byDate=new Map<string,Counts>()
+  for(const row of rows) {
+    if(!row.quality)continue
+    const c=verificationCoverage(row.quality)
+    const d=byDate.get(row.trade_date)??counts()
+    d.usable+=c.usable
+    d.total+=c.total
+    byDate.set(row.trade_date,d)
+  }
+  return [...byDate].sort(([a],[b])=>a.localeCompare(b)).slice(-14)
+}
+
+export function repairRows(quality:ReportQuality) {
+  type Reason={field:string;reason:string;missing:boolean;hint?:string}
+  const grouped=new Map<string,{section:string;row:number;issues:Reason[]}>()
+  for(const group of quality.exclusions??[]) {
+    const missing=new Set(group.missing_indices)
+    for(const i of new Set(group.indices)){
+      const key=group.section+'/'+i
+      const entry=grouped.get(key)??{section:group.section,row:i+1,issues:[] as Reason[]}
+      entry.issues.push({field:group.field,reason:group.reason,missing:missing.has(i),hint:group.hint})
+      grouped.set(key,entry)
+    }
+  }
+  return [...grouped.values()].sort((a,b)=>a.section.localeCompare(b.section)||a.row-b.row)
+}

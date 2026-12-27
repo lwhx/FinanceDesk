@@ -329,6 +329,11 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
 
       <section class="subscriptions">
         <strong>报告发布通知 · 仅 Server酱</strong>
+        <ol class="small">
+          <li>启用外发并保存 SendKey · {{monitorData?.channels.serverchan?.state==='configured'?'已配置':'请检查通道状态'}}</li>
+          <li>选择时段并保存 · 已保存 {{monitorData?.report_sessions?.length??'—'}} 个时段{{dirty?'，当前还有未保存修改':''}}</li>
+          <li>先核对测试消息，再检查新报告投递 · {{lastReport?'最近报告已有记录，见下方回执':'最近记录内暂无报告投递'}}。请在微信确认收件。</li>
+        </ol>
         <div v-if="monitorData" class="summary-live">
           <b>当前生效</b> · {{reportReadiness(monitorData)}}
           <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>

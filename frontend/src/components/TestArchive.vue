@@ -141,6 +141,8 @@ onMounted(async()=>{
         </n-button>
       </div>
       <p role="status">已核对 {{reviews.length}} / {{p.versions.length}} 份<span v-if="missing.length"> · 尚需核对 V{{missing.join('、V')}}</span>。刷新后需重新核对。</p>
+      <p><strong>下一步 · </strong>{{p.target_exists?'目标归档存在，请先核对冲突':ready?'复核保留版本和备份后确认迁移':'逐版核对测试标记和原文'}}</p>
+      <n-button v-if="missing.length && !p.target_exists" size="small" :disabled="busy" @click="inspect(p,missing[0]!)">核对下一份 V{{missing[0]}}</n-button>
       <p>{{impact(p)}}</p>
       <n-alert v-if="p.target_exists" type="warning">该日已存在独立测试归档，无法直接迁入。请保留两边记录，核对备份。</n-alert>
       <div v-if="inspection?.trade_date===p.trade_date">

@@ -8,7 +8,7 @@ import DeliveryHistory from './DeliveryHistory.vue'
 import { sessions, sessionTitle, type MarketSession } from '../marketSessions'
 import { errorLabel, stamp, stateLabels } from '../monitor'
 import {
-  publicationFailures, groupDays, gapKind, gapBreakdown, gapSummary, deliveryAdvice, subscriptionWarning, canBackfill, failedBatches, slotLabel, type GapFilter, submitLabels, deliveryLabels, rejectionHints,
+  automaticTrend, publicationFailures, groupDays, gapKind, gapBreakdown, gapSummary, deliveryAdvice, subscriptionWarning, canBackfill, failedBatches, slotLabel, type GapFilter, submitLabels, deliveryLabels, rejectionHints,
   retryBlockReason, retryRequest, slotDetail, type PublicationData, type Slot,
 } from '../publications'
 
@@ -34,6 +34,8 @@ const selected = computed(()=>data.value?.rows.find(row=>slotKey(row)===expanded
 const gaps = computed(()=>gapSummary(data.value?.rows ?? []))
 const totals = computed(()=>gapBreakdown(data.value?.rows ?? []))
 const warning = computed(()=>data.value ? subscriptionWarning(data.value.serverchan_state,data.value.report_sessions) : '')
+const trend = computed(()=>automaticTrend(data.value?.rows??[]))
+const success = computed(()=>trend.value.reduce((a,[,d])=>({total:a.total+d.total,success:a.success+d.success}),{total:0,success:0}))
 const counts = computed(()=>{
   const rows = data.value?.rows ?? []
   const failures = publicationFailures(rows)
@@ -183,6 +185,13 @@ async function retry(row:Slot) {
       </n-alert>
       <PublicationPlans v-if="data.plans" :data="data" :revision="data.plans_revision"
         :disabled="busy || retrying || !!error" @saved="refresh()" @open="(day,version,session)=>emit('open',day,version,session)" @monitor="emit('monitor')" @notifications="emit('notifications')" />
+      <details class="panel">
+        <summary>自动发布成功率 · {{success.total ? (100*success.success/success.total).toFixed(1)+'% （'+success.success+'/'+success.total+'）':'暂无样本'}}</summary>
+        <p class="small">统计所选范围内计划内已归档和超期的开市时段，排除计划待核对项。有 MCP 或预约新建、修订成功记录的时段计入分子。重复投递和手动补报不计自动成功。</p>
+        <div v-for="[date,d] in trend" :key="date" class="small">
+          {{date}}　<progress :max="d.total" :value="d.success"/>　{{d.success}} / {{d.total}}　其他归档 {{d.manual}}　缺报 {{d.total-d.success-d.manual}}
+        </div>
+      </details>
       <div class="summary">
         <section>
           <strong>全站正式 MCP 投递</strong>
