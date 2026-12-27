@@ -14,6 +14,7 @@ from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decim
 from .report_spaces import live_reports as reports, live_versions as versions
 from .report_values import VOLUME_FACTORS, closing_time
 from .schemas import SH, StrictModel
+from .source_match import matches
 
 
 class CalendarRange(StrictModel):
@@ -84,6 +85,9 @@ class MarketBatch(StrictModel):
             raise ValueError("missing_verified_data")
         if len({(p.market, p.code, p.trade_date) for p in self.prices}) != len(self.prices):
             raise ValueError("duplicate_price")
+        if any(not matches("stock_daily", {"market": p.market, "code": p.code},
+                           {"tool": self.tool}) for p in self.prices):
+            raise ValueError("incompatible_price_source")
         if any(closing_time(p.trade_date) > self.acquired_at for p in self.prices):
             raise ValueError("incomplete_session")
         return self
@@ -339,10 +343,12 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
     diagnostics = {}
     for day, version, report, saved_at in _reports(conn, dates, symbol):
         reasons = set()
-        diagnostics[day] = (version, reasons)
+        by_section = {}
+        diagnostics[day] = (version, reasons, by_section)
 
         def explain(section, index, reason, field=None):
             reasons.add(reason)
+            by_section.setdefault(section, set()).add(reason)
 
         # Filter before collecting issues to prevent private holdings and other
         # symbols from affecting even the existence of an exclusion notice.
@@ -357,7 +363,7 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
     latest_excluded = None
     for ds in reversed(dates):
         bars = candidates[ds]
-        version, reasons = diagnostics.get(ds, (None, set()))
+        version, reasons, by_section = diagnostics.get(ds, (None, set(), {}))
         volumes = [b for b in bars if b["volume"] is not None]
         disputed = "volume_conflict" in reasons or len({b["volume"] for b in volumes}) > 1
         if disputed:
@@ -379,6 +385,10 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
                     best["field_sources"].pop(field, None)
         elif reasons:
             latest_excluded = {"trade_date": ds, "version": version, "reasons": sorted(reasons)}
+            # Keep the legacy union for existing clients. Only expose section
+            # attribution when portfolio data was authorized and considered.
+            if include_portfolio and by_section and "price_conflict" not in reasons:
+                latest_excluded["by_section"] = {key: sorted(group) for key, group in by_section.items()}
             if prices:
                 latest_excluded["conflict_fields"] = prices
         item = {"trade_date": ds, "bar": best}

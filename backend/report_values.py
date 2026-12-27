@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 
-from .source_match import matches
+from .source_match import compatible_set
 from .schemas import SH, valid_symbol
 
 
@@ -78,11 +78,12 @@ class RowEvidence:
                            if s["id"] in allowed and s.get("status") == "verified"} if section == "stock_daily" else set()
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
 
-    def incompatible(self, row):
+    def incompatible(self, row, *, quote=False):
         refs = row.get("source_ids", self.allowed)
-        return isinstance(refs, (list, set)) and any(
-            isinstance(k, str) and k in self.sources and not matches(self.section, row, self.sources[k])
-            for k in refs)
+        if not isinstance(refs, (list, set)):
+            return False
+        selected = [self.sources[k] for k in refs if isinstance(k, str) and k in self.sources]
+        return not compatible_set(self.section, row, selected, quote=quote)
 
     def invalid_quote_refs(self, row):
         if self.incompatible(row):
@@ -123,7 +124,7 @@ class RowEvidence:
                     or not all(isinstance(ref, str) and ref in self.verified_ids for ref in refs)
                     or len(set(refs)) != len(refs)):
                 problems.append("unverified_source")
-        if not problems and self.incompatible(row):
+        if not problems and self.incompatible(row, quote=close_ids is not None):
             problems.append("unverified_source")
         # A position may be confirmed before the close, but never after generation.
         eligible = self.timely_ids if close_ids is None else close_ids

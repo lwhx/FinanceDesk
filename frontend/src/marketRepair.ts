@@ -5,7 +5,7 @@ export const quoteLabels: Record<string,string> = {
   open: '开盘', high: '最高', low: '最低', close: '收盘', volume: '成交量',
 }
 
-export type QuoteExclusion = {trade_date:string; version:number; reasons:string[]; conflict_fields?:string[]}
+export type QuoteExclusion = {trade_date:string; version:number; reasons:string[]; conflict_fields?:string[]; by_section?:Partial<Record<"stock_daily"|"portfolio_snapshot",string[]>>}
 
 export function priceConflict(fields?:string[]) {
   const labels = fields?.filter(key=>key!=='volume' && Object.hasOwn(quoteLabels,key))
@@ -16,8 +16,13 @@ export function priceConflict(fields?:string[]) {
 
 export function exclusionNotice(rejected:QuoteExclusion|null, lastDay?:string) {
   if(!rejected)return ''
-  const reasons = rejected.reasons.map(reason=>reason==='price_conflict'
+  const describe = (reasons:string[])=>reasons.map(reason=>reason==='price_conflict'
     ? priceConflict(rejected.conflict_fields) : Object.hasOwn(reasonLabels,reason) ? reasonLabels[reason] : '报价未通过核验')
+  const grouped = (['stock_daily','portfolio_snapshot'] as const).flatMap(key=>{
+    const issues=rejected.by_section?.[key]
+    return issues?.length?[(key==='stock_daily'?'个股行情':'持仓快照')+'（'+describe(issues).join('、')+'）']:[]
+  })
+  const reasons=grouped.length?grouped:describe(rejected.reasons)
   const latest = lastDay ? '图中最近可用收盘价日期为 '+lastDay : '所选时段暂无可用收盘价'
   return rejected.trade_date+' 盘后 V'+rejected.version+' 的最新报价未采纳。'+reasons.join('。')+'。'+latest+'。'
 }
@@ -215,7 +220,7 @@ export function classifyGaps(items:TaskIssue[],raw:string){
     const [symbol,day,kind,evidence,...extra]=line.split(/[,，]/).map(s=>s.trim())
     const key=symbol+'/'+day
     const reason=labels.find(([name,label])=>name===kind||label===kind||name==='suspended'&&kind==='停牌')?.[0] as Exemption|undefined
-    if(!reason||!eligible.has(key)||!evidence||evidence.length>150||records.has(key)||extra.length)
+    if(!reason||!eligible.has(key)||!evidence||/^(未知|暂无|待核实|待补|unknown|n\/a|[-—]+)$/i.test(evidence)||evidence.length>150||records.has(key)||extra.length)
       throw Error('每行须提供唯一的缺收盘价证券、日期、原因及依据。冲突和已有报价不能豁免。')
     records.set(key,{reason,evidence})
   }

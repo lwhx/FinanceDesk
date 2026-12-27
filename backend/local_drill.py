@@ -104,6 +104,19 @@ def record(engine, automatic=False):
     return entry
 
 
+def schedule(interval, results, claims, now):
+    """Use the worker clock and the same retry/claim rules in readiness and execution."""
+    if not interval:
+        return {"due": False, "next_at": None, "retry": False, "claimed": False}
+    retry = bool(results and not results[0]["verified"])
+    next_at = (datetime.fromisoformat(results[0]["at"]) + timedelta(days=1 if retry else interval)
+               if results else None)
+    claimed = bool(claims and now < datetime.fromisoformat(claims[0]["at"]) + timedelta(hours=1)
+                   and (not results or datetime.fromisoformat(results[0]["at"]) < datetime.fromisoformat(claims[0]["at"])))
+    return dict(due=next_at is None or now >= next_at, next_at=next_at.isoformat() if next_at else None,
+                retry=retry, claimed=claimed)
+
+
 def run_due(engine):
     with engine.connect() as conn:
         if not policy(conn)["interval"]:
@@ -116,13 +129,9 @@ def run_due(engine):
             return
         now = datetime.now(timezone.utc)
         claims = admin_history.recent(conn, "local_claim")
-        if claims and now - datetime.fromisoformat(claims[0]["at"]) < timedelta(hours=1):
+        state = schedule(interval, admin_history.recent(conn, "local_restore"), claims, now)
+        if not state["due"] or state["claimed"]:
             return
-        results = admin_history.recent(conn, "local_restore")
-        if results:
-            age = now - datetime.fromisoformat(results[0]["at"])
-            if age < (timedelta(days=interval) if results[0]["verified"] else timedelta(hours=24)):
-                return
         admin_history.append(conn, "local_claim", {}, limit=1)
     return record(engine, automatic=True)
 

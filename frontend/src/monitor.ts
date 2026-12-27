@@ -134,3 +134,14 @@ export function reportRoute(data:MonitorStatus,session:string){
     status==='failed'?'请查失败原因和重试条件':deliveryLabels[status]||stateLabels[status]||'请核对回执'
   return {subscribed,step,receipt}
 }
+
+// A current subscription is not evidence about a historical delivery.
+// Count a version only once even when manual retries created several batches.
+export function reportHistory(data:MonitorStatus,session:string){
+  const current=data.report_diagnostics?.[session]
+  const notices=data.notifications.filter(n=>n.channel==='serverchan'&&n.kind==='report'&&n.report_type===session&&
+    n.trade_date&&n.version)
+  const accepted=new Set(notices.filter(n=>n.status==='accepted').map(n=>n.trade_date+'/'+n.version))
+  const older=notices.find(n=>!current||n.trade_date!==current.trade_date||n.version!==current.version)
+  return {accepted:accepted.size,older}
+}

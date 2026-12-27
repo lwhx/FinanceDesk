@@ -3,7 +3,7 @@ import {pushAdvice} from '../readiness'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut, ApiError } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportRoute, reportReadiness } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportHistory, reportReadiness } from '../monitor'
 import { sessions,sessionTitle } from '../marketSessions'
 import { deliveryAdvice, deliveryLabels, type ReportDiagnostic } from '../publications'
 
@@ -89,15 +89,13 @@ async function simulate(){
   finally{if(seq===simulation)simulating.value=false}
 }
 const reports = computed(()=>sessions.map(session=>({
-  ...session, delivery:monitorData.value?.report_diagnostics?.[session.id],
+  ...session, history:monitorData.value?reportHistory(monitorData.value,session.id):undefined, delivery:monitorData.value?.report_diagnostics?.[session.id],
 })))
 function selectReports(all:boolean) {
   // Never change the external sender, credentials, excerpts or alerts implicitly.
   form.value.report_sessions = all ? sessions.map(s=>s.id) : ['post_market']
 }
-const routes=computed(()=>monitorData.value?sessions.map(s=>({...s,...reportRoute(monitorData.value!,s.id)})):[])
 const lastTest=computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='test'))
-const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
 const loading = ref(false)
 const conflict = ref(false)
@@ -368,41 +366,32 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
           </template>
         </details>
         <strong>报告发布通知 · 仅 Server酱</strong>
-        <ol class="small">
-          <li>启用外发并保存 SendKey · {{monitorData?.channels.serverchan?.state==='configured'?'已配置':'请检查通道状态'}}</li>
-          <li>选择时段并保存 · 已保存 {{monitorData?.report_sessions?.length??'—'}} 个时段{{dirty?'，当前还有未保存修改':''}}</li>
-          <li>先核对测试消息，再检查新报告投递 · {{lastReport?'最近报告已有记录，见下方回执':'最近记录内暂无报告投递'}}。请在微信确认收件。</li>
-        </ol>
         <div v-if="monitorData" class="summary-live">
-          <b>当前生效</b> · {{reportReadiness(monitorData)}}
-          <n-alert v-if="!monitorData.report_sessions?.length" type="warning">尚未订阅任何日报。测试成功和缺报告警都不会自动开启日报推送。</n-alert>
-          <div v-for="s in routes.filter(r=>r.subscribed)" :key="s.id">
-            <strong>{{s.title}}</strong> · {{s.step}}
-            <small v-if="s.receipt&&!monitorData.report_diagnostics?.[s.id]"> · 最近回执 {{s.receipt.trade_date}} V{{s.receipt.version}} {{stateLabels[s.receipt.status]}} {{s.receipt.last_error?errorLabel(s.receipt.last_error):''}}</small>
-          </div>
-          <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>
-          <p>最近测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
-          <p v-for="slot in monitorData.report_sessions" :key="slot">{{sessionTitle(slot)}} · 最新正式归档 {{monitorData.latest_by_session[slot]||'暂无'}}
-            · 近期平台受理 {{monitorData.notifications.filter(n=>n.kind==='report'&&n.channel==='serverchan'&&n.report_type===slot&&n.status==='accepted').length}} 条（仅统计下方回执，微信收件需另行确认）</p>
-          <p v-if="lastReport">最近一条报告通知 · {{noticeType(lastReport)}} · {{stateLabels[lastReport.status]}}</p>
-          <p v-else>最近 50 条记录中没有报告通知。上线前的历史报告和重复提交不会自动补发。</p>
+          <b>当前生效</b> · {{reportReadiness(monitorData)}}{{dirty?'（新修改尚未保存）':''}}
+          <p v-if="monitorData.report_sessions?.length">已订阅 {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')}} · {{monitorData.report_updates?'首版与修订':'仅首版'}}</p>
+          <p v-else-if="!monitorData.notify_enabled||monitorData.channels.serverchan?.state!=='configured'">当前未订阅日报</p>
+          <p>最近通道测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
         </div>
-        <section class="diagnostic" v-if="monitorData?.report_diagnostics">
+        <section class="diagnostic" v-if="monitorData">
           <strong>各时段最近正式报告的推送结果</strong>
-          <p class="small muted">当前订阅影响后续发布。下列回执对应各时段的最新正式版本。平台受理仅表示请求已被接收，微信收件需单独确认。</p>
+          <p class="small muted">按归档日期、时段和版本核对。平台受理后请另行确认手机收件。近期计数仅包含下方记录中的不同正式版本。</p>
           <div class="events-grid">
             <div v-for="s in reports" :key="s.id">
               <b>{{s.title}}</b>
-              <p v-if="monitorData.report_sessions?.length&&!monitorData.report_sessions.includes(s.id)">当前未订阅</p>
               <template v-if="s.delivery">
                 <p>{{s.delivery.trade_date}} · V{{s.delivery.version}}</p>
                 <p v-if="['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)">该版未发送 · {{deliveryAdvice(s.delivery.status)}}</p>
-                <p v-else>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
+                <p v-else-if="s.delivery.status==='unknown'">无完整历史回执，发送情况未知</p>
+                <template v-else>
+                  <p>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
+                  <p v-if="s.delivery.status!=='accepted'" class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
+                </template>
                 <p class="small" v-if="s.delivery.last_error">{{errorLabel(s.delivery.last_error)}}</p>
-                <p v-if="!['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)" class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
                 <p v-if="s.delivery.superseded_count" class="small">同日同时段已有 {{s.delivery.superseded_count}} 批旧版通知因新版受理而停止重试。</p>
               </template>
-              <p v-else class="muted small">暂无正式报告</p>
+              <p v-else class="muted small">{{monitorData.latest_by_session[s.id]?'最新归档 '+monitorData.latest_by_session[s.id]+'，版本回执待核对':'暂无正式报告'}}</p>
+              <small v-if="s.history?.older">其他版本最近回执 · {{s.history.older.trade_date}} V{{s.history.older.version}} {{stateLabels[s.history.older.status]}} {{s.history.older.last_error?errorLabel(s.history.older.last_error):''}}</small>
+              <p class="small" v-if="s.history?.accepted">近期受理 {{s.history.accepted}} 个版本</p>
             </div>
           </div>
         </section>
@@ -421,7 +410,7 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         <label class="event-check"><input type="checkbox" v-model="form.report_updates" />所选报告更新版本时也通知</label>
         <label class="event-check"><input type="checkbox" v-model="form.report_excerpt" />附上已核实的市场结论（最多 120 字）</label>
         <p class="muted small">正式报告归档后发送市场统计和登录链接。预检、测试、重复提交均不推送。请核对站点访问地址，启用结论前请确认文字适合外发。</p>
-        <n-alert v-if="!form.report_sessions.length && form.enabled" type="warning">当前表单未选择报告时段。若需要收盘复盘通知，请勾选「盘后复盘发布」并保存。仅开启异常告警不会订阅报告。</n-alert>
+        <n-alert v-if="!form.report_sessions.length && form.enabled && monitorData?.report_sessions?.length" type="warning">保存后将取消所有日报订阅。</n-alert>
         <n-alert v-if="form.report_sessions.length && !form.enabled" type="warning">请打开「启用外发通知」后保存。</n-alert>
         <n-alert v-else-if="form.report_sessions.length && (clearServerchan || (!form.serverchan_configured && !sendkey.trim()))" type="warning">请填写 Server酱 SendKey，Telegram 不会收到报告内容。</n-alert>
         <n-alert v-if="form.report_sessions.length>form.daily_limit" type="warning">本地每日上限低于所选时段数，超限消息会延后发送。</n-alert>

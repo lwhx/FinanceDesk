@@ -22,6 +22,13 @@ const ScheduledReports=defineAsyncComponent(()=>import('./components/ScheduledRe
 const center=ref<{refresh:()=>Promise<void>}>()
 const backfill=ref<{day:string;session:MarketSession}>()
 const fillPanel=ref<HTMLElement>()
+const reviewTarget=ref<{trade_date:string;version:number;report_type:MarketSession}>()
+const reviewVisit=ref(0)
+function reviewSlot(day:string,version:number,session:MarketSession){
+  navigate('governance')
+  reviewTarget.value={trade_date:day,version,report_type:session}
+  reviewVisit.value++
+}
 let backfillRequest=0
 async function prepareBackfill(day:string,session:MarketSession) {
   const id=++backfillRequest
@@ -37,7 +44,7 @@ async function prepareBackfill(day:string,session:MarketSession) {
     if(target==='calendar'){openCalendar(Number(day.slice(0,4)));notice.value=day+' 日历未知，请先核对。';return}
     if(target==='closed'){notice.value=day+' 为休市日，无需补报。';return}
     if(target==='scheduled'){notice.value=day+' 已有预约，请先核对投递计划。';return}
-    if(target==='revision'){navigate('governance');notice.value=day+' '+sessionTitle(session)+' 已归档 V'+row.version+'，请在质量明细中修订。';return}
+    if(target==='revision'){reviewSlot(day,row.version!,session);notice.value=day+' '+sessionTitle(session)+' 已归档 V'+row.version+'，请在质量明细中修订。';return}
     backfill.value={day,session}
     notice.value=''
   }catch{if(id===backfillRequest&&menu.value==='publications')notice.value='未能确认归档状态，请重试。';return}
@@ -371,6 +378,7 @@ function openCalendar(target?:number){
   navigate('system')
 }
 function navigate(id:string,initialOpeningDate?:string){
+  reviewTarget.value=undefined
   openingDate.value=initialOpeningDate
   if(menu.value==='publications' && id!=='publications' && !reportBusy.value)void centerChanged()
   if(menu.value==='publications' && id!=='publications'){backfillRequest++;backfill.value=undefined}
@@ -508,13 +516,13 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
         <p v-else-if="reports[0] && (reports[0].trade_date>selectedDate || (reports[0].trade_date===selectedDate && reports[0].report_type===selectedSession && detail && reports[0].latest_version>detail.version))" class="muted">当前为历史版本。最新报告为 {{reports[0].trade_date}} · {{sessionTitle(reports[0].report_type)}} V{{reports[0].latest_version}}。</p>
         <p v-if="menu!=='home'&&!detail&&!reportBusy&&selectedDate&&!error" class="muted">{{selectedDate}} · {{session.title}} 尚未归档</p>
         </template>
-        <KeepAlive :key="marketEpoch">
-          <RecheckPanel @changed="centerChanged" v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
+        <KeepAlive :key="marketEpoch" :max="2">
+          <RecheckPanel :key="reviewTarget?reviewVisit:0" :target="reviewTarget" @changed="centerChanged" v-if="menu==='history'||menu==='governance'" :governance="menu==='governance'" @open="openReport"/>
         </KeepAlive>
         <MarketTasks @changed="marketChanged" v-if="menu==='governance'" :positions="r?.portfolio_snapshot" :report-date="r?.trade_date" @import="openCalendar()"/>
         <MarketGaps :key="'governance'+marketEpoch" v-if="menu==='governance'" @import="systemTab='data';navigate('system')"/>
         <VersionChanges v-if="menu==='review'&&detail&&!detail.is_test&&detail.version>1" :current="detail" :key="selectedDate+selectedSession+detail.version"/>
-        <ReportQuality v-if="menu==='review'&&detail" :identity="detail.report.trade_date+'-'+detail.report_type+'-v'+detail.version" :quality="detail.quality"/>
+        <ReportQuality v-if="menu==='review'&&detail" :identity="{trade_date:detail.report.trade_date,report_type:detail.report_type,version:detail.version}" :quality="detail.quality"/>
         <template v-if="menu==='test'"><TestArchive @calendar="openCalendar" @backfill="navigate('publications');prepareBackfill($event,'post_market')" @governance="navigate('governance')" @migrated="afterMigration" @backup="systemTab='backup';navigate('system')"/></template>
         <template v-else-if="menu==='home'">
           <n-card v-if="!reportReady" class="panel"><h2>{{reportBusy?'正在加载日报':selectedDate?session.title+'尚未归档':'等待第一份日报'}}</h2><p class="muted">{{reportBusy?'正在读取指定日期及版本。':selectedDate?'请核对日期、报告版本或查看历史报告。未入库时不展示旧行情。':'请先在系统管理导入交易日历，再通过 MCP 或 JSON 导入日报。'}}</p><n-button v-if="selectedDate&&!reportBusy" size="small" @click="navigate('history')">查看历史报告</n-button><n-button @click="navigate('system')" type="primary">前往系统管理</n-button></n-card>
@@ -548,7 +556,7 @@ onBeforeUnmount(()=>{clearInterval(probeTimer);document.removeEventListener('vis
               <ReportImport :key="backfill.day+backfill.session" :target="backfill" @saved="backfilled"/>
             </n-card>
           </div>
-          <PublicationCenter ref="center" @open="openReport" @backfill="prepareBackfill"
+          <PublicationCenter ref="center" @review="reviewSlot" @open="openReport" @backfill="prepareBackfill"
             @notifications="systemTab='notify';navigate('system')" @calendar="openCalendar"
             @migration="navigate('test')" @monitor="navigate('monitor')"/>
           <ScheduledReports @changed="centerChanged"/>

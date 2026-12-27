@@ -343,10 +343,13 @@ def backup_readiness(ctx: AppContext = Depends(get_ctx)):
         conn.exec_driver_sql("BEGIN")
         policy = local_drill.policy(conn)
         local_history = admin_history.recent(conn, "local_restore")
+        now = datetime.now(SH)
+        local_schedule = local_drill.schedule(policy["interval"], local_history, admin_history.recent(conn, "local_claim"), now)
         drills = admin_history.drills(conn, datetime.now(SH))
     drill = next((item for item in drills["entries"] if item["current"]), None)
     run = next((row for row in status["runs"] if row["current_target"] and row["status"] != "running"), None)
     return {"local": local_snapshots(local_drill.ROOT, live=ctx.engine.url.database, identify=True),
+            "checked_at": now.isoformat(), "local_schedule": local_schedule,
             "policy": policy, "local_history": local_history, "configured": status["configured"], "scheduled": status["enabled"],
             "verified": status["target_verified"], "last_run": run["status"] if run else None,
             "restored": drills["last_verified"], "due": drills["due"],

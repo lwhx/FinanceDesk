@@ -9,6 +9,7 @@ from sqlalchemy import select, tuple_
 
 from ..market_revision import market_revision
 from ..db import calendar
+from ..publication_center import template_targets
 from ..report_quality import assess
 from ..report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
 from ..schemas import ReportType
@@ -82,6 +83,8 @@ def recheck_reports(
     offset: int = Query(0, ge=0, le=2147483647),
     snapshot: str | None = Query(None, pattern="^[a-f0-9]{64}$"),
     summary: bool = False,
+    acceptance: bool = False,
+    template_check: bool = False,
     scope=Depends(_scope),
     ctx: AppContext = Depends(get_ctx),
 ):
@@ -89,17 +92,18 @@ def recheck_reports(
     with ctx.engine.connect() as conn:
         # The version check and payload reads share one SQLite snapshot.
         conn.exec_driver_sql("BEGIN")
-        if snapshot:
+        if snapshot or acceptance:
             keys, total, current = _inventory(conn, scope, offset, limit)
-            if current != snapshot:
+            if snapshot and current != snapshot:
                 raise HTTPException(409, "archive_changed")
             more = offset + limit < total
         else:
             rows = conn.execute(scope.offset(offset).limit(limit + 1)).all()
             keys = [tuple(row) for row in rows[:limit]]
             more = len(rows) > limit
+        extra = {"snapshot": current} if acceptance else {}
         if not keys:
-            return {"items": [], "more": False}
+            return {"items": [], "more": False, **extra}
         reports = select(v.trade_date, v.report_type, v.version, v.payload, v.saved_at).where(
             tuple_(v.trade_date, v.report_type, v.version).in_(keys)
         )
@@ -110,9 +114,25 @@ def recheck_reports(
                 if (payload["trade_date"] != day or test_marker(payload)
                         or storage_key(payload.get("report_type", "daily_market")) != kind):
                     continue
-                quality = assess(payload, conn, saved_at=saved_at)
-                results[day, kind, version] = _summary(payload, quality) if summary else quality
-            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError):
+                if acceptance or template_check:
+                    check = assess(payload, conn, saved_at=saved_at, strict=True,
+                                   targets=template_targets(session_name(kind)))
+                else:
+                    check = assess(payload, conn, saved_at=saved_at)
+                if acceptance:
+                    goals = check["targets"]
+                    # A historical acceptance check is a current diagnosis,
+                    # not a claim about which flags the original client used.
+                    results[day, kind, version] = dict(
+                        met=goals["met"] and not (check["warnings"] or check["exclusions"]),
+                        warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
+                        failed=[k for k, v in goals["rows"].items() if not v["met"]],
+                        zero_usable=check["preflight"]["zero_usable"],
+                        empty=len(goals["completeness"]["gaps"]),
+                        verified=goals["verified"]["usable"])
+                else:
+                    results[day, kind, version] = _summary(payload, check) if summary else check
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):
                 # An unreadable old row must not block its neighbours or echo its content.
                 continue
 
@@ -121,4 +141,4 @@ def recheck_reports(
         quality = results.get((day, kind, version))
         items.append({"trade_date": day, "report_type": session_name(kind), "version": version,
                       "quality": quality, "error": None if quality else "report_unreadable"})
-    return {"items": items, "more": more}
+    return {"items": items, "more": more, **extra}

@@ -235,7 +235,7 @@ def _bridge_publish(body, request, ctx, *, require_clean, targets=None):
                              targets=targets, complete_protocol=request.headers.get("X-MCP-Protocol") == "explicit-v1")
     if info and isinstance(result, dict):
         ctx.usage.observe(ctx.engine, info, "publish_daily_report", result.get("success"),
-                          publication=bridge_profile(request, require_clean, targets))
+                          publication=bridge_profile(request, require_clean, targets, result))
     return result
 
 

@@ -46,6 +46,7 @@ export type PublicationDiagnostic = {
   latest: (ArchiveEvidence & {quality:ArchiveCheck|null}) | null
 }
 export type Slot = {
+  missing_alert?: boolean
   gap_kind?: GapKind | null
   trade_date: string
   report_type: MarketSession
@@ -69,6 +70,7 @@ export type Slot = {
   delivery: Delivery | null
 }
 export type PublicationData = {
+  market_revision?:string
   diagnostics?: Record<MarketSession,PublicationDiagnostic> | null
   today: string
   now: number

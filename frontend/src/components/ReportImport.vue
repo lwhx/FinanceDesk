@@ -179,7 +179,7 @@ async function save() {
         </li>
       </ul>
     </div>
-    <ReportQuality :quality="receipt.quality"/>
+    <ReportQuality :quality="receipt.quality" :identity="{...receipt,preview:receipt.status==='preview'||!!pending}"/>
     <div class="table-tools">
       <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">{{revision?'确认新增正式版 V'+receipt.version:target?'确认补入正式报告':receipt.is_test?'确认导入测试区':'确认导入正式区'}}</n-button>
       <n-button :disabled="busy" size="small" @click="reset">{{ pending?'取消':'关闭' }}</n-button>

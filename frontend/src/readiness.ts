@@ -4,7 +4,10 @@ import type {McpTool} from './mcpScopes.ts'
 import {sessionTitle,type MarketSession} from './marketSessions.ts'
 import type {PublicationData} from './publications.ts'
 export type DrillPolicy={mode:'local'|'webdav'|'both';interval:number;at:string|null}
-export type BackupState={policy?:DrillPolicy;local_history?:{automatic?:boolean;at:string;verified:boolean;snapshot?:string;versions?:number;code?:string;revision?:string}[];local:null|{snapshot?:string;count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
+export type BackupState={
+  checked_at?:string
+  local_schedule?:{due:boolean;next_at:string|null;retry:boolean;claimed:boolean}
+  policy?:DrillPolicy;local_history?:{automatic?:boolean;at:string;verified:boolean;snapshot?:string;versions?:number;code?:string;revision?:string}[];local:null|{snapshot?:string;count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
 export type Activity={server_time:number;grants:Access[]}
 export type Connection={scope:string;active:boolean;configured:boolean}
 export function backupStatus(b?:BackupState){
@@ -13,12 +16,21 @@ export function backupStatus(b?:BackupState){
     b.verified?'当前目标已验证':'当前目标待备份'
   const restore=!b?'校验状态未知':b.failed?'最近恢复校验失败':!b.restored?'未通过恢复校验':b.due?'需重新校验':'近 30 天恢复校验通过'
   const latest=b?.local_history?.[0]
-  const drill=!b?'本地演练状态未知':!latest?'暂无本地演练记录':!latest.verified?'最近本地演练失败':
-    latest.snapshot&&latest.snapshot===b.local?.snapshot?'当前快照演练通过':'快照已变化或不可读，请重新演练'
+  const plan=b?.policy?.interval?b.local_schedule:undefined
+  const same=!!(latest?.snapshot&&b?.local?.count&&latest.snapshot===b.local.snapshot)
+  const now=Date.parse(b?.checked_at??'')
+  const old=!!b?.local?.latest&&now-b.local.latest*1000>=30*86400000
+  const stale=latest?.verified&&!b?.policy?.interval&&now-Date.parse(latest.at)>=30*86400000
+  const timing=!plan?'':plan.claimed?'本轮演练已领取，稍后刷新核对结果':
+    plan.due?(plan.retry?'失败重试已到期':'自动演练已到期')+'，待后台检查':
+    (plan.retry?'下次失败重试':'下次自动演练')+' · '+stamp(plan.next_at)+'（北京时间）'
+  const status=!b?'本地演练状态未知':!latest?'暂无本地演练记录':!latest.verified?'最近本地演练失败':
+    !same?'快照已变化或不可读，请重新演练':plan?.due?'当前快照上轮通过，已到复验期':'当前快照演练通过'
+  const drill=[status,old&&'最新快照已满 30 天，建议更新备份',stale&&'演练已满 30 天，建议复验',timing].filter(Boolean).join(' · ')
   const offsite='异机恢复未在本站验证'
   const mode=b?.policy?.mode??'webdav'
   const remoteOK=!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)
-  const localOK=!!(latest?.verified&&latest.snapshot&&latest.snapshot===b?.local?.snapshot)
+  const localOK=!!(latest?.verified&&same&&!plan?.due)
   const label={webdav:'WebDAV',local:'当前本地快照',both:'本地与 WebDAV'}[mode]
   return {local,drill,remote,restore,offsite,label,ok:mode==='both'?remoteOK&&localOK:mode==='local'?localOK:remoteOK}
 }
