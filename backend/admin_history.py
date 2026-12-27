@@ -30,3 +30,8 @@ def drills(conn, now):
     return dict(due=due, last_verified=latest, entries=[
         dict(at=r["at"], filename=r["filename"], verified=r["verified"], current=r["revision"] == rev)
         for r in entries])
+
+
+def guard_enabled(conn):
+    entries = recent(conn, "mcp_guard")
+    return bool(entries and entries[0]["enabled"])

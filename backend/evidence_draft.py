@@ -18,7 +18,9 @@ class EvidenceSelection(StrictModel):
     version: int = Field(strict=True, ge=1, le=2147483647)
     section: Literal["market_indices", "sector_rankings", "stock_daily", "dragon_tiger_list", "portfolio_snapshot"]
     rows: list[Annotated[int, Field(strict=True, ge=1, le=6000)]] = Field(min_length=1, max_length=500)
-    source_ids: list[str] = Field(min_length=1, max_length=100)
+    source_ids: list[str] = Field(default_factory=list, max_length=100)
+    row_sources: dict[str, Annotated[list[str], Field(min_length=1, max_length=100)]] = Field(
+        default_factory=dict, max_length=500)
     reviewed: StrictBool
 
 
@@ -50,21 +52,30 @@ def prepare(conn, request):
     eligible &= timely_sources(data, day, saved_at=stored.saved_at, earliest=datetime.combine(request.trade_date, time.min, SH))
     if not ids <= eligible or len(ids) != len(request.source_ids):
         raise LedgerError("evidence_source_invalid", 422)
+    if not request.row_sources.keys() <= {str(n) for n in request.rows}:
+        raise LedgerError("evidence_row_invalid", 422)
     closing = closing_sources(data, day, saved_at=stored.saved_at)
     changes = []
     for number in request.rows:
+        chosen = request.row_sources.get(str(number), request.source_ids)
+        ids = set(chosen)
+        if not ids or len(ids) != len(chosen) or not ids <= eligible:
+            raise LedgerError("evidence_source_invalid", 422)
         if number > len(data[section]):
             raise LedgerError("evidence_row_invalid", 422)
         row = data[section][number - 1]
-        if row.get("trade_date") not in (None, "", day) or row.get("source_ids") not in (None, [], request.source_ids):
+        if row.get("trade_date") not in (None, "", day) or row.get("source_ids") not in (None, [], chosen):
             raise LedgerError("evidence_conflict", 422)
         if (session_name(kind) == "post_market" and section in ("stock_daily", "portfolio_snapshot")
                 and row.get("close") is not None and not ids <= closing):
             raise LedgerError("evidence_source_invalid", 422)
-        values = dict(trade_date=day, source_ids=request.source_ids, verification_status="verified")
+        values = dict(trade_date=day, source_ids=chosen, verification_status="verified")
         fields = [key for key, value in values.items() if row.get(key) != value]
         if fields:
-            changes.append(dict(row=number, fields=fields))
+            change = dict(row=number, fields=fields)
+            if request.row_sources:
+                change["source_ids"] = chosen
+            changes.append(change)
             row.update(values)
     if not changes:
         raise LedgerError("repair_duplicate")

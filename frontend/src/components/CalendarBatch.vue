@@ -4,7 +4,11 @@ import { NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { beijingToday } from '../portfolio'
 import { calendarDraft, explicitSessions, combineCalendar, monthCoverage } from '../marketRepair'
-type Range = {start_date:string; end_date:string; missing:string[]}
+import {stamp} from '../time'
+type Evidence={trade_date:string;is_open:number;provider:string|null;tool:string|null;acquired_at:string|null}
+function credible(value:string|null){return !!value?.trim()&&!/^(未知|待补|待核实|暂无|unknown|n\/a|[-—]+)$/i.test(value.trim())}
+function traceable(s:Evidence){return credible(s.provider)&&credible(s.tool)&&!!s.acquired_at}
+type Range = {sources:Evidence[];start_date:string; end_date:string; missing:string[]}
 type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
 const emit = defineEmits<{changed:[]}>()
@@ -73,8 +77,8 @@ async function refresh(){
   rangeError.value=false
   try {
     const years=year.value===-1?[currentYear,currentYear+1]:[year.value]
-    const ranges=await Promise.all(years.map(y=>api<Range>('/market/calendar/gaps'+(y?'?year='+y:''))))
-    const result={start_date:ranges[0].start_date,end_date:ranges[ranges.length-1].end_date,missing:ranges.flatMap(r=>r.missing)}
+    const ranges=await Promise.all(years.map(y=>api<Range>('/market/calendar/gaps?evidence=true'+(y?'&year='+y:''))))
+    const result={start_date:ranges[0].start_date,end_date:ranges[ranges.length-1].end_date,missing:ranges.flatMap(r=>r.missing),sources:ranges.flatMap(r=>r.sources??[])}
     if(request===generation)listing.value=result
   }catch {if(request===generation)rangeError.value=true}
 }
@@ -96,6 +100,7 @@ async function submit(save:boolean) {
     }else{
       if(!source.value.trim()||!acquired.value)throw new Error('请填写来源和采集时间。')
       if(!tool.value.trim())throw new Error('请填写来源工具。')
+      if(!credible(source.value)||!credible(tool.value))throw Error('请填写可核实的来源及工具名称。')
       const batch:Batch={provider:source.value.trim(),tool:tool.value.trim(),status:'verified',
         acquired_at:imported.value?.acquired_at??(acquired.value+(acquired.value.length===16?':00':'')+'+08:00'),sessions:explicitSessions(text.value)}
       if(imported.value&&(!listing.value||batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
@@ -133,22 +138,19 @@ onMounted(refresh)
     </n-alert>
     <details v-if="listing">
       <summary>逐月覆盖核验 · 已覆盖 {{coverage.reduce((n,m)=>n+m.known,0)}} 天 · {{preview?'预览后':'仍'}}缺 {{coverage.reduce((n,m)=>n+m.left,0)}} 天</summary>
-      <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>拟补</th><th>剩余缺口</th></tr></thead>
-        <tbody><tr v-for="m in coverage" :key="m.month"><td>{{m.month}}</td><td>{{m.days}}</td><td>{{m.known}}</td><td>{{m.added}}</td><td>{{m.left}}</td></tr></tbody>
+      <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>有来源记录</th><th>拟补</th><th>剩余缺口</th></tr></thead>
+        <tbody><tr v-for="m in coverage" :key="m.month"><td>{{m.month}}</td><td>{{m.days}}</td><td>{{m.known}}</td><td>{{listing.sources.filter(s=>s.trade_date.startsWith(m.month)&&traceable(s)).length}}</td><td>{{m.added}}</td><td>{{m.left}}</td></tr></tbody>
       </table></div>
+      <details><summary>核对日历来源 · {{listing.sources.filter(traceable).length}} / {{listing.sources.length}} 天有来源记录</summary>
+        <p>请对照交易所公告核实开休市安排。无来源记录的日期须另行核实，未知日期保持空缺。</p>
+        <div v-for="s in listing.sources" :key="s.trade_date">{{s.trade_date}} · {{s.is_open?'开市':'休市'}} · {{traceable(s)?s.provider+' / '+s.tool+' · '+stamp(s.acquired_at):'来源待核实'}}</div>
+      </details>
       <p>仅统计明确记录的开休市日期。若有冲突请先核实，已覆盖不表示来源已复核。</p>
     </details>
     <details v-if="listing?.missing.length">
       <summary>分月补全向导 · {{months.length}} 个月待核对</summary>
       <p>按月下载缺失日期，对照交易所公告填写开市或休市，再导入并预览冲突。只补缺口，未确认的日期请从 CSV 中移除。</p>
       <div class="table-tools"><n-button v-for="month in months" :key="month" size="small" @click="template(month)">{{month}} · {{listing.missing.filter(d=>d.startsWith(month)).length}} 天</n-button></div>
-    </details>
-    <details v-if="listing">
-      <summary>逐月覆盖核验 · 已覆盖 {{coverage.reduce((n,m)=>n+m.known,0)}} 天 · {{preview?'预览后':'仍'}}缺 {{coverage.reduce((n,m)=>n+m.left,0)}} 天</summary>
-      <div class="table-scroll"><table><thead><tr><th>月份</th><th>自然日</th><th>已覆盖</th><th>拟补</th><th>剩余缺口</th></tr></thead>
-        <tbody><tr v-for="m in coverage" :key="m.month"><td>{{m.month}}</td><td>{{m.days}}</td><td>{{m.known}}</td><td>{{m.added}}</td><td>{{m.left}}</td></tr></tbody>
-      </table></div>
-      <p>仅统计明确记录的开休市日期。若有冲突请先核实，已覆盖不表示来源已复核。</p>
     </details>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
     <details>

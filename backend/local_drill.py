@@ -1,4 +1,5 @@
 """Rehearse restoration of the newest standalone CLI snapshot in isolation."""
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -27,6 +28,10 @@ def candidates(directory, live):
 
 def fingerprint(meta):
     return meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+
+
+def snapshot_id(meta):
+    return hashlib.sha256(str(fingerprint(meta)).encode()).hexdigest()
 
 
 def rehearse(live):
@@ -68,7 +73,7 @@ def rehearse(live):
                     if db.execute("PRAGMA foreign_key_check").fetchone():
                         raise BackupError("restore_database_invalid")
                     count = db.execute("SELECT COUNT(*) FROM report_versions").fetchone()[0]
-                return dict(verified=True, modified=int(meta.st_mtime), size=meta.st_size,
+                return dict(verified=True, snapshot=snapshot_id(meta), modified=int(meta.st_mtime), size=meta.st_size,
                             revision=revision, versions=count)
         finally:
             os.close(directory)

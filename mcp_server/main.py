@@ -7,7 +7,7 @@ import os
 import secrets
 
 import httpx
-from backend.mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
+from backend.mcp_scoped import explicit_protocol, PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from backend.mcp_permissions import bearer_value, normalize
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
@@ -86,6 +86,8 @@ def create_mcp_app(
                 "retryable": True,
             }
         req_headers = {"Authorization": "Bearer " + bridge}
+        if explicit_protocol.get():
+            req_headers["X-MCP-Protocol"] = "explicit-v1"
         meta = _current_token_meta.get()
         if meta and meta.get("token_id") is not None:
             req_headers["X-MCP-Token-Id"] = str(meta["token_id"])

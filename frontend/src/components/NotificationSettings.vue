@@ -389,10 +389,14 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         </div>
         <section class="diagnostic" v-if="monitorData?.report_diagnostics">
           <strong>各时段最近正式报告的推送结果</strong>
+          <p class="small muted">当前订阅影响后续发布。下列回执对应各时段的最新正式版本。平台受理仅表示请求已被接收，微信收件需单独确认。</p>
           <div class="events-grid">
             <div v-for="s in reports" :key="s.id">
               <b>{{s.title}}</b>
+              <p>当前订阅 · {{monitorData.report_sessions?.includes(s.id)?monitorData.report_updates?'首版和修订':'仅首版':'未订阅'}}</p>
               <template v-if="s.delivery">
+                <p v-if="['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)">该版未发送</p>
+                <p v-else-if="s.delivery.status==='unknown'">缺少该版回执，无法确认是否发送。</p>
                 <p>{{s.delivery.trade_date}} · V{{s.delivery.version}}</p>
                 <p>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
                 <p class="small" v-if="s.delivery.last_error">{{errorLabel(s.delivery.last_error)}}</p>

@@ -177,4 +177,6 @@ def migrate(engine, day, confirmation, *, reviews=None):
         else:
             conn.execute(delete(reports).where(key))
         conn.execute(delete(pending).where(pending.c.trade_date == day))
+        from . import admin_history
+        admin_history.append(conn, "test_migrations", {"trade_date": day, "retained": remaining})
         return {"success": True, "moved": len(plans[0]["versions"]), "latest_live": remaining}

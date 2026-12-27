@@ -1,6 +1,6 @@
 import {compareGrant,scopeDiff,type McpTool} from './mcpScopes.ts'
-type ToolEvent={time:number;tool:string;ok:boolean;scopes:string[];count:number;expected?:number;preview:boolean;strict?:boolean;missing?:string[]}
-export type Usage={call?:ToolEvent;discovery?:ToolEvent;publication?:ToolEvent}
+type ToolEvent={time:number;tool:string;ok:boolean;scopes:string[];count:number;expected?:number;preview:boolean;strict?:boolean;thresholds?:boolean;missing?:string[]}
+export type Usage={call?:ToolEvent;discovery?:ToolEvent;publication?:ToolEvent;preflight?:ToolEvent}
 export type Access={ref:string;refresh_expires:number|null;scopes?:string[];usage?:Usage;last_access_scopes?:string[]|null;last_access_expires?:number|null}
 export function aligned(scopes:string[]|undefined|null,goal:string[]){
   if(!scopes?.length||!goal.some(s=>s!=='offline_access'))return false
@@ -38,8 +38,21 @@ export function accessReview(g:Access,goal:string[],tools:McpTool[],now:number){
 export function protocolHint(usage?:Usage) {
   const item=usage?.publication
   if(!item?.missing)return '尚无可核对的投递协议记录'
-  if(item.missing.length)return '最近请求缺少或不符合 '+item.missing.join('、')+'。请对比客户端定义，勿降级试投'
+  if(item.missing.length)return '疑似旧版协议，最近请求缺少或不符合 '+item.missing.join('、')+'。请对比客户端定义，勿降级试投'
   if(!item.ok)return '请求参数齐全，执行失败，请核对回执'
   if(!item.strict)return '参数齐全，最近请求未开启严格模式'
+  if(item.thresholds===false)return '严格请求未达到正式保护要求，请检查各时段阈值'
   return item.preview?'最近严格预检成功':'最近严格提交成功，预检须另行核对'
+}
+
+export function jointReview(g:Access,goal:string[],tools:McpTool[],now:number){
+  const review=accessReview(g,goal,tools,now)
+  const check=g.usage?.preflight
+  const needsPreview=goal.includes('reports.write')
+  const verified=check?.tool==='publish_daily_report'&&check.preview&&check.ok&&check.strict&&
+    check.thresholds===true&&check.missing?.length===0&&aligned(check.scopes,goal)&&check.time>=(g.usage?.discovery?.time??Infinity)
+  const complete=review.ready&&(!needsPreview||!!verified)
+  const detail=!review.ready?'等待目录核对':!needsPreview?'无投递权限，跳过协议预检':
+    verified?'目录与严格预检均已通过':'请在同一授权刷新目录后，显式填写全部参数并按保护阈值通过严格预检'
+  return {...review,complete,detail}
 }

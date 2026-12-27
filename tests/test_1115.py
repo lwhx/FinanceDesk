@@ -39,7 +39,13 @@ def test_local_drill_pins_original_and_cleans_up(engine, web, monkeypatch, tmp_p
     assert result.json()["verified"] and result.json()["versions"] == 1
     assert "private" not in result.text and file.read_bytes() == original
     assert list(root.iterdir()) == [file] and counts(engine) == before
-    assert web.get("/api/v1/backups/readiness").is_success
+    readiness = web.get("/api/v1/backups/readiness").json()
+    entry, = readiness["local_history"]
+    assert entry["verified"] and entry["snapshot"] == readiness["local"]["snapshot"]
+    file.touch()
+    changed = web.get("/api/v1/backups/readiness").json()
+    assert changed["local"]["snapshot"] != entry["snapshot"]
+    assert changed["local_history"] == [entry]
     web.cookies.clear()
     assert web.post(DRILL, headers=HEAD).status_code == 401
 
@@ -55,6 +61,8 @@ def test_drill_skips_live_and_rejects_incomplete_files(engine, web, monkeypatch,
     wal = root / "private.db-wal"
     wal.touch()
     assert web.post(DRILL, headers=HEAD).json()["detail"] == "snapshot_in_use"
+    history = web.get("/api/v1/backups/readiness").json()["local_history"]
+    assert [e["code"] for e in history] == ["snapshot_in_use", "snapshot_missing"]
     wal.unlink()
     bad = web.post(DRILL, headers=HEAD)
     assert bad.status_code == 409 and "private" not in bad.text

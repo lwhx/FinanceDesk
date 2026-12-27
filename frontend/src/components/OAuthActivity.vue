@@ -6,7 +6,7 @@ import { api } from '../api'
 import { stamp } from '../monitor'
 
 import ToolActivity from './ToolActivity.vue'
-import {accessReview,protocolHint,aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
+import {jointReview,protocolHint,aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
 interface Grant {
   usage?:Usage
   scopes?:string[]
@@ -28,7 +28,7 @@ const now=ref(0)
 const before=ref<string[]|null>(null)
 const ready=computed(()=>props.active&&aligned(props.saved,props.target))
 const until=ref(0)
-const watching=computed(()=>!!before.value&&ready.value&&now.value<until.value&&!newReviews.value.some(r=>r.ready))
+const watching=computed(()=>!!before.value&&ready.value&&now.value<until.value&&!newReviews.value.some(r=>r.complete))
 function begin(){
   if(!data.value||!ready.value)return
   before.value=data.value.grants.map(g=>g.ref)
@@ -36,7 +36,7 @@ function begin(){
 }
 watch([()=>props.saved?.join(' '),()=>props.active,ready],()=>{before.value=null})
 function focus(){if(watching.value)void load()}
-const reviews=computed(()=>(data.value?.grants??[]).map(g=>({g,...accessReview(g,props.saved??[],props.tools,now.value)})))
+const reviews=computed(()=>(data.value?.grants??[]).map(g=>({g,...jointReview(g,props.saved??[],props.tools,now.value)})))
 const newReviews=computed(()=>reviews.value.filter(r=>before.value&&!before.value.includes(r.g.ref)))
 const busy=ref(false)
 const error=ref('')
@@ -93,26 +93,26 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
       <section>
         <h3>ChatGPT 授权与客户端诊断</h3>
         <n-alert v-if="!active||!reviews.length" type="warning">{{!active?'OAuth 尚未启用':'暂无实际授权'}}。保存默认权限后还需在客户端连接。</n-alert>
-        <n-alert v-for="r in reviews" :key="r.g.ref" :type="!active||!r.ready?'warning':'success'" :show-icon="false">
+        <n-alert v-for="r in reviews" :key="r.g.ref" :type="!active||!r.complete?'warning':'success'" :show-icon="false">
           <strong>{{r.g.ref.slice(0,8)}} · {{active?r.reason:'连接已停用'}}</strong>
-          <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}</p>
+          <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}<br v-if="active"><b v-if="active">联合验收 · {{r.detail}}</b></p>
           <p v-if="r.g.scopes&&saved&&scopeDiff(r.g.scopes,saved).added.length">缺少 {{scopeDiff(r.g.scopes,saved).added.map(scopeLabel).join('、')}}。若需这些能力，请在 ChatGPT 重新连接，自动续期不会增加权限。</p>
         </n-alert>
         <h3>ChatGPT 重新授权向导</h3>
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
           <li>点击开始核对，保持本页打开。在 ChatGPT 中重新连接，逐项核对同意页。</li>
-          <li>刷新客户端工具列表，返回本页自动核对。完成后恢复每分钟检查一次。</li>
+          <li>刷新客户端工具列表。有投递权限时，再用完整参数发起严格预检（dry_run=true），返回本页自动核对。完成后恢复每分钟检查一次。</li>
         </ol>
         <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>
         <p v-if="!ready">请先启用服务并保存目标权限。</p>
         <p v-else-if="before&&!error" role="status">{{recheckAccess(data.grants,before,target,now)}}</p>
         <div v-if="before&&ready&&!error" aria-live="polite">
           <p v-if="watching">已开启自动复核 · 页面可见时每 5 秒检查一次，返回窗口时立即检查。剩余 {{until-now}} 秒。</p>
-          <p v-else-if="!newReviews.some(r=>r.ready)">快速核对已结束，可刷新状态继续比对原记录。</p>
+          <p v-else-if="!newReviews.some(r=>r.complete)">快速核对已结束，可刷新状态继续比对原记录。</p>
           <n-button size="tiny" @click="before=null">结束核对</n-button>
-          <p v-for="r in newReviews" :key="r.g.ref">新授权 {{r.g.ref.slice(0,8)}} · {{r.reason}} · 返回 {{r.seen??'—'}} / 目标 {{r.required??'—'}} 个工具</p>
-          <strong v-if="newReviews.some(r=>r.ready)">新授权和目录核对完成。请再对比客户端参数并进行严格预检。</strong>
+          <p v-for="r in newReviews" :key="r.g.ref">新授权 {{r.g.ref.slice(0,8)}} · {{r.reason}} · {{r.detail}} · 返回 {{r.seen??'—'}} / 目标 {{r.required??'—'}} 个工具</p>
+          <strong v-if="newReviews.some(r=>r.complete)">新授权联合验收通过。实际提交仍须核对回执。</strong>
         </div>
       </section>
       <section v-if="coverage.length">

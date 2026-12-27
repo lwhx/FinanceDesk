@@ -1,4 +1,4 @@
-import type { YearBoundary } from './publications'
+import {deliveryLabels,type YearBoundary } from './publications.ts'
 import {sessionTitle} from './marketSessions.ts'
 import { stamp } from './time.ts'
 export { stamp }
@@ -131,6 +131,6 @@ export function reportRoute(data:MonitorStatus,session:string){
     channel.attempts_today>=channel.daily_limit?'今日请求额度已用完':!archive?'等待首次正式归档':
     !status||status==='unknown'?'近期无最新归档的回执，请查发布中心':
     status==='accepted'?'平台已受理，请核对微信收件':
-    status==='failed'?'请查失败原因和重试条件':status==='updates_disabled'?'未订阅修订版':stateLabels[status]||'请核对回执'
+    status==='failed'?'请查失败原因和重试条件':deliveryLabels[status]||stateLabels[status]||'请核对回执'
   return {subscribed,step,receipt}
 }

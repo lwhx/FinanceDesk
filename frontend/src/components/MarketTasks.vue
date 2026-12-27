@@ -34,7 +34,7 @@ function exportBatches(){
   const payload={id,start_date,end_date,...batches.value,items:filtered.value}
   const link=document.createElement('a')
   link.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
-  link.download='market-gaps-'+id+'-'+start_date+'-'+end_date+'.json'
+  link.download='market-gaps-'+(id||'preview')+'-'+start_date+'-'+end_date+'.json'
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
@@ -85,11 +85,21 @@ async function readProgress(id:number,relist=false){
   if(relist||result.archived!==archived.value)await readList(result.archived,0)
 }
 
-function create(){
+watch([input,start,end],()=>{if(detail.value?.id===0){detail.value=undefined;notice.value=''}})
+function create(temporary=false){
   let scope:TaskScope
   try{scope=taskScope(input.value,start.value,end.value,today)}
   catch(e){error.value=(e as Error).message;notice.value='';return}
   return run(async()=>{
+    if(temporary){
+      const key=JSON.stringify([input.value,start.value,end.value])
+      const result=await api<Omit<TaskProgress,'id'|'archived'|'created_at'>>(path+'/preview',scope)
+      if(key!==JSON.stringify([input.value,start.value,end.value]))return
+      selected.value=0;resetFilters()
+      detail.value={...result,id:0,archived:false,created_at:''}
+      notice.value='临时清单已生成，未创建任务。'
+      return
+    }
     const saved=await api<{id:number;existing:boolean}>(path,scope)
     notice.value=saved.existing?'相同范围已保存，沿用任务 #'+saved.id+'。':'已创建任务 #'+saved.id+'。'
     await readProgress(saved.id,true)
@@ -130,12 +140,13 @@ onMounted(()=>void browse(false,0))
         </n-button>
       </template>
     </details>
-    <form class="row" @submit.prevent="create">
+    <form class="row" @submit.prevent="create()">
       <label class="codes">证券代码
         <input v-model="input" placeholder="SH588710 SZ000823" :disabled="busy" maxlength="500" required>
       </label>
       <label>起始日 <input v-model="start" type="date" min="1990-01-01" :max="today" :disabled="busy" required></label>
       <label>截止日 <input v-model="end" type="date" min="1990-01-01" :max="today" :disabled="busy" required></label>
+      <n-button size="small" attr-type="button" :disabled="busy" @click="create(true)">仅生成缺口清单</n-button>
       <n-button size="small" type="primary" attr-type="submit" :disabled="busy">创建补全任务</n-button>
     </form>
     <div class="row list">
@@ -166,6 +177,7 @@ onMounted(()=>void browse(false,0))
       <n-button v-if="detail" size="small" :disabled="busy" @click="archive(detail)">{{detail.archived?'恢复跟踪':'归档任务'}}</n-button>
     </div>
     <template v-if="detail">
+      <p v-if="!detail.id">临时清单 · {{detail.start_date}} 至 {{detail.end_date}} · 可筛选与导出，保存行情前请创建任务。</p>
       <div class="row summary" aria-live="polite">
         <strong>{{taskStep(detail)}}</strong>
         <span>未知日历 {{detail.calendar_missing.length}} 天</span>
@@ -179,7 +191,7 @@ onMounted(()=>void browse(false,0))
         <n-button size="small" @click="exportBatches">导出分组缺口 JSON</n-button>
         <details v-for="r in batches.requests" :key="r.symbol"><summary>{{r.symbol}} · 待查询 {{r.dates.length}} 天</summary>{{r.dates.join('、')}}</details>
       </details>
-      <TaskPrices v-if="!detail.archived" :key="detail.id" :task="detail" @saved="pricesSaved"/>
+      <TaskPrices v-if="detail.id&&!detail.archived" :key="detail.id" :task="detail" @saved="pricesSaved"/>
       <p class="muted small">每只证券每个已收盘交易日计一条。成交量冲突可能与价格缺口重叠，开高低收齐全时仍需复核冲突。<strong v-if="detail.waiting">今日尚未收盘，收盘后请刷新。</strong></p>
       <div class="row symbols" aria-label="按证券筛选开高低收缺口和冲突">
         <button :aria-pressed="!symbol" @click="symbol=''">全部证券</button>

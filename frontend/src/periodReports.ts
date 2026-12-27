@@ -40,3 +40,9 @@ export const statusLabels:Record<string,string>={complete:'覆盖完整',partial
 export const flowLabels:Record<'turnover_cny'|'net_inflow_cny',string>={turnover_cny:'市场成交额',net_inflow_cny:'资金净流入'}
 export function pct(v:string|null|undefined){return v==null?'—':(Number(v)>0?'+':'')+Number(v).toFixed(2)+'%'}
 export function safeUrl(value:string){try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)?u.href:''}catch{return ''}}
+
+export function coverageRate(archived:number,expected:number|null){
+  if(expected===null)return '日历待核实'
+  if(!expected)return '暂无应报交易日'
+  return '覆盖率 '+(100*archived/expected).toFixed(1)+'%'
+}

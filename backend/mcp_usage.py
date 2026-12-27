@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import admin_history
 from .db import app_settings
 from .mcp_permissions import REQUIRES, SCOPES, permitted
-from .quality_targets import Targets
+from .quality_targets import Targets, guarded_targets
 
 PUBLISH = "publish_daily_report"
 ACTOR = re.compile(r"(?:bearer:[1-9][0-9]{0,18}|oauth:[0-9a-f]{16})")
@@ -27,7 +27,8 @@ def profile(arguments):
         missing.append("report.is_test")
     if report.get("report_type") not in ("pre_market", "intraday", "post_market"):
         missing.append("report.report_type")
-    return {"missing": missing, "strict": arguments.get("require_clean") is True,
+    return {"thresholds": guarded_targets(report.get("report_type"), arguments),
+            "missing": missing, "strict": arguments.get("require_clean") is True,
             "preview": arguments.get("dry_run") is True}
 
 
@@ -54,9 +55,14 @@ class ToolUsage:
             item.update(publication)
         with self._lock:
             record = self._recent.pop(actor, {})
+            if key == "discovery":
+                # A new listing starts a fresh joint check, even within the same second.
+                record.pop("preflight", None)
             record[key] = item
             if name == PUBLISH:
                 record["publication"] = item
+                if item["preview"]:
+                    record["preflight"] = item
             self._recent[actor] = record
             if len(self._recent) > 256:
                 self._recent.popitem(last=False)

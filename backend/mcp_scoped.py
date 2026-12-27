@@ -1,5 +1,8 @@
 """Request-local discovery and invocation checks. SDK tool caches are not authorization."""
 import json
+from contextvars import ContextVar
+
+from .mcp_usage import profile
 
 from mcp import types
 from mcp.server.fastmcp import FastMCP
@@ -10,6 +13,8 @@ from .mcp_queries import TOOLS
 from .report_quality import mcp_exclusions
 from .quality_targets import Targets
 
+
+explicit_protocol = ContextVar("explicit_protocol", default=False)
 
 PUBLISH_DESCRIPTION = """Archive a report. First call dry_run=true (no save or notification).
 Check quality.preflight.rates_pct and zero_usable. Inspect quality.exclusions by field
@@ -62,7 +67,9 @@ def publish_receipt(result):
                 "review_groups": len(groups),
                 "missing_groups": sum(bool(g.get("missing_count")) for g in groups)}
         receipt["quality"] = {**quality, "exclusions": groups, "preflight": plan}
-    if result.get("error_code") in ("quality_review_required", "quality_target_missed"):
+    if result.get("error_code") == "mcp_protocol_required":
+        receipt["hint"] = "Refresh tools/list. Supply all flags and targets, explicit session and is_test, strict mode and positive applicable thresholds. Preview first."
+    if result.get("error_code") in ("quality_review_required", "quality_target_missed", "mcp_protocol_required"):
         return types.CallToolResult(isError=True, structuredContent=receipt,
             content=[types.TextContent(type="text", text=json.dumps(receipt, ensure_ascii=False))])
     return receipt
@@ -157,7 +164,11 @@ class ScopedMCP(FastMCP):
                           "hint": "Send report, dry_run, require_clean and the following top-level targets: "
                                   + ", ".join(Targets.model_fields) + ". Refresh tools/list."}
             else:
-                return await super().call_tool(name, arguments)
+                token = explicit_protocol.set(not profile(arguments)["missing"])
+                try:
+                    return await super().call_tool(name, arguments)
+                finally:
+                    explicit_protocol.reset(token)
         else:
             result = await self.dispatch(identity, name, arguments)
         return types.CallToolResult(isError=not result["success"], structuredContent=result,
