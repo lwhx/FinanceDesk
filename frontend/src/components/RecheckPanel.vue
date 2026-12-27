@@ -38,7 +38,9 @@ const quick = computed(() => [
 const comparison = computed(()=>findings.value.slice(0,14).map(row=>({
   row, values:metrics.map(key=>({key,stat:metricCoverage(row,key)})),
 })))
-const filtered = computed(() => findings.value.filter(f => {
+import {rankRepairs,repairTask} from '../recheck'
+const queue=computed(()=>rankRepairs(findings.value))
+const filtered = computed(() => filter.value==='priority'?queue.value.map(t=>t.row):findings.value.filter(f => {
   if (filter.value.startsWith('coverage:')) return matchesCoverage(f,filter.value,minimum.value)
   return filter.value==='all_issues' ? f.issues.length>0 : f.issues.includes(filter.value)
 }))
@@ -297,6 +299,8 @@ onActivated(() => {
       </div>
       <div class="card">
         <div class="line">
+          <button class="reason" :disabled="!!busy" :aria-pressed="filter==='priority'" @click="filter=filter==='priority'?'':'priority'">历史修复工作台 · {{queue.length}} 份</button>
+          <span v-if="filter==='priority'">已复检范围 · P0 优先查证，P1 修订，P2 检查缺样。同级按日期倒序。点击质量明细逐份预检。</span>
           <strong>行情快筛</strong>
           <label>可用率低于 <select v-model.number="minimum" class="archive-date" :disabled="!!busy">
             <option v-for="n in [100,90,80,70,60,50,25,10,1]" :key="n" :value="n">{{n}}%</option>
@@ -313,6 +317,7 @@ onActivated(() => {
             <optgroup label="行情快筛">
               <option v-for="q in quick" :key="q.id" :value="q.id">{{q.name}} · {{q.count}} 份</option>
             </optgroup>
+            <option value="priority">按修复优先级 · {{queue.length}} 份</option>
             <option value="all_issues">需核对或补全 · {{stats.affected}} 份</option>
             <option v-for="[code,n] in stats.issues" :value="code" :key="code">{{message(code)}} · {{n}} 份</option>
           </select>
@@ -351,7 +356,7 @@ onActivated(() => {
                     {{metricName[k]}} {{metricText(result,k)}}
                   </span>
                 </template><template v-else>{{result?'无法解析':'未复检'}}</template></td>
-                <td>{{result?result.issues.length+' 项':'—'}}</td>
+                <td>{{result?result.issues.length+' 项':'—'}}<div v-if="filter==='priority'&&result">P{{repairTask(result)?.rank}} · {{repairTask(result)?.hint}}</div></td>
                 <td><div class="line">
                   <n-button v-if="!result || result.quality" size="tiny" @click="emit('open', key.trade_date, key.version, key.report_type)">查看日报</n-button>
                   <n-button v-if="result?.quality" size="tiny" :disabled="!!busy" @click="inspect(key,offset)">{{detail?.offset===offset?'收起':'质量明细'}}</n-button>

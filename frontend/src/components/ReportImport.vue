@@ -2,6 +2,7 @@
 import { ref, shallowRef } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { downloadReport, sendReport, defaultTargets, type Receipt, validTargets } from '../api'
+import EvidenceSelection from './EvidenceSelection.vue'
 import QualityTargets from './QualityTargets.vue'
 import { rejectionHints } from '../publications'
 import { fieldLabel, fieldValue, qualityLabels } from '../sections'
@@ -36,6 +37,7 @@ function targetQuery() {
   const t=props.target
   return t?'?'+new URLSearchParams({backfill:t.day+'/'+t.session}):''
 }
+const building=ref(false)
 const busy = ref(false)
 const error = ref('')
 const receipt = ref<RevisionReceipt>()
@@ -81,8 +83,14 @@ async function preflight(event:Event) {
   reset()
   if(file.size>4*1024*1024){error.value='文件超过 4 MiB';return}
   busy.value=true
+  try{await previewDraft(await file.text())}
+  catch{error.value='无法读取日报文件'}
+  finally{busy.value=false}
+}
+async function previewDraft(report:string) {
+  reset()
+  busy.value=true
   try {
-    const report=await file.text()
     const result=await submit('preview',report)
     if(props.target && (result.is_test || result.trade_date!==props.target.day ||
         result.report_type!==props.target.session || (result.success && result.projected_status!=='created'))) {
@@ -123,13 +131,14 @@ async function save() {
 <template>
   <template v-if="revision">
     <p>正式归档 · {{revision.trade_date}} · {{sessionTitle(revision.report_type)}} · 基准 V{{revision.version}}</p>
+    <EvidenceSelection @working="building=$event" :revision="revision" :busy="busy||!validTargets(goals)" @reset="reset" @draft="previewDraft"/>
     <n-button size="small" :disabled="busy" @click="downloadBase">下载此版修订底稿</n-button>
     <p class="muted small">底稿含原文和可能的持仓信息，请妥善保管。底稿和提交保留原始数字，编辑时请使用支持超长整数的工具。依据原始来源补全记录，保留交易日、时段和 base_version={{revision.version}}，更新 generated_at 为实际修订时间。请勿更改测试标记或降低已有核实状态。</p>
     <p>预检只展示差异。确认后将新增正式版本，保留原版，并按现有订阅发送通知。</p>
   </template>
-  <QualityTargets v-model="goals" :busy="busy" @changed="reset"/>
+  <QualityTargets v-model="goals" :busy="busy||building" @changed="reset"/>
   <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
-  <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || !validTargets(goals)" @change="preflight"></label></div>
+  <div class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || building || !validTargets(goals)" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>
   <template v-if="receipt">
     <p><strong>{{receipt.is_test?'测试区':'正式区'}} · {{receipt.trade_date}} · {{sessionTitle(receipt.report_type)}}</strong>

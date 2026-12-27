@@ -12,7 +12,7 @@ from .report_values import (PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, dragon_iss
                             identifier, market_scope, percent, series_readings)
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
-from .quality_targets import Targets, coverage_targets
+from .quality_targets import Targets, coverage_targets, substantive
 from .report_spaces import session_name, test_marker
 
 
@@ -149,11 +149,11 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
     if strict:
         if not payload.get("data_sources"):
             problems.append("data_sources.no_sources")
-        if not any(isinstance(text, str) and text.strip()
-                   for module in ("market_summary", "ai_analysis")
-                   for key in ("conclusion", "summary", "report_markdown", "text")
-                   for text in [payload.get(module, {}).get(key)]):
-            problems.append("market_summary.empty_body")
+        texts = [payload.get(module, {}).get(key) for module in ("market_summary", "ai_analysis")
+                 for key in ("conclusion", "summary", "report_markdown", "text")]
+        if not any(substantive(text) for text in texts):
+            problems.append("market_summary.placeholder" if any(isinstance(t, str) and t.strip() for t in texts)
+                            else "market_summary.empty_body")
     for section, metadata in payload["data_quality"].items():
         refs = metadata.get("source_ids") or []
         if len(refs) != len(set(refs)):
@@ -312,7 +312,9 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
                 if rows:
                     for index in range(len(rows) if isinstance(rows, list) else 1):
                         explain(section, index, reason)
-    goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session)
+    goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session, strict=strict)
+    if strict and goals["verified_empty"] and not goals["verified"]["usable"]:
+        problems.append("data_quality.only_empty_verified")
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
             "preflight": preflight(stats, goals), "targets": goals,
             "modules": modules, "counts": dict(Counter(modules.values())),

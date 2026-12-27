@@ -5,7 +5,10 @@ import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { stamp } from '../monitor'
 
+import ToolActivity from './ToolActivity.vue'
+import {aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
 interface Grant {
+  usage?:Usage
   scopes?:string[]
   last_access_scopes?:string[]|null; last_access_expires?:number|null
   active_access?:{scopes:string[];count:number;latest_expiry:number}[]
@@ -22,6 +25,9 @@ const props=defineProps<{tools:McpTool[];active?:boolean;target:string[];saved?:
 const url='/settings/mcp/oauth'
 const data=ref<Activity>()
 const now=ref(0)
+const before=ref<string[]|null>(null)
+const ready=computed(()=>props.active&&aligned(props.saved,props.target))
+function begin(){if(data.value)before.value=data.value.grants.map(g=>g.ref)}
 const busy=ref(false)
 const error=ref('')
 const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, delta:g.scopes?.length?scopeDiff(g.scopes,props.target):null, comparison:compareGrant(props.tools,g.scopes),
@@ -72,6 +78,17 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <n-alert v-else-if="data.expiring_count" type="warning">有 {{data.expiring_count}} 项授权的刷新期限不足 7 天，请核对相应连接。</n-alert>
       <p>刷新成功 <strong>{{data.refresh_count}}</strong> 次 · 失败 {{data.failure_count}} 次 · 连续失败 {{data.consecutive_failures}} 次</p>
       <n-alert v-if="data.consecutive_failures" type="warning">最近刷新异常 · {{oauthErrorLabel(data.events.find(e=>e.event==='refresh_failed')?.error_code||'')}}。请展开授权事件核对时间，检查客户端凭据和申请范围。授权失效时须重新连接。</n-alert>
+      <section>
+        <h3>ChatGPT 重新授权向导</h3>
+        <ol>
+          <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
+          <li>点击开始核对，保持本页打开。在 ChatGPT 中重新连接，逐项核对同意页。</li>
+          <li>刷新客户端工具列表，再返回此处刷新状态。每分钟也会自动核对一次。</li>
+        </ol>
+        <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>
+        <p v-if="!ready">请先启用服务并保存目标权限。</p>
+        <p v-else-if="before&&!error" role="status">{{recheckAccess(data.grants,before,target,now)}}</p>
+      </section>
       <section v-if="coverage.length">
         <h3>重新授权前核对</h3>
         <p>目标取自上方勾选项 · {{target.map(scopeLabel).join('、')||'尚未选择'}} · {{saved?.slice().sort().join()===target.slice().sort().join()?'已保存':'尚未保存'}}</p>
@@ -104,6 +121,8 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
               <span v-else-if="!g.access_expires||g.access_expires<=now"> · 访问令牌待续期</span>
               <span v-if="c.gaps.length"> · 查看缺少的权限</span>
             </summary>
+            <p>目标权限符合 {{target.filter(s=>s!=='offline_access'&&g.scopes?.includes(s)).length}} / {{target.filter(s=>s!=='offline_access').length}} · {{aligned(g.scopes,target)?'与目标一致':'请核对差异'}} · {{g.refresh_expires&&deadline(g.refresh_expires-now)||'查看上方有效期'}}</p>
+            <ToolActivity :usage="g.usage"/>
             <template v-if="last">
               <p>最近访问使用 <code>{{g.last_access_scopes?.join('、')}}</code> · 令牌剩余 {{remaining(g.last_access_expires??null)}}<br>匹配工具 · <code>{{last.matched.join('、')||'无'}}</code></p>
               <p v-if="last.matched.length<c.matched.length">最近访问令牌的权限较窄。请核对客户端申请的权限，刷新工具目录不会扩大令牌权限。</p>

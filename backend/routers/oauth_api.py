@@ -87,7 +87,12 @@ def active(ctx: AppContext = Depends(get_ctx)):
 def oauth_activity(ctx: AppContext = Depends(get_ctx)):
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
-        return activity(conn)
+        result = activity(conn)
+        actors = {"oauth:" + grant["ref"] for grant in result["grants"]}
+        usage = ctx.usage.snapshot(conn, actors)
+        for grant in result["grants"]:
+            grant["usage"] = usage.get("oauth:" + grant["ref"], {})
+        return result
 
 
 @router.post(SETTINGS + "/grants/{grant_ref}/revoke",

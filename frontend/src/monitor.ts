@@ -116,3 +116,17 @@ export function activeIncidentGroups(data:Pick<MonitorStatus,'active_by_kind'|'i
   return groups.map(group=>({...group,count:group.kinds.reduce((n,k)=>n+(counts[k]??0),0)}))
     .filter(group=>group.count>0)
 }
+
+export function reportRoute(data:MonitorStatus,session:string){
+  const subscribed=!!data.report_sessions?.includes(session)
+  const channel=data.channels.serverchan
+  const receipt=data.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'&&n.report_type===session)
+  const archive=data.latest_by_session[session]
+  const step=!subscribed?'未订阅，按需勾选并保存':!data.notify_enabled?'请开启外发通知':
+    channel?.state!=='configured'?'检查 SendKey':!data.worker_running?'检查后台服务':
+    channel.attempts_today>=channel.daily_limit?'今日请求额度已用完':!archive?'等待首次正式归档':
+    !receipt||receipt.trade_date!==archive?'近期无最新归档的回执，请查发布中心':
+    receipt.status==='accepted'?'平台已受理，请核对微信收件':
+    receipt.status==='failed'?'请查失败原因和重试条件':stateLabels[receipt.status]||'请核对回执'
+  return {subscribed,step,receipt}
+}

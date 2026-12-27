@@ -105,9 +105,14 @@ def _validate(name, scopes):
     return clean, permissions
 
 
-def _check_limit(conn, now):
+def active_count(conn, now=None):
+    now = now or _utc_now()
     deadlines = conn.scalars(select(mcp_tokens.c.expires_at).where(mcp_tokens.c.status == "active"))
-    if sum(not _is_expired(at, now) for at in deadlines) >= MAX_ACTIVE_TOKENS:
+    return sum(not _is_expired(at, now) for at in deadlines)
+
+
+def _check_limit(conn, now):
+    if active_count(conn, now) >= MAX_ACTIVE_TOKENS:
         raise SettingsError("mcp_token_limit_reached", status=409)
 
 

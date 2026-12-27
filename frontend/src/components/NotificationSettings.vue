@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut, ApiError } from '../api'
-import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
+import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportRoute, reportReadiness } from '../monitor'
 import { sessions,sessionTitle } from '../marketSessions'
 import { deliveryAdvice, deliveryLabels, type ReportDiagnostic } from '../publications'
 
@@ -75,6 +75,7 @@ function selectReports(all:boolean) {
   // Never change the external sender, credentials, excerpts or alerts implicitly.
   form.value.report_sessions = all ? sessions.map(s=>s.id) : ['post_market']
 }
+const routes=computed(()=>monitorData.value?sessions.map(s=>({...s,...reportRoute(monitorData.value!,s.id)})):[])
 const lastTest=computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='test'))
 const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
@@ -339,6 +340,11 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         </ol>
         <div v-if="monitorData" class="summary-live">
           <b>当前生效</b> · {{reportReadiness(monitorData)}}
+          <n-alert v-if="!monitorData.report_sessions?.length" type="warning">尚未订阅任何日报。测试成功和缺报告警都不会自动开启日报推送。</n-alert>
+          <div v-for="s in routes" :key="s.id">
+            <strong>{{s.title}}</strong> · {{s.step}}
+            <small v-if="s.receipt"> · 最近回执 {{s.receipt.trade_date}} V{{s.receipt.version}} {{stateLabels[s.receipt.status]}} {{s.receipt.last_error?errorLabel(s.receipt.last_error):''}}</small>
+          </div>
           <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>
           <p>最近测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
           <p v-for="slot in monitorData.report_sessions" :key="slot">{{sessionTitle(slot)}} · 最新正式归档 {{monitorData.latest_by_session[slot]||'暂无'}}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { stamp as siteStamp } from '../time'
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
 
@@ -258,14 +258,18 @@ async function loadRemote() {
 
 type Drills={due:boolean;last_verified:string|null;entries:{at:string;filename:string;current:boolean;verified:boolean}[]}
 const drills=ref<Drills>()
+const drillError=ref(false)
+const lastDrill=computed(()=>drills.value?.entries.find(e=>e.current))
+const recentRun=computed(()=>status.value?.runs.find(r=>r.current_target))
 let drillRequest=0
 async function history(){
   const id=++drillRequest
+  drillError.value=false
   drills.value=undefined
   try{
     const data=await api<Drills>('/backups/verification-history')
     if(id===drillRequest)drills.value=data
-  }catch{ /* Backup actions remain available independently. */ }
+  }catch{if(id===drillRequest)drillError.value=true}
 }
 async function verifyBackup(filename:string) {
   if (stagingFile.value || saving.value) return
@@ -367,6 +371,20 @@ onBeforeUnmount(() => {
   <n-alert v-if="status?.configured && status.target_verified === false" type="warning">
     当前 WebDAV 目标待首次验证。可立即备份，或等待自动任务。连接测试仅检查访问权限。
   </n-alert>
+  <n-card title="首次备份与恢复检查" class="panel">
+    <ol v-if="status">
+      <li>{{status.configured?'已配置 WebDAV':'填写 WebDAV 地址、目录与凭据，保存后测试连接'}}。在站点外安全保存恢复所需密钥。</li>
+      <li>{{status.target_verified?'当前目标已有已验证备份':'执行一次手动备份，等待当前目标验证成功'}} · 定时备份{{status.enabled?'已开启':'未开启'}}</li>
+      <li>选择当前目标的远端文件执行恢复校验。校验不会替换线上数据库。</li>
+    </ol>
+    <p v-else>尚未取得备份配置状态。</p>
+    <n-alert v-if="recentRun?.status==='failed'" type="warning">当前目标最近备份失败，请核对执行记录。</n-alert>
+    <p v-if="drillError" role="alert">恢复校验历史加载失败，无法判断恢复状态。</p>
+    <template v-else-if="drills">
+      <strong>{{lastDrill&&!lastDrill.verified?'最近校验失败，请检查文件和密钥':!drills.last_verified?'当前配置尚未通过恢复校验':drills.due?'已满 30 天，请再次校验':'当前配置近 30 天已通过恢复校验'}}</strong>
+      <p v-if="lastDrill">最近校验 {{siteStamp(lastDrill.at)}} · {{lastDrill.filename}} · {{lastDrill.verified?'通过':'失败'}}</p>
+    </template>
+  </n-card>
   <n-card title="WebDAV 备份配置" class="panel">
     <template #header-extra>
       <n-tag size="small" :type="status?.configured ? 'success' : 'default'">

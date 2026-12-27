@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PositionComparison from './PositionComparison.vue'
 import { formatFinance } from '../financeFormat'
 import FinanceValue from './FinanceValue.vue'
 import { onMounted, ref, watch, computed, onBeforeUnmount } from 'vue'
@@ -103,12 +104,13 @@ onBeforeUnmount(()=>{sequence++;historySequence++;observer?.disconnect();chart?.
           </tr></tbody></table></div>
         <p v-else class="muted">所选日期没有可配对成交。</p>
       </template>
+      <PositionComparison :day="ledger.as_of" :version="ledger.report_version"/>
       <h3>与当日日报快照核对</h3>
       <p v-if="ledger.archive_comparison.status!=='available'" class="muted">缺少已核实完整快照或本地账本，暂无法核对。</p>
       <div v-else class="table-scroll"><table><thead><tr><th>股票</th><th>本地数量</th><th>Dot 快照数量</th><th>差额</th><th>状态</th></tr></thead><tbody><tr v-for="p in ledger.archive_comparison.rows" :key="p.market+p.code"><td>{{p.market}}{{p.code}}</td><td><FinanceValue field="ledger_quantity" :value="p.ledger_quantity"/></td><td><FinanceValue field="archive_quantity" :value="p.archive_quantity"/></td><td><FinanceValue field="quantity_difference" :value="p.difference"/></td><td><n-tag size="small" :type="p.status==='matched'?'success':'warning'">{{p.status==='matched'?'一致':'有差异'}}</n-tag></td></tr></tbody></table><p v-if="!ledger.archive_comparison.rows.length" class="muted">双方均无剩余持仓。</p></div>
     </template>
   </n-card>
-  <PortfolioSync :market-epoch="marketEpoch" :as-of="asOf" />
+  <PortfolioSync @saved="load" :market-epoch="marketEpoch" :as-of="asOf" />
   <n-card title="Dot 历史持仓快照统计" class="panel">
     <template #header-extra><n-button size="small" :loading="historyBusy" @click="loadHistory">刷新</n-button></template>
     <p class="muted">截至 {{asOf||'所选日期'}} 最近 200 个归档日的最新盘后版本。数值缺失时留空。休市或日历待确认的快照只保留在表格中，不进入走势图。市值变化不代表投资收益率。</p>

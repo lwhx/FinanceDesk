@@ -16,6 +16,7 @@ interface Preview {
   confirmation:string; version:number; position_count:number; identical:boolean; report_version:number|null
   changes:{symbol:string;before:Holding|null;after:Holding|null;change:'changed'|'removed'|'added'}[]
 }
+const emit=defineEmits<{saved:[]}>()
 const props=defineProps<{asOf:string;marketEpoch:number}>()
 const url='/portfolio/sync'
 const source=ref('ledger'), empty=ref(false), busy=ref(false), loading=ref(false)
@@ -84,6 +85,7 @@ async function submit(save:boolean){
     if(!save && startedAtEpoch!==props.marketEpoch){notice.value="行情或日历已更新，请重新预览。";return}
     if(!save){preview.value=result;return}
     empty.value=false
+    emit('saved')
     await load()
     notice.value=result.status==='duplicate'?'持仓未变化，已沿用当前版本。':'已保存持仓快照 V'+result.version+'，原始账本和日报保持不变。'
   }catch(e){if(id===requestId)error.value=(e instanceof Error && errors[e.message])||errorText(e)}

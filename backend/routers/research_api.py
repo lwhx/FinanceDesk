@@ -13,6 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
 
 from ..archive import publish
+from ..evidence_draft import EvidenceSelection, prepare
 from ..backtest import (
     PortfolioRun,
     simulate_portfolio,
@@ -33,7 +34,7 @@ from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_v
                              inspect_pending, migrate, preview, session_name, storage_key, test_marker)
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
-from ..portfolio_sync import PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
+from ..portfolio_sync import reconcile, PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
 from ..db import portfolio_syncs, market_daily
 from ..observations import verify_observations
 from ..period_reports import build_period_report
@@ -110,7 +111,9 @@ def internal_query(body: McpCall, ctx: AppContext = Depends(get_ctx)):
     state, info = authorize_token_hash(ctx.engine, ctx.settings_store, body.token_hash)
     if state != "ok" or not info:
         raise HTTPException(401, "unauthorized")
-    return execute(ctx, info, body.name, body.arguments)
+    result = execute(ctx, info, body.name, body.arguments)
+    ctx.usage.observe(ctx.engine, info, body.name, result.get("success"), preview=body.arguments.get("dry_run", body.name.startswith("sync_")) is True)
+    return result
 
 
 def sync_history_page(conn, day, before=None):
@@ -121,6 +124,14 @@ def sync_history_page(conn, day, before=None):
         stmt = stmt.where(c.version < before)
     rows = conn.execute(stmt.order_by(c.version.desc()).limit(31)).mappings().all()
     return {"history": [dict(summary(r), actor=r["actor"]) for r in rows[:30]], "history_more": len(rows) > 30}
+
+
+@router.get("/api/v1/portfolio/reconcile", dependencies=[Depends(require_session)])
+def check_positions(as_of: date, report_version: int | None = Query(None, ge=1, le=2147483647),
+                    ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return reconcile(conn, checked_day(as_of), report_version)
 
 
 @router.get("/api/v1/portfolio/sync/history", dependencies=[Depends(require_session)])
@@ -143,6 +154,13 @@ def sync_details(as_of: date | None = None, version: int | None = Query(None, ge
 @router.post("/api/v1/portfolio/sync", dependencies=[Depends(require_session), Depends(browser_write)])
 def sync_positions(body: SyncInput, ctx: AppContext = Depends(get_ctx)):
     return synchronize(ctx, "web", body)
+
+
+@router.post("/api/v1/report-repairs/evidence", dependencies=[Depends(require_session), Depends(browser_write)])
+def evidence_draft(body: EvidenceSelection, ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return prepare(conn, body)
 
 
 @router.post("/api/v1/report-repairs/preview", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -205,10 +223,18 @@ def _bridge_publish(body, request, ctx, *, require_clean, targets=None):
     raw_tid = request.headers.get("x-mcp-token-id", "").strip()
     tid = int(raw_tid) if raw_tid.isdigit() else None
     tname = None
+    info = None
     if tid is not None:
         with ctx.engine.connect() as conn:
-            tname = conn.execute(select(mcp_tokens.c.name).where(mcp_tokens.c.id == tid)).scalar_one_or_none()
-    return _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean, targets=targets)
+            row = conn.execute(select(mcp_tokens.c.name, mcp_tokens.c.scopes).where(mcp_tokens.c.id == tid)).first()
+            if row:
+                tname = row.name
+                info = {"actor": f"bearer:{tid}", "scopes": row.scopes.split()}
+    result = _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean, targets=targets)
+    if info and isinstance(result, dict):
+        ctx.usage.observe(ctx.engine, info, "publish_daily_report", result.get("success"),
+                          publication={"strict": require_clean})
+    return result
 
 
 @router.post("/api/v1/reports/preview", dependencies=[Depends(require_session), Depends(browser_write)])

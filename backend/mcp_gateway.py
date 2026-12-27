@@ -189,6 +189,8 @@ def build_mcp_gateway(ctx):
                 tool_ran = _tool_invoked.get()
                 _tool_invoked.reset(invoked_token)
                 _current_token_meta.reset(ctx_token)
+                if scope.get("method") == "POST" and req_chunks and res_chunks:
+                    await run_in_threadpool(ctx.usage.observe_http, ctx.engine, info, req_chunks, res_chunks)
                 if (
                     scope.get("method") == "POST"
                     and "reports.write" in info["scopes"]

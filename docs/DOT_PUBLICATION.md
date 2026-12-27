@@ -2,6 +2,10 @@
 
 在「自动发布中心 → 已备稿定时发布 → Dot 自动发布模板与完整测试示例」选择时段，再复制模板到已有授权的 Dot 任务。此操作只复制文本，不会创建任务、连接行情源或发送通知。下方的 JSON 使用虚构数据，只供测试预检。网页手动导入和预约只接收其中的 `report` 对象，质量目标在页面上单独填写。预约只接受正式稿。
 
+## v1.1.13 客户端自检
+
+三时段均先确认工具定义支持 `report`、`dry_run`、`require_clean` 和五项质量目标，确认 `report.is_test` 及 `report.report_type`。发现旧版定义时停止归档，交付聊天报告并列出缺项。核对实际授权、刷新工具，再以相同目标预检。禁止用正式提交探测连接。严格预检拒绝只有待补、暂无或 TODO 的正文，空模块不能提高核实率。现有定时任务不会随站点版本变化。
+
 ## v1.1.9 预检要求
 
 先以 `dry_run=true` 和正式任务相同的质量目标预检。检查 `success`、`projected_status`、`quality.targets.rows`、`quality.preflight.zero_usable`、`quality.warnings` 和 `quality.exclusions`。若回执不全、预检失败、未达标、有警告或排除项，模板要求停止投递，结合 `quality.preflight.guidance` 列出缺失字段与原始行号。接口行号从 0 开始，页面从 1 开始。仅凭原始证据修正后重新预检，保留原有质量目标。已有外部任务不会被升级自动替换。

@@ -20,11 +20,13 @@ const outstanding=computed(()=>{
   const provided=new Set(preview.value.batch.sessions.map(s=>s.trade_date))
   return listing.value.missing.filter(day=>!provided.has(day))
 })
-function template(){
+watch([source,acquired,text],()=>{verified.value=false},{flush:'sync'})
+const months=computed(()=>Array.from(new Set(listing.value?.missing.map(d=>d.slice(0,7)))))
+function template(month=''){
   if(!listing.value)return
   const link=document.createElement('a')
-  link.href=URL.createObjectURL(new Blob([listing.value.missing.map(d=>d+',').join('\n')],{type:'text/csv'}))
-  link.download='calendar-'+listing.value.start_date+'.csv'
+  link.href=URL.createObjectURL(new Blob([listing.value.missing.filter(d=>d.startsWith(month)).map(d=>d+',').join('\n')],{type:'text/csv'}))
+  link.download='calendar-'+(month||listing.value.start_date)+'.csv'
   link.click()
   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
 }
@@ -79,6 +81,8 @@ async function submit(save:boolean) {
         acquired_at:acquired.value+':00+08:00',sessions:explicitSessions(text.value)}
       if(year.value===-1 && (!listing.value || batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
         throw Error('跨年批次只接受今年和明年，请核对日期范围。')
+      if(year.value>0&&batch.sessions.some(s=>!s.trade_date.startsWith(year.value+'-')))
+        throw Error('存在不属于所选年份的日期，请切换范围或分批提交。')
       preview.value={batch,result:await api<Summary>(url,{...batch,dry_run:true})}
     }
   }catch(e){
@@ -94,9 +98,10 @@ onMounted(refresh)
   <section>
     <div class="table-tools">
       <label>范围 <select v-model.number="year" :disabled="busy" @change="refresh">
-        <option :value="0">未来 90 天</option><option :value="-1">今年及明年</option><option v-for="y in [currentYear-1,currentYear,currentYear+1]" :key="y" :value="y">{{y}} 年全年</option>
+        <option :value="0">未来 90 天</option><option :value="-1">今年及明年</option><option v-for="y in [...new Set([currentYear-1,currentYear,currentYear+1,2027])]" :key="y" :value="y">{{y}} 年全年</option>
       </select></label>
-      <n-button size="small" :disabled="busy||!listing?.missing.length" @click="template">下载待核对日期 CSV</n-button>
+      <n-button size="small" :disabled="busy||!listing?.missing.length" @click="template()">下载待核对日期 CSV</n-button>
+      <n-button size="small" :disabled="busy" @click="year=2027;refresh()">核对 2027 全年</n-button>
       <strong v-if="listing">{{year===-1?'跨年':year?year+' 年':'未来 90 天'}}日历缺口 {{listing.missing.length}} 天</strong>
       <span v-if="rangeError">无法读取日历缺口。</span>
       <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
@@ -105,6 +110,11 @@ onMounted(refresh)
     <n-alert v-if="listing?.missing.some(d=>d.slice(0,4)!==listing?.start_date.slice(0,4))" type="warning">
       跨年日历待补。请先按交易所公告逐日核对开市与休市，再展开下方批量补入，预览、确认并刷新缺口。未知日期不可直接当作休市。
     </n-alert>
+    <details v-if="listing?.missing.length">
+      <summary>分月补全向导 · {{months.length}} 个月待核对</summary>
+      <p>按月下载缺失日期，对照交易所公告填写开市或休市，再导入并预览冲突。只补缺口，未确认的日期请从 CSV 中移除。</p>
+      <div class="table-tools"><n-button v-for="month in months" :key="month" size="small" @click="template(month)">{{month}} · {{listing.missing.filter(d=>d.startsWith(month)).length}} 天</n-button></div>
+    </details>
     <details v-if="listing?.missing.length"><summary>查看待核对日期</summary><p>{{listing.missing.join('、')}}</p></details>
     <details>
       <summary>批量补入开休市日期</summary>
@@ -120,6 +130,7 @@ onMounted(refresh)
       </fieldset>
       <n-button size="small" :disabled="!verified||busy" @click="submit(false)">预览日历变更</n-button>
       <div v-if="preview">
+        <p>提交清单 · 开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天 · 休市 {{preview.batch.sessions.filter(s=>!s.is_open).length}} 天 · 已有相同记录 {{preview.batch.sessions.length-preview.result.calendar_added-preview.result.calendar_conflicts.length}} 天</p>
         <p v-if="listing">当前范围仍有 {{outstanding.length}} 天未覆盖，空缺继续保持未知。</p>
         <details><summary>逐日核对本批全部开休市状态</summary>
           <div v-for="day in preview.batch.sessions" :key="day.trade_date">{{day.trade_date}} · {{day.is_open?'开市':'休市'}}</div>

@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 
 from ..db import sessions
+from ..mcp_usage import ToolUsage
 from ..security import LoginLimiter, token_hash
 
 COOKIE = "financedesk_session"
@@ -32,6 +33,7 @@ class AppContext:
     mcp_diagnostics: Any = None
 
     last_preview: dict | None = None
+    usage: ToolUsage = field(default_factory=ToolUsage)
 
     def note_preview(self, result, strict, actor="bridge"):
         # Keep only a public diagnostic in memory, never the draft, credentials or raw headers.
