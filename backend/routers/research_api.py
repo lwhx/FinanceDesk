@@ -64,7 +64,7 @@ class McpAuthorizeInput(BaseModel):
 
 
 def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=None, token_name=None, dry_run=False,
-                    *, backfill: str | None = None, require_clean: bool = False, targets=None, repair=None):
+                    *, backfill: str | None = None, require_clean: bool = False, targets=None, repair=None, complete_protocol=False):
     if backfill is not None and backfill != f"{body.trade_date}/{session_name(body.report_type)}":
         raise HTTPException(422, "backfill_target_mismatch")
     try:
@@ -74,7 +74,7 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             ctx.current_origin(),
             source=source, dry_run=dry_run, backfill=backfill is not None, require_clean=require_clean, targets=targets,
             token_id=token_id,
-            token_name=token_name, repair=repair,
+            token_name=token_name, repair=repair, complete_protocol=complete_protocol,
         )
         if dry_run and source == "mcp":
             ctx.note_preview(result, require_clean)
@@ -230,7 +230,8 @@ def _bridge_publish(body, request, ctx, *, require_clean, targets=None):
             if row:
                 tname = row.name
                 info = {"actor": f"bearer:{tid}", "scopes": row.scopes.split()}
-    result = _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean, targets=targets)
+    result = _persist_report(ctx, body, "mcp", token_id=tid, token_name=tname, require_clean=require_clean,
+                             targets=targets, complete_protocol=request.headers.get("X-MCP-Protocol") == "explicit-v1")
     if info and isinstance(result, dict):
         ctx.usage.observe(ctx.engine, info, "publish_daily_report", result.get("success"),
                           publication={"strict": require_clean})
@@ -246,6 +247,21 @@ class MigrationRequest(BaseModel):
     trade_date: date
     confirmation: str = Field(min_length=64, max_length=64)
     reviews: list[str] = Field(default_factory=list)
+
+
+@router.get("/api/v1/test-migration-followup", dependencies=[Depends(require_session)])
+def migration_followup(ctx: AppContext = Depends(get_ctx)):
+    from .. import admin_history
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        entries = admin_history.recent(conn, "test_migrations")
+        days = [item["trade_date"] for item in entries]
+        r, c = reports.c, calendar.c
+        live = dict(conn.execute(select(r.trade_date, r.latest_version).where(
+            r.trade_date.in_(days), r.report_type == LIVE)).all())
+        opened = dict(conn.execute(select(c.trade_date, c.is_open).where(c.trade_date.in_(days))).all())
+        return [dict(item, latest=live.get(item["trade_date"]), is_open=opened.get(item["trade_date"]))
+                for item in entries]
 
 
 @router.get("/api/v1/test-migrations", dependencies=[Depends(require_session)])

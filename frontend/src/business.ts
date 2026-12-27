@@ -1,5 +1,5 @@
 import {sessions,type MarketSession} from './marketSessions.ts'
-import {deliveryLabels,type PublicationData,type Slot} from './publications.ts'
+import {gapKind,gapBreakdown,deliveryLabels,type PublicationData,type Slot} from './publications.ts'
 import type {Incident} from './monitor.ts'
 
 const origins={mcp:'MCP',scheduled:'站内定时',manual:'手动',unknown:'来源待确认'}
@@ -7,9 +7,10 @@ export function traceSlot(row:Slot){
   const archived=!!row.version
   const origin=row.archive_source??'unknown'
   const automatic=archived&&(origin==='mcp'||origin==='scheduled')
-  const task=row.schedule?.status==='running'?'预约执行中':row.schedule?'已预约':
+  const gap=gapKind(row)
+  const task=gap==='unconfirmed'?'计划待核对':row.schedule?.status==='running'?'预约执行中':row.schedule?'已预约':
     row.schedule_failed?'有预约失败记录':row.migration_pending?'待迁移测试稿':
-    row.state==='rejected'?'投递被拒':row.state==='test_only'?'仅测试稿':row.overdue?'超期未归档':row.gap_kind==='unconfirmed'?'计划待确认':'未见进行中预约'
+    row.state==='rejected'?'投递被拒':row.state==='test_only'?'仅测试稿':gap==='missing'?'超期未归档':'未见进行中预约'
   const receipt=row.delivery?.status??'unknown'
   return {automatic,task,archive:archived?origins[origin]+' V'+row.version:'无正式稿',
     receipt:archived?deliveryLabels[receipt]??'回执未知':'—',accepted:archived&&receipt==='accepted',
@@ -17,17 +18,19 @@ export function traceSlot(row:Slot){
 }
 export function reconcile(data:PublicationData,id:MarketSession){
   const subscribed=data.report_sessions.includes(id)
-  const items=data.rows.filter(r=>r.report_type===id&&(r.version||r.schedule||r.schedule_failed||
+  const rows=data.rows.filter(r=>r.report_type===id)
+  const gaps=gapBreakdown(rows)
+  const items=rows.filter(r=>(r.version||r.schedule||r.schedule_failed||
       r.migration_pending||r.state==='rejected'||r.state==='test_only'||r.overdue||r.gap_kind==='unconfirmed'))
-    .map(r=>({...traceSlot(r),day:r.trade_date,overdue:r.overdue,version:r.version}))
+    .map(r=>({...traceSlot(r),day:r.trade_date,overdue:gapKind(r)==='missing',version:r.version}))
     .sort((a,b)=>b.day.localeCompare(a.day))
   const archives=items.filter(i=>i.version)
   const latest=archives[0]
   const push=!subscribed?'未订阅':data.serverchan_state!=='configured'?'通道待检查':
     !latest?'等待正式稿':latest.accepted?'最新版本平台已受理':
-    latest.prior?'仅见其他版本已受理，当前版待核对':(latest.version??0)>1&&!data.report_updates?'当前仅订阅首版，请核对修订记录':'核对最近回执'
+    latest.prior?'仅见其他版本已受理，当前版待核对':(latest.version??0)>1&&!data.report_updates?'当前仅订阅首版，请核对修订记录':'最新版 · '+latest.receipt
   return {items,latest,push,subscribed,archived:archives.length,automatic:archives.filter(i=>i.automatic).length,
-    overdue:items.filter(i=>i.overdue).length,accepted:archives.filter(i=>i.accepted).length}
+    overdue:gaps.missing,unconfirmed:gaps.unconfirmed,accepted:archives.filter(i=>i.accepted).length}
 }
 export function businessRows(data:PublicationData){
   return sessions.map(s=>({...s,...reconcile(data,s.id)}))

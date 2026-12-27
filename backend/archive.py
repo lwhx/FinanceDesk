@@ -120,9 +120,16 @@ def _future_retry(conn, key, generated, payload, legacy):
     return None
 
 
+def protocol_ready(report, explicit, strict, targets):
+    from .quality_targets import guarded_targets
+    return (explicit and strict and report.is_test is False
+            and report.report_type in ("pre_market", "intraday", "post_market")
+            and targets is not None and guarded_targets(report.report_type, targets.model_dump()))
+
+
 def publish(engine, report: DailyReport, origin: str, source: str="unknown",
             token_id: int | None=None, token_name: str | None=None, dry_run: bool=False,
-            *, backfill: bool=False, require_clean: bool=False, targets=None, repair=None):
+            *, backfill: bool=False, require_clean: bool=False, targets=None, repair=None, complete_protocol=False):
     payload = report.model_dump(mode="json")
     day = report.trade_date.isoformat()
     is_test = test_marker(payload)
@@ -133,6 +140,13 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+        if source == "mcp" and not dry_run and not is_test:
+            from .admin_history import guard_enabled
+            if guard_enabled(conn) and not protocol_ready(report, complete_protocol, require_clean, targets):
+                return {"success": False, "status": "rejected", "dry_run": True,
+                        "projected_status": None, "error_code": "mcp_protocol_required",
+                        "retryable": False, "report_url": None, "version": None,
+                        "is_test": False, "report_type": session, "quality": None, "trade_date": day}
         # Use the same SQLite snapshot (write lock for submissions) for the
         # quality decision and insert, even if the client already did a dry run.
         saved_at = now()

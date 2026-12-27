@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.responses import JSONResponse
 
 from . import oauth
-from .mcp_scoped import PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
+from .mcp_scoped import explicit_protocol, PUBLISH_DESCRIPTION, ScopedMCP, publish_receipt
 from .mcp_queries import execute
 from .mcp_permissions import bearer_value
 from .archive import publish
@@ -81,7 +81,8 @@ def _response_indicates_error(raw_body: bytes) -> bool:
     structured = result.get("structuredContent")
     # The SDK may invoke tools in a child task. A strict preflight refusal is
     # an intentional read-only result, not a failed JSON schema submission.
-    return not (isinstance(structured, dict) and structured.get("error_code") in ("quality_review_required", "quality_target_missed"))
+    return not (isinstance(structured, dict) and structured.get("error_code") in (
+        "quality_review_required", "quality_target_missed", "mcp_protocol_required"))
 
 
 def build_mcp_gateway(ctx):
@@ -122,7 +123,7 @@ def build_mcp_gateway(ctx):
                 publish, ctx.engine,
                 report,
                 ctx.current_origin(),
-                source="mcp", dry_run=dry_run, require_clean=require_clean,
+                source="mcp", dry_run=dry_run, complete_protocol=explicit_protocol.get(), require_clean=require_clean,
                 targets=Targets(min_completeness=min_completeness, min_verified=min_verified,
                                 min_indices=min_indices, min_sectors=min_sectors, min_closes=min_closes),
                 token_id=meta.get("id"),

@@ -7,6 +7,7 @@ import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
 import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Preview={at:number;actor:string;strict:boolean;session:string;test:boolean;success:boolean;code?:string}
+import PublishGuard from './PublishGuard.vue'
 import ToolActivity from './ToolActivity.vue'
 import {protocolHint,type Usage} from '../accessCheck'
 type Catalog={reminders?:{monitor:boolean;subscribed:boolean};usage?:Record<string,Usage>;last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
@@ -139,6 +140,7 @@ onMounted(load)
           <td>{{t.parameters.join('、')||'无'}}</td></tr></tbody></table></div>
       </details>
     </template>
+    <PublishGuard />
   </n-card>
 </template>
 <style scoped>

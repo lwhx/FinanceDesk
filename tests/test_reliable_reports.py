@@ -167,6 +167,8 @@ def test_legacy_0009_quarantine_and_confirmed_migration(tmp_path, formal):
         assert client.post(route, json=plan, headers=HEAD).json()["moved"] == len(plan["versions"])
         assert client.post(route, json=plan, headers=HEAD).status_code == 409
         assert client.get(route).json() == []
+        followup, = client.get("/api/v1/test-migration-followup").json()
+        assert followup["trade_date"] == DAY and followup["latest"] == formal
         assert client.get("/api/v1/reports/"+DAY+f"?test=true&version={target}").json()["report"] == json.loads(raw)
         assert len(client.get("/api/v1/stocks?q=000001").json()) == int(formal is not None)
     check_formal()

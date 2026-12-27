@@ -8,7 +8,7 @@ import {reconcile} from '../business'
 import PublicationWizard from './PublicationWizard.vue'
 import PublicationQuality from './PublicationQuality.vue'
 import { sessions, type MarketSession } from '../marketSessions'
-import {deliveryPath,archiveQuality, gapBreakdown, plansDiffer, planPreset, planChanges, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
+import {deliveryPath,archiveQuality, plansDiffer, planPreset, planChanges, publicationChecks, type PublicationPlans, type PublicationData} from '../publications'
 
 const props = defineProps<{ data:PublicationData; revision:string; disabled:boolean }>()
 const emit = defineEmits<{open:[day:string,version:number,session:MarketSession];saved:[];monitor:[];notifications:[]}>()
@@ -34,7 +34,6 @@ const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
 const summary = computed(()=>publicationChecks(props.data).map(s=>({
   ...s, trace:reconcile(props.data,s.id), path:deliveryPath(props.data,s.id), activity:props.data.diagnostics?.[s.id],
-  gaps:gapBreakdown(props.data.rows.filter(row=>row.report_type===s.id)),
 })))
 const capability = ref('正在核对本站工具目录…')
 onMounted(async()=>{
@@ -139,7 +138,7 @@ async function next() {
             <p>只对照同一日期、时段与版本。预约信息来自本站，无法证明外部任务是否执行。</p>
           </details>
           <p v-if="s.deliveryHint" class="attention">{{s.deliveryHint}}</p>
-          <p>所选期间缺报 {{s.gaps.missing}} · 待核对 {{s.gaps.unconfirmed}}</p>
+          <p>所选期间缺报 {{s.trace.overdue}} · 待核对 {{s.trace.unconfirmed}}</p>
           <p>站内预约 · {{s.activity.running ? '执行中' : s.activity.appointment_at!=null ? '下次尝试 '+stamp(s.activity.appointment_at,data.timezone) : '无进行中的预约'}}</p>
           <p v-if="s.activity.mcp">最近 MCP 入库 · {{s.activity.mcp.trade_date}} V{{s.activity.mcp.version}}<br>{{stamp(s.activity.mcp.at,data.timezone)}}<br><span class="muted" v-if="revision==='initial'">首次入库报告日 {{s.activity.mcp.first_day}}</span></p>
           <p v-else>暂无 MCP 正式入库记录</p>

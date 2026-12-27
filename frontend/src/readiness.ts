@@ -1,9 +1,9 @@
 import {stamp} from './time.ts'
-import {accessReview,type Access} from './accessCheck.ts'
+import {jointReview,type Access} from './accessCheck.ts'
 import type {McpTool} from './mcpScopes.ts'
 import {sessionTitle,type MarketSession} from './marketSessions.ts'
 import type {PublicationData} from './publications.ts'
-export type BackupState={local:null|{count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
+export type BackupState={local_history?:{at:string;verified:boolean;snapshot?:string;versions?:number;code?:string;revision?:string}[];local:null|{snapshot?:string;count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
 export type Activity={server_time:number;grants:Access[]}
 export type Connection={scope:string;active:boolean;configured:boolean}
 export function backupStatus(b?:BackupState){
@@ -11,16 +11,21 @@ export function backupStatus(b?:BackupState){
   const remote=!b?'WebDAV 状态未知':!b.configured?'WebDAV 未配置':b.last_run==='failed'?'最近备份失败':
     b.verified?'当前目标已验证':'当前目标待备份'
   const restore=!b?'校验状态未知':b.failed?'最近恢复校验失败':!b.restored?'未通过恢复校验':b.due?'需重新校验':'近 30 天恢复校验通过'
-  return {local,remote,restore,ok:!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)}
+  const latest=b?.local_history?.[0]
+  const drill=!b?'本地演练状态未知':!latest?'暂无本地演练记录':!latest.verified?'最近本地演练失败':
+    latest.snapshot&&latest.snapshot===b.local?.snapshot?'当前快照演练通过':'快照已变化或不可读，请重新演练'
+  const offsite='异机恢复未在本站验证'
+  return {local,drill,remote,restore,offsite,ok:!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)}
 }
 export function clientStatus(config:Connection|undefined,data:Activity|undefined,tools:McpTool[]){
   if(!config||!data||!Array.isArray(data.grants)||!tools.length)return {ok:false,note:'授权或工具目录读取失败'}
   if(!config.active)return {ok:false,note:config.configured?'OAuth 已暂停':'OAuth 未配置'}
-  const reviews=data.grants.map(g=>accessReview(g,config.scope.split(' '),tools,data.server_time))
+  const reviews=data.grants.map(g=>jointReview(g,config.scope.split(' '),tools,data.server_time))
   if(!reviews.length)return {ok:false,note:'尚无实际连接'}
   const count=reviews.filter(r=>r.ready).length
+  const complete=reviews.filter(r=>r.complete).length
   const first=reviews.find(r=>!r.ready)??reviews[0]
-  return {ok:count===reviews.length,note:count+' / '+reviews.length+' 个连接符合目标 · '+first.reason+
+  return {ok:count===reviews.length,joint:complete===reviews.length,note:complete+' 个连接联合验收通过 · '+count+' / '+reviews.length+' 个连接符合目标 · '+first.reason+
     ' · 授权 '+(first.granted??'—')+' / 目标 '+(first.required??'—')+' 个工具'}
 }
 export function deliveryStatus(center?:PublicationData){

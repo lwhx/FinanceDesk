@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from typing import Annotated
 from sqlalchemy import select, func
 
-from ..db import calendar_sources, market_daily, market_tasks
+from ..db import calendar, calendar_sources, market_daily, market_tasks
 from ..market_tasks import describe, progress, save_scope
-from ..market_batches import BackfillPlan, CalendarBatch, PriceBatch, calendar_gaps
+from ..market_batches import BackfillPlan, CalendarBatch, PriceBatch, calendar_gaps, plan
 from ..market_data import Symbol, chart, coverage_gaps, MarketBatch, History, ingest, history
 from .deps import AppContext, browser_write, get_ctx, require_session
 
@@ -32,13 +32,21 @@ def upload_calendar(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
 
 @router.get("/calendar/gaps")
 def upcoming(days: int = Query(90, ge=1, le=366), year: int | None = Query(None, ge=1990, le=2100),
-             ctx: AppContext = Depends(get_ctx)):
+             evidence: bool = False, ctx: AppContext = Depends(get_ctx)):
     start = datetime.now(SH).date() + timedelta(days=1)
     end = start + timedelta(days=days - 1)
     if year is not None:
         start, end = date(year, 1, 1), date(year, 12, 31)
     with ctx.engine.connect() as conn:
-        return {"start_date": start, "end_date": end, "missing": calendar_gaps(conn, start, end)}
+        conn.exec_driver_sql("BEGIN")
+        result = {"start_date": start, "end_date": end, "missing": calendar_gaps(conn, start, end)}
+        if evidence:
+            c, s = calendar.c, calendar_sources.c
+            stmt = select(c.trade_date, c.is_open, s.provider, s.tool, s.acquired_at).select_from(
+                calendar.outerjoin(calendar_sources, c.trade_date == s.trade_date)
+            ).where(c.trade_date.between(start.isoformat(), end.isoformat())).order_by(c.trade_date)
+            result["sources"] = [dict(row) for row in conn.execute(stmt).mappings()]
+        return result
 
 
 @router.get("/status")
@@ -84,6 +92,17 @@ def gap_list(q: GapQuery = Query(), ctx: AppContext = Depends(get_ctx)):
         conn.exec_driver_sql("BEGIN")
         return coverage_gaps(conn, Symbol(market=q.market, code=q.code),
                              q.start_date, q.end_date, datetime.now(SH))
+
+
+@router.post("/tasks/preview", dependencies=[Depends(browser_write)])
+def preview_task(scope: BackfillPlan, ctx: AppContext = Depends(get_ctx)):
+    now = datetime.now(SH)
+    if scope.end_date > now.date():
+        raise HTTPException(422, "invalid_range")
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        return {"start_date": scope.start_date, "end_date": scope.end_date,
+                **plan(conn, scope, include_portfolio=True, now=now)}
 
 
 @router.post("/tasks", dependencies=[Depends(browser_write)])

@@ -22,6 +22,15 @@ class Targets(StrictModel):
         return Targets(**{k: getattr(self, k) for k in Targets.model_fields})
 
 
+def guarded_targets(session, values):
+    required = ["min_completeness", "min_verified"]
+    if session in ("intraday", "post_market"):
+        required.extend(("min_indices", "min_sectors"))
+    if session == "post_market":
+        required.append("min_closes")
+    return all(type(values.get(k)) is int and 1 <= values[k] <= 100 for k in required)
+
+
 def meets(usable, total, minimum):
     # A requested target requires actual evidence even for omitted/NA sections.
     return minimum == 0 or (total > 0 and 100 * usable >= minimum * total)

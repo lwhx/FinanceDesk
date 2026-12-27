@@ -19,8 +19,8 @@ const extra=computed(()=>{
   const b=backupStatus(backup.value),client=clientStatus(oauth.value,access.value,results.value.catalog?.tools??[])
   const delivery=deliveryStatus(results.value.center)
   return [
-    {title:'ChatGPT 授权',action:'mcp',...client},
-    {title:'备份与恢复',action:'backup',ok:b.ok,note:[b.local,b.remote,b.restore].join(' · ')},
+    {title:'ChatGPT 授权与协议',action:'mcp',...client,ok:client.ok&&!!client.joint},
+    {title:'备份与恢复（按 WebDAV 判断）',action:'backup',ok:b.ok,note:[b.local,b.drill,b.remote,b.restore,b.offsite].join(' · ')},
     {title:'任务与订阅',action:'publications',...delivery},
   ] as const
 })
@@ -106,11 +106,12 @@ onBeforeUnmount(()=>{sequence++})
         <div class="health">
           <button v-for="s in operations" :key="s.id" type="button" @click="go('publications')">
             <strong>{{s.title}} · {{s.latest?s.latest.day+' '+s.latest.archive:'本期暂无正式稿'}}</strong>
-            <span :class="{issue:s.overdue}">正式稿 {{s.archived}} · 最新版自动入库 {{s.automatic}} · 超期 {{s.overdue}}</span>
-            <span>Server酱 · {{s.push}} · 受理 {{s.accepted}} 份</span>
+            <span :class="{issue:s.overdue}">正式稿 {{s.archived}} · 最新版自动入库 {{s.automatic}} · 超期缺报 {{s.overdue}} · 计划待核对 {{s.unconfirmed}}</span>
+            <span>Server酱 · {{s.push}} · 最新版受理 {{s.accepted}} 份</span>
           </button>
         </div>
       </section>
+      <p v-if="operations.length" class="small muted">仅统计计划内已确认的超期缺报。计划待核对另列。告警由独立监控规则触发，可能包含待核对的时段。</p>
       <details :open="!home">
         <summary>端到端验收 · 基础检查通过后仍需核对配置和实际交付</summary>
         <p v-for="line in acceptanceRows" :key="line[0]"><strong>{{line[0]}}</strong> · {{line[1]}}</p>

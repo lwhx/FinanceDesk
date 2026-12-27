@@ -18,14 +18,15 @@ const pending = computed(() => plans.value.map(plan => ({ plan, ...reviewProgres
 const rows = ref<ReportIndex[]>([])
 const detail = ref<ReportEnvelope>()
 const busy = ref(false)
-const missingFormal=ref<string[]>([])
+type Followup={trade_date:string;latest:number|null;retained:number|null;is_open:number|null}
+const followup=ref<Followup[]>(),followupFailed=ref(false)
 const message = ref('')
 const error = ref('')
 const page = ref(0)
 const size = 50
 const day = ref('')
 const version = ref('')
-const emit = defineEmits<{ migrated: []; backup: []; backfill:[day:string]; governance:[] }>()
+const emit = defineEmits<{ calendar:[year:number]; migrated: []; backup: []; backfill:[day:string]; governance:[] }>()
 
 async function open(date:string, v='') {
   busy.value = true
@@ -56,8 +57,11 @@ async function load() {
   plans.value=[]
   error.value = ''
   try {
-    const [previews, list] = await Promise.all([api<Plan[]>('/test-migrations'),
+    followup.value=undefined
+    const [history, previews, list] = await Promise.all([
+      api<Followup[]>('/test-migration-followup').catch(()=>undefined),api<Plan[]>('/test-migrations'),
       api<ReportIndex[]>('/reports?test=true&report_type='+session.value+'&limit=51&offset='+page.value*size)])
+    followup.value=history;followupFailed.value=!history
     plans.value = previews
     rows.value = list
   } catch { error.value = '加载失败，请刷新重试。' }
@@ -98,7 +102,6 @@ async function move(plan: Plan) {
   try {
     await api('/test-migrations',{ trade_date:plan.trade_date, confirmation:plan.confirmation, reviews })
     message.value = '迁移完成，已保留原始日报、时间和版本号。'+impact(plan)
-    if(!plan.retained?.length&&!missingFormal.value.includes(plan.trade_date))missingFormal.value.push(plan.trade_date)
     emit('migrated')
     page.value=0
     await load()
@@ -132,9 +135,17 @@ onMounted(async()=>{
   <n-alert v-if="message" type="success">{{message}}
     <n-button size="small" @click="emit('governance')">复检保留的正式稿</n-button>
   </n-alert>
-  <p v-for="date in missingFormal" :key="date">{{date}} · 迁移时无保留正式版。请另行准备当日正式稿，预检时重查归档状态，禁止直接转换测试稿。
-    <n-button size="small" :disabled="busy" @click="emit('backfill',date)">前往盘后补报</n-button>
-  </p>
+  <p v-if="followupFailed" role="alert">补报跟踪读取失败，请刷新。</p>
+  <details v-if="session==='post_market'&&followup?.length" open>
+    <summary>迁移后正式稿跟踪 · 最近 {{followup.length}} 次</summary>
+    <p>只跟踪本版本起的迁移。请另行准备正式稿，预检时重查归档状态，禁止直接转换测试稿。</p>
+    <div v-for="entry in followup" :key="entry.trade_date">{{entry.trade_date}} ·
+      <span v-if="entry.latest">{{entry.retained?'已保留':'已补录'}} · 当前 V{{entry.latest}}</span>
+      <n-button v-else-if="entry.is_open===null" size="small" @click="emit('calendar',Number(entry.trade_date.slice(0,4)))">先核对日历</n-button>
+      <n-button v-else-if="entry.is_open" size="small" :disabled="busy" @click="emit('backfill',entry.trade_date)">前往盘后补报</n-button>
+      <span v-else>休市，无需补报</span>
+    </div>
+  </details>
   <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
     <n-alert type="warning" title="迁移前请备份并核对测试标记">
       这些版本已暂停参与正式统计，对应日期的盘后正式报告暂不能入库。迁移只移动下列测试版本，保留原文、时间及版本号。

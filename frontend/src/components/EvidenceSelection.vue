@@ -12,7 +12,14 @@ type Row=Record<string,unknown>
 const report=ref<ReportEnvelope>(),loading=ref(false),error=ref('')
 const sections=['market_indices','sector_rankings','stock_daily','dragon_tiger_list','portfolio_snapshot']
 const section=ref('market_indices'),ids=ref<string[]>([]),numbers=ref<number[]>([]),reviewed=ref(false)
-const changes=ref<{row:number;fields:string[]}[]>([]),page=ref(0)
+const overrides=ref<Record<number,string[]>>({})
+const complete=computed(()=>numbers.value.every(n=>(overrides.value[n]??ids.value).length>0))
+function toggle(n:number,id:string){
+  const old=overrides.value[n]??[]
+  overrides.value[n]=old.includes(id)?old.filter(i=>i!==id):[...old,id]
+}
+watch(numbers,()=>{for(const n of Object.keys(overrides.value))if(!numbers.value.includes(+n))delete overrides.value[+n]})
+const changes=ref<{row:number;fields:string[];source_ids?:string[]}[]>([]),page=ref(0)
 const records=computed(()=>(report.value?.report[section.value]??[]) as Row[])
 const meta=computed(()=>report.value?.report.data_quality[section.value])
 const sources=computed(()=>(report.value?.report.data_sources as Source[]||[]).filter(s=>
@@ -23,7 +30,7 @@ function suggest(row:Row){
 }
 const groups=computed(()=>candidateGroups(records.value,suggest))
 function choose(id:string,lines:number[]){
-  ids.value=[id];numbers.value=lines.slice(0,500);page.value=Math.floor((lines[0]-1)/10);reviewed.value=false
+  overrides.value={};ids.value=[id];numbers.value=lines.slice(0,500);page.value=Math.floor((lines[0]-1)/10);reviewed.value=false
 }
 const labels:Record<string,string>={
   evidence_review_required:'请核实来源及行号。',evidence_conflict:'已有来源或日期冲突，请改用完整修订稿。',
@@ -32,8 +39,8 @@ const labels:Record<string,string>={
   base_version_mismatch:'已有新版，请重新复检。'
 }
 watch(section,()=>{ids.value=[];numbers.value=[];page.value=0})
-watch([section,ids,numbers],()=>{reviewed.value=false})
-watch([section,ids,numbers,reviewed],()=>{emit('reset');changes.value=[];error.value=''})
+watch([section,ids,numbers,overrides],()=>{reviewed.value=false},{deep:true})
+watch([section,ids,numbers,reviewed,overrides],()=>{emit('reset');changes.value=[];error.value=''},{deep:true})
 async function load(){
   const r=props.revision
   loading.value=true
@@ -50,7 +57,7 @@ async function build(){
   const {trade_date,report_type,version}=props.revision
   try{
     const draft=await api<{raw:string;changes:typeof changes.value}>('/report-repairs/evidence',{
-      trade_date,report_type,version,section:section.value,rows:numbers.value,source_ids:ids.value,reviewed:reviewed.value})
+      trade_date,report_type,version,section:section.value,rows:numbers.value,source_ids:ids.value,row_sources:overrides.value,reviewed:reviewed.value})
     changes.value=draft.changes
     emit('draft',draft.raw)
   }catch(e){error.value=(e instanceof Error&&labels[e.message])||'无法生成修订稿，请核对后重试。'}
@@ -79,25 +86,29 @@ async function build(){
             </div>
             <p v-if="numbers.length">待复核行号 {{numbers.join('、')}}</p>
           </details>
-          <p>仅勾选上述来源直接支持的记录，同批应用相同来源。已选 {{numbers.length}} / 500 行</p>
+          <p>仅勾选上述来源直接支持的记录，上方为默认来源，展开所选行可单独指定多个候选来源。已选 {{numbers.length}} / 500 行</p>
           <details v-for="(row,index) in records.slice(page*10,page*10+10)" :key="section+':'+(page*10+index)">
             <summary><label><input type="checkbox" v-model="numbers" :value="page*10+index+1">第 {{page*10+index+1}} 行 · {{row.name||row.code||row.series_id||row.thscode||'查看原文'}}</label></summary>
             <p v-if="!suggest(row).length">未匹配到可用来源，请检查日期、原始引用与收盘采集时间。</p>
             <div v-for="source in suggest(row)" :key="source.id">
-              候选 {{source.id}} · {{source.reason}} · {{source.tool}}
+              <label><input type="checkbox" :checked="overrides[page*10+index+1]?.includes(source.id)"
+                :disabled="!numbers.includes(page*10+index+1)" @change="toggle(page*10+index+1,source.id)">
+                候选 {{source.id}} · {{source.reason}} · {{source.tool}} · {{stamp(source.acquired_at)}}</label>
             </div>
+            <p>本行采用 {{(overrides[page*10+index+1]??ids).join('、')||'尚未选择'}}
+              <button v-if="overrides[page*10+index+1]" type="button" @click="delete overrides[page*10+index+1]">恢复默认来源</button></p>
             <div v-for="(value,key) in row" :key="key">{{key}} · {{typeof value==='object'?JSON.stringify(value):String(value)}}</div>
           </details>
           <button type="button" :disabled="!page" @click="page--">上一组</button>
           <button type="button" :disabled="(page+1)*10>=records.length" @click="page++">下一组</button>
           <label class="line"><input type="checkbox" v-model="reviewed"> 我已逐行核对原始证据，确认交易日、来源和记录内容均属实。</label>
-          <button type="button" :disabled="!reviewed||!ids.length||!numbers.length||numbers.length>500" @click="build">生成修订稿并预检</button>
+          <button type="button" :disabled="!reviewed||!complete||!numbers.length||numbers.length>500" @click="build">生成修订稿并预检</button>
         </template>
       </template>
     </fieldset>
     <p v-if="error" role="alert">{{error}}</p>
     <div v-if="changes.length">本次拟修改 {{changes.length}} 行，请在下方核对预检结果后再确认。
-      <div v-for="c in changes" :key="c.row">第 {{c.row}} 行 · {{c.fields.join('、')}}</div>
+      <div v-for="c in changes" :key="c.row">第 {{c.row}} 行 · {{c.fields.join('、')}} {{c.source_ids?.join('、')}}</div>
     </div>
   </details>
 </template>

@@ -308,28 +308,40 @@ def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
     }
 
 
-def local_snapshots(root=Path("/backups"), *, live=None):
+def local_snapshots(root=Path("/backups"), *, live=None, identify=False):
     """Only metadata of nonempty, regular CLI snapshot candidates. Never follow links."""
     latest, count = None, 0
     try:
         if root.is_symlink() or not root.is_dir():
             return None
-        for _, meta in local_drill.candidates(root, live):
+        newest = None
+        for name, meta in local_drill.candidates(root, live):
+            if newest is None or (meta.st_mtime_ns, name) > newest[:2]:
+                newest = (meta.st_mtime_ns, name, local_drill.snapshot_id(meta))
             count += 1
             latest = max(latest or 0, int(meta.st_mtime))
     except OSError:
         return None
-    return {"count": count, "latest": latest}
+    result = {"count": count, "latest": latest}
+    if identify and newest:
+        result["snapshot"] = newest[2]
+    return result
 
 
 @router.post("/api/v1/backups/local-drill", dependencies=[Depends(require_session), Depends(browser_write)])
 def local_drill_check(ctx: AppContext = Depends(get_ctx)):
     try:
-        return local_drill.rehearse(ctx.engine.url.database)
+        entry = local_drill.rehearse(ctx.engine.url.database)
     except BackupError as exc:
-        raise HTTPException(409, exc.code) from None
+        entry = dict(verified=False, code=exc.code)
     except (OSError, sqlite3.Error):
-        raise HTTPException(409, "snapshot_unreadable") from None
+        entry = dict(verified=False, code="snapshot_unreadable")
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        admin_history.append(conn, "local_restore", entry, limit=20)
+    if not entry["verified"]:
+        raise HTTPException(409, entry["code"])
+    return entry
 
 
 @router.get("/api/v1/backups/readiness", dependencies=[Depends(require_session)])
@@ -337,10 +349,12 @@ def backup_readiness(ctx: AppContext = Depends(get_ctx)):
     status = ctx.backup_manager.status()
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
+        local_history = admin_history.recent(conn, "local_restore")
         drills = admin_history.drills(conn, datetime.now(SH))
     drill = next((item for item in drills["entries"] if item["current"]), None)
     run = next((row for row in status["runs"] if row["current_target"] and row["status"] != "running"), None)
-    return {"local": local_snapshots(live=ctx.engine.url.database), "configured": status["configured"], "scheduled": status["enabled"],
+    return {"local": local_snapshots(local_drill.ROOT, live=ctx.engine.url.database, identify=True),
+            "local_history": local_history, "configured": status["configured"], "scheduled": status["enabled"],
             "verified": status["target_verified"], "last_run": run["status"] if run else None,
             "restored": drills["last_verified"], "due": drills["due"],
             "failed": bool(drill and not drill["verified"])}
@@ -528,3 +542,26 @@ def put_monitor_settings(body: MonitorSettingsUpdate, ctx: AppContext = Depends(
         min_free_mib=body.min_free_mib,
         rules=body.rules,
     )
+
+
+class GuardUpdate(BaseModel, extra="forbid"):
+    enabled: StrictBool
+    expected: StrictBool
+    current_password: str = Field(max_length=500)
+
+
+@router.get("/api/v1/settings/mcp/publish-guard", dependencies=[Depends(require_session)])
+def publish_guard(ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return {"enabled": admin_history.guard_enabled(conn)}
+
+
+@router.put("/api/v1/settings/mcp/publish-guard", dependencies=[Depends(require_session), Depends(browser_write)])
+def change_guard(body: GuardUpdate, request: Request, ctx: AppContext = Depends(get_ctx)):
+    _verify_token_admin(ctx, request, body.current_password)
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if admin_history.guard_enabled(conn) != body.expected:
+            raise HTTPException(409, "guard_changed")
+        admin_history.append(conn, "mcp_guard", {"enabled": body.enabled}, limit=10)
+    return {"enabled": body.enabled}

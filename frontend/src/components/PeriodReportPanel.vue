@@ -5,10 +5,10 @@ import { NCard,NButton,NAlert,NTag } from 'naive-ui'
 import { api } from '../api'
 import { beijingToday,errorText } from '../portfolio'
 import { fieldValue,labels,qualityLabels } from '../sections'
-import { statusLabels,flowLabels,safeUrl,type PeriodReport,type PeriodKind } from '../periodReports'
+import { coverageRate,statusLabels,flowLabels,safeUrl,type PeriodReport,type PeriodKind } from '../periodReports'
 import MarketChart from './MarketChart.vue'
 const props=defineProps<{dark:boolean;defaultDate?:string}>()
-const emit=defineEmits<{stock:[market:string,code:string,name:string];report:[date:string,version:number]}>()
+const emit=defineEmits<{calendar:[year:number];backfill:[date:string];stock:[market:string,code:string,name:string];report:[date:string,version:number]}>()
 const today=beijingToday(),kind=ref<PeriodKind>('week'),anchor=ref(props.defaultDate||today)
 const data=ref<PeriodReport|null>(null),busy=ref(false),error=ref('')
 const queried=ref(''),horizons=[1,3,5,10,20]
@@ -65,13 +65,15 @@ onBeforeUnmount(()=>{sequence++})
     <template v-if="data">
       <div class="period-heading"><div><h2>{{data.start_date}} — {{data.end_date}}</h2><p class="muted small">截至 {{data.elapsed_through||'暂无已结束时段'}} · {{data.period_finished?'历史周期':'本期进行中'}}</p></div><n-tag :type="data.coverage.complete?'success':'warning'">{{data.coverage.complete?'日报覆盖完整':'日报覆盖不足或未到期'}}</n-tag></div>
       <div class="period-kpis">
-        <div><span>归档交易日</span><strong>{{data.coverage.archived_days}} / {{data.coverage.expected_trading_days??'?'}}</strong><small>已知开市 {{data.coverage.known_trading_days}} 日</small></div>
+        <div><span>归档交易日</span><strong>{{data.coverage.archived_days}} / {{data.coverage.expected_trading_days??'?'}}</strong><small>{{coverageRate(data.coverage.archived_days,data.coverage.expected_trading_days)}} · 已知开市 {{data.coverage.known_trading_days}} 日</small></div>
         <div><span>周期成交额</span><strong><FinanceValue field="period_sum_cny" :value="data.funds.turnover_cny.period_sum_cny"/></strong><small>{{statusLabels[data.funds.turnover_cny.status]}}</small></div>
         <div><span>本地已实现盈亏</span><strong><FinanceValue field="realized_pnl_cny" :value="data.portfolio.ledger.realized_pnl_cny"/></strong><small>按录入交易计算</small></div>
         <div><span>龙虎榜不同股票</span><strong><FinanceValue field="stock_count" :value="data.dragon_tiger.unique_stocks"/></strong><small>覆盖 {{data.dragon_tiger.covered_days}} 日</small></div>
       </div>
-      <n-alert v-if="data.coverage.unknown_calendar_dates.length" type="warning" class="coverage-alert">缺失开闭市日历：{{data.coverage.unknown_calendar_dates.join('、')}}。完整周期指标不计算。</n-alert>
-      <n-alert v-if="data.coverage.missing_report_dates.length" type="warning" class="coverage-alert">缺少日报：{{data.coverage.missing_report_dates.join('、')}}</n-alert>
+      <n-alert v-if="data.coverage.unknown_calendar_dates.length" type="warning" class="coverage-alert">缺失开闭市日历：{{data.coverage.unknown_calendar_dates.join('、')}}。完整周期指标不计算。
+        <n-button v-for="y in [...new Set(data.coverage.unknown_calendar_dates.map(d=>Number(d.slice(0,4))))]" :key="y" size="small" @click="emit('calendar',y)">核对 {{y}} 年日历</n-button></n-alert>
+      <n-alert v-if="data.coverage.missing_report_dates.length" type="warning" class="coverage-alert">缺少盘后日报，点击日期准备补报
+        <n-button v-for="day in data.coverage.missing_report_dates" :key="day" size="small" @click="emit('backfill',day)">{{day}}</n-button></n-alert>
       <n-alert v-if="data.coverage.excluded_reports.length" type="warning" class="coverage-alert">以下归档日期日历未知或已标记休市，排除在周期统计外：{{data.coverage.excluded_reports.map(x=>x.trade_date+' V'+x.version).join('、')}}</n-alert>
     </template>
   </n-card>
