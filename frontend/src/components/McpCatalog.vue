@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
-import { diagnoseSchema, handshake } from '../clientSchema'
+import { catalogDiff, diagnoseSchema, handshake } from '../clientSchema'
 import { stamp } from '../time'
 import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
@@ -9,8 +9,8 @@ import { catalogIssues, publicationIssues, compareParameters, comparePublication
 type Preview={at:number;actor:string;strict:boolean;session:string;test:boolean;success:boolean;code?:string}
 import PublishGuard from './PublishGuard.vue'
 import ToolActivity from './ToolActivity.vue'
-import {protocolHint,type Usage} from '../accessCheck'
-type Catalog={reminders?:{monitor:boolean;subscribed:boolean};usage?:Record<string,Usage>;last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
+import {protocolHint,type Usage,type ToolEvent} from '../accessCheck'
+type Catalog={protocol_history?:{at:string;actor:string;event:ToolEvent}[];reminders?:{monitor:boolean;subscribed:boolean};usage?:Record<string,Usage>;last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
 const catalog=ref<Catalog>(), selection=ref(0), busy=ref(false), failed=ref(false)
@@ -23,6 +23,7 @@ const visible=computed(()=>{
 const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'))
 const initResult=ref('')
 const clientSchema=ref('')
+const clientList=computed(()=>catalogDiff(clientSchema.value,visible.value.map(t=>t.name)))
 const clientIssues=computed(()=>diagnoseSchema(clientSchema.value))
 const input=ref(''), fields=ref(''), types=ref('')
 const schema=computed(()=>catalog.value?.publication_schema)
@@ -49,7 +50,7 @@ watch(active,items=>{if(selection.value&&!items.some(t=>t.id===selection.value))
 onMounted(load)
 </script>
 <template>
-  <n-card title="MCP 工具与权限核对" class="panel">
+  <n-card id="contract-review" title="MCP 工具与权限核对" class="panel">
     <p v-if="last">本进程最近一次 MCP 预检 · {{stamp(last.at)}} · {{last.actor}} · {{sessionTitle(last.session)}} · {{last.test?'测试':'正式稿'}} · {{last.strict?'严格':'普通'}} · {{last.success?'通过':'未通过 '+(last.code||'')}}</p>
     <p v-else-if="catalog">本进程暂未收到可核对的 MCP 预检。重启后清空，目录匹配不表示客户端已执行预检。</p>
     <div class="table-tools">
@@ -62,6 +63,11 @@ onMounted(load)
     </div>
     <n-alert v-if="failed" type="error">无法读取服务端目录，请确认前后端版本一致。</n-alert>
     <template v-if="catalog">
+      <details>
+        <summary>投递协议历史 · 最近 {{catalog.protocol_history?.length??0}} 次提交请求</summary>
+        <p>只记录请求参数是否齐全和结果，不保存原文或密钥。预检单独在内存核对。客户端软件版本与站点版本各自独立，目录差异请用下方工具定义核对。</p>
+        <p v-for="row in catalog.protocol_history" :key="row.at">{{stamp(row.at)}} · {{row.actor}} · 站点 {{row.event.server}} · {{row.event.ok?'成功':'失败'}} · {{protocolHint({publication:row.event})}}</p>
+      </details>
       <p v-if="catalog?.reminders">凭据到期提醒 · {{catalog.reminders.monitor?'已开启 30、7、1 天检查':'检查未开启，请核对 MCP 和监控规则'}} · {{catalog.reminders.subscribed?'已订阅外发事件，实际送达需核对通道':'未启用外发或未订阅此事件'}}</p>
       <details>
         <summary>Bearer 实际调用与协议检查</summary>
@@ -94,6 +100,7 @@ onMounted(load)
         <label>客户端 inputSchema JSON
           <textarea v-model="clientSchema" rows="4" maxlength="131072" autocomplete="off" spellcheck="false" placeholder="粘贴 publish_daily_report 的 inputSchema、单个工具定义或 tools/list 结果" />
         </label>
+        <p v-if="clientList">{{selection?'按选中令牌权限':'按本站完整目录，授权子集可能更少'}} · {{clientList}}</p>
         <n-alert v-if="clientSchema.trim()" :type="clientIssues.length?'warning':'success'" :show-icon="false">
           <p v-for="issue in clientIssues" :key="issue">{{issue}}</p>
           <span v-if="!clientIssues.length">与本版 8 个顶层参数、24 个报告子字段、嵌套类型、四种时段、默认值及约束一致。请另行确认客户端已授权投递。</span>

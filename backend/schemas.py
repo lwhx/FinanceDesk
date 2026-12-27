@@ -1,6 +1,6 @@
 from datetime import date, datetime
 import math
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
@@ -29,6 +29,10 @@ class Source(StrictModel):
     data_date: date
     acquired_at: datetime
     status: Status
+    symbols: list[Annotated[str, Field(pattern=r"^(SH|SZ|BJ)[0-9]{6}$")]] | None = Field(
+        default=None, min_length=1, max_length=500, exclude_if=lambda v: v is None)
+    security_type: Literal["stock", "fund", "index"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    price_basis: Literal["unadjusted", "adjusted", "nav"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def aware(self):

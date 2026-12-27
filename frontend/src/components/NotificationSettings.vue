@@ -376,9 +376,9 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         <div v-if="monitorData" class="summary-live">
           <b>当前生效</b> · {{reportReadiness(monitorData)}}
           <n-alert v-if="!monitorData.report_sessions?.length" type="warning">尚未订阅任何日报。测试成功和缺报告警都不会自动开启日报推送。</n-alert>
-          <div v-for="s in routes" :key="s.id">
+          <div v-for="s in routes.filter(r=>r.subscribed)" :key="s.id">
             <strong>{{s.title}}</strong> · {{s.step}}
-            <small v-if="s.receipt"> · 最近回执 {{s.receipt.trade_date}} V{{s.receipt.version}} {{stateLabels[s.receipt.status]}} {{s.receipt.last_error?errorLabel(s.receipt.last_error):''}}</small>
+            <small v-if="s.receipt&&!monitorData.report_diagnostics?.[s.id]"> · 最近回执 {{s.receipt.trade_date}} V{{s.receipt.version}} {{stateLabels[s.receipt.status]}} {{s.receipt.last_error?errorLabel(s.receipt.last_error):''}}</small>
           </div>
           <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>
           <p>最近测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
@@ -393,14 +393,13 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
           <div class="events-grid">
             <div v-for="s in reports" :key="s.id">
               <b>{{s.title}}</b>
-              <p>当前订阅 · {{monitorData.report_sessions?.includes(s.id)?monitorData.report_updates?'首版和修订':'仅首版':'未订阅'}}</p>
+              <p v-if="monitorData.report_sessions?.length&&!monitorData.report_sessions.includes(s.id)">当前未订阅</p>
               <template v-if="s.delivery">
-                <p v-if="['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)">该版未发送</p>
-                <p v-else-if="s.delivery.status==='unknown'">缺少该版回执，无法确认是否发送。</p>
                 <p>{{s.delivery.trade_date}} · V{{s.delivery.version}}</p>
-                <p>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
+                <p v-if="['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)">该版未发送 · {{deliveryAdvice(s.delivery.status)}}</p>
+                <p v-else>{{deliveryLabels[s.delivery.status]||'状态未知'}}<template v-if="s.delivery.attempts!=null"> · 请求 {{s.delivery.attempts}} 次</template></p>
                 <p class="small" v-if="s.delivery.last_error">{{errorLabel(s.delivery.last_error)}}</p>
-                <p class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
+                <p v-if="!['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)" class="muted small">{{deliveryAdvice(s.delivery.status)}}</p>
                 <p v-if="s.delivery.superseded_count" class="small">同日同时段已有 {{s.delivery.superseded_count}} 批旧版通知因新版受理而停止重试。</p>
               </template>
               <p v-else class="muted small">暂无正式报告</p>

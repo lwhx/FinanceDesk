@@ -30,6 +30,38 @@ def upload_calendar(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
     return ingest(ctx.engine, normalized, "web")
 
 
+@router.post("/calendar/evidence", dependencies=[Depends(browser_write)])
+def attach_calendar_sources(batch: CalendarBatch, ctx: AppContext = Depends(get_ctx)):
+    """Attach provenance only. Never infer, create or change trading sessions."""
+    import hashlib
+    import json
+    try:
+        normalized = batch.normalized()
+    except ValueError:
+        raise HTTPException(422, "validation_failed") from None
+    if any(x.strip().lower() in {"未知", "待补", "待核实", "暂无", "unknown", "n/a", "-", "—"}
+           for x in (batch.provider, batch.tool)):
+        raise HTTPException(422, "validation_failed")
+    proposed = normalized.calendar.expand()
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN" if batch.dry_run else "BEGIN IMMEDIATE")
+        c, s = calendar.c, calendar_sources.c
+        known = dict(conn.execute(select(c.trade_date, c.is_open).where(c.trade_date.in_(proposed.keys()))).all())
+        existing = set(conn.scalars(select(s.trade_date).where(s.trade_date.in_(proposed.keys()))))
+        conflicts = [d for d, value in proposed.items() if known.get(d) != value]
+        eligible = sorted(d for d in proposed if d not in existing and d not in conflicts)
+        state = [batch.model_dump(mode="json", exclude={"dry_run", "confirmation"}), eligible, conflicts]
+        token = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        if not batch.dry_run:
+            if conflicts or not eligible or token != batch.confirmation:
+                raise HTTPException(409, "market_preview_changed")
+            conn.execute(calendar_sources.insert(), [
+                dict(trade_date=d, provider=batch.provider.strip(), tool=batch.tool.strip(),
+                     acquired_at=batch.acquired_at.isoformat(), actor="web") for d in eligible])
+        return {"calendar_added": 0, "sources_added": len(eligible), "calendar_conflicts": conflicts,
+                "confirmation": token if batch.dry_run and eligible and not conflicts else None}
+
+
 @router.get("/calendar/gaps")
 def upcoming(days: int = Query(90, ge=1, le=366), year: int | None = Query(None, ge=1990, le=2100),
              evidence: bool = False, ctx: AppContext = Depends(get_ctx)):

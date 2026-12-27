@@ -330,6 +330,58 @@
           ],
           "title": "Status",
           "type": "string"
+        },
+        "symbols": {
+          "anyOf": [
+            {
+              "items": {
+                "pattern": "^(SH|SZ|BJ)[0-9]{6}$",
+                "type": "string"
+              },
+              "maxItems": 500,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Symbols"
+        },
+        "security_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "stock",
+                "fund",
+                "index"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Security Type"
+        },
+        "price_basis": {
+          "anyOf": [
+            {
+              "enum": [
+                "unadjusted",
+                "adjusted",
+                "nav"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Price Basis"
         }
       },
       "required": [

@@ -1,5 +1,9 @@
 """Rehearse restoration of the newest standalone CLI snapshot in isolation."""
 import hashlib
+import logging
+from datetime import datetime, timezone, timedelta
+
+from . import admin_history
 import os
 import shutil
 import sqlite3
@@ -79,3 +83,65 @@ def rehearse(live):
             os.close(directory)
     finally:
         _LOCK.release()
+
+
+def policy(conn):
+    history = admin_history.recent(conn, "drill_policy")
+    return history[0] if history else dict(mode="webdav", interval=0, at=None)
+
+
+def record(engine, automatic=False):
+    try:
+        entry = rehearse(engine.url.database)
+    except BackupError as exc:
+        entry = dict(verified=False, code=exc.code)
+    except (OSError, sqlite3.Error):
+        entry = dict(verified=False, code="snapshot_unreadable")
+    if entry.get("code") != "drill_busy":
+        with engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            admin_history.append(conn, "local_restore", {**entry, "automatic": automatic}, limit=20)
+    return entry
+
+
+def run_due(engine):
+    with engine.connect() as conn:
+        if not policy(conn)["interval"]:
+            return
+    # Claim a slot before releasing the transaction for potentially slow disk I/O.
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        interval = policy(conn)["interval"]
+        if not interval:
+            return
+        now = datetime.now(timezone.utc)
+        claims = admin_history.recent(conn, "local_claim")
+        if claims and now - datetime.fromisoformat(claims[0]["at"]) < timedelta(hours=1):
+            return
+        results = admin_history.recent(conn, "local_restore")
+        if results:
+            age = now - datetime.fromisoformat(results[0]["at"])
+            if age < (timedelta(days=interval) if results[0]["verified"] else timedelta(hours=24)):
+                return
+        admin_history.append(conn, "local_claim", {}, limit=1)
+    return record(engine, automatic=True)
+
+
+def start_scheduler(engine):
+    stop = threading.Event()
+
+    def loop():
+        while not stop.wait(300):
+            try:
+                run_due(engine)
+            except Exception:
+                logging.getLogger(__name__).warning("Local restore rehearsal could not run")
+
+    worker = threading.Thread(target=loop, name="local-rehearsal", daemon=True)
+    worker.start()
+
+    def shutdown():
+        stop.set()
+        worker.join(timeout=3)
+
+    return shutdown

@@ -11,11 +11,13 @@ export function dotPrompt(session:MarketSession) {
     dry_run:true, require_clean:true,...sessionGoals(session),
   }
   return [
-    'FinanceDesk v1.1.16 · 对照客户端实际工具协议。只有 daily_market 或缺少 dry_run、require_clean、is_test、任一质量目标时停止归档，继续交付聊天报告，列出缺项并提示重新授权及刷新工具。禁止用正式提交检测连接。',
+    'FinanceDesk v1.1.17 · 对照客户端实际工具协议。只有 daily_market 或缺少 dry_run、require_clean、is_test、任一质量目标时停止归档，继续交付聊天报告，列出缺项并提示重新授权及刷新工具。禁止用正式提交检测连接。',
     '只处理当前授权任务指定的交易日，使用北京时间 Asia/Shanghai，时段 report_type='+session+'。确认交易日和数据日期，休市或无法确认时停止。不得发布样例、补造来源、改写持仓或触发额外推送。',
     '先刷新工具目录。确认 FinanceDesk 的 publish_daily_report 支持 report 和以下全部顶层参数。缺少参数或权限时停止并报告，不得降级提交。',
     JSON.stringify(targets),
     '对照本站工具目录逐项核对 report 子字段、类型及 report.report_type 可选值。缺少字段、类型不匹配、缺少布尔标记 report.is_test、只支持旧式 daily_market 或不含指定时段时停止并报告差异，禁止删除参数或降级提交。不得用正式投递代替预检。',
+    '逐行提供 trade_date、verification_status、source_ids。对股票与场内基金分开核对代码和类型，来源可选填 symbols（如 SZ000823 数组）、security_type（stock / fund / index）及 price_basis。必须有原始依据，无法证明的字段留空。基金净值不能代替交易收盘价。',
+    '检查 quality.preflight.row_checks 的 first_row（从 1 开始），逐项核实并重新预检。如存在排除项、警告、目标未达或预检结果不是 dry_run=true，停止发布并报告原因。',
     '同一交易日仅复用本次实际取得且已核验的来源。不要把报告文字、截图、历史行情或其他日期的引用直接当成当天已核实行情，不得编造来源编号、时间、价格、核实状态或改标未复权。',
     '按工具 schema 构造 report，schema_version="1.0"，trade_date 为 YYYY-MM-DD，generated_at 为实际生成时间（带时区）。首版 base_version=null，修订限已获授权的最新正式版本，填写其版本号。测试必须 is_test=true，禁止将测试稿转为正式稿。',
     '严格预检须有实际来源和非空 market_summary.conclusion 或 ai_analysis.report_markdown，至少一个有实际内容的适用模块已核实，正文禁止用待补、暂无或 TODO 占位，空模块不能凑核实率，模块来源不得重复。来源编号、机构、工具不能填占位符。所有核实行须有有效来源，报价须注明真实未复权口径。',

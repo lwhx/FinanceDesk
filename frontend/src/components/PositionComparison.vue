@@ -33,6 +33,8 @@ watch(()=>[props.day,props.version],async (_,__,cleanup)=>{
   <section v-if="info">
     <h3>同日持仓数量核对 · {{day}} · {{sources<2?'暂无可比数据':sources+' 方可比 · '+info.rows.filter(r=>r.state==='different').length+' 项差异'}}</h3>
     <p>账本{{info.available.ledger?'已建立':'未建立'}} · 同步{{info.available.synced?'快照 V'+info.snapshot?.version:info.snapshot?'仅有较早快照 '+info.snapshot.as_of:'暂无记录'}} · 日报 {{info.version?'V'+info.version:''}} {{reports[info.report_state]}}</p>
+    <p>读取优先级 · {{info.available.ledger?'已建立交易账本':info.snapshot?'最近已确认同步快照（'+info.snapshot.as_of+'）':'暂无已确认账本或同步快照'}}。日报仅作对照，不会自动建立账本或同步持仓。</p>
+    <p v-if="info.snapshot&&!info.available.synced">快照日期不同，已排除该快照的数量对比。</p>
     <p class="muted small">仅比较已知数量。破折号表示无法核对，零表示该来源已确认没有这笔持仓。核对不会覆盖任何记录。</p>
     <div class="table-scroll" v-if="info.rows.length"><table>
       <thead><tr><th>证券</th><th>账本</th><th>同步快照</th><th>日报</th><th>结果</th></tr></thead>

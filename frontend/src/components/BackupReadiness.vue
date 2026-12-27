@@ -1,13 +1,24 @@
 <script setup lang="ts">
 import {computed,ref,onMounted} from 'vue'
 import {stamp} from '../time'
-import {api} from '../api'
-import {backupStatus,type BackupState} from '../readiness'
+import {api,apiPut} from '../api'
+import {backupStatus,type DrillPolicy,type BackupState} from '../readiness'
 defineProps<{migration?:boolean}>()
 const data=ref<BackupState>(),busy=ref(false),failed=ref(false)
 const state=computed(()=>backupStatus(data.value))
 const drill=ref<{verified:boolean;modified:number;size:number;revision:string;versions:number}>()
-const problem=ref('')
+const problem=ref(''),password=ref(''),policyNote=ref('')
+const mode=ref<DrillPolicy['mode']>('webdav'),interval=ref(0)
+async function savePolicy(){
+  if(!data.value?.policy||busy.value||!password.value)return
+  busy.value=true
+  try{
+    data.value.policy=await apiPut<DrillPolicy>('/backups/drill-policy',{mode:mode.value,interval:interval.value,
+      current_password:password.value,expected:data.value.policy.at})
+    policyNote.value='验收策略已保存。'
+  }catch{policyNote.value='策略未确认，请核对管理员密码并刷新最新状态。'}
+  finally{password.value='';busy.value=false}
+}
 async function rehearse(){
   if(busy.value)return
   busy.value=true;drill.value=undefined;problem.value=''
@@ -26,7 +37,10 @@ async function refresh(){
 }
 async function reload(){
   busy.value=true;failed.value=false
-  try{data.value=await api<BackupState>('/backups/readiness')}
+  try{
+    data.value=await api<BackupState>('/backups/readiness')
+    mode.value=data.value.policy?.mode??'webdav';interval.value=data.value.policy?.interval??0
+  }
   catch{failed.value=true;data.value=undefined}
   finally{busy.value=false}
 }
@@ -42,10 +56,19 @@ defineExpose({refresh})
     <template v-else>
       <p>{{state.local}} · {{state.drill}}</p>
       <details v-if="data?.local_history?.length"><summary>本地演练历史 · 最近 {{data.local_history.length}} 次</summary>
-        <div v-for="r in data.local_history" :key="r.at">{{stamp(r.at)}} · {{r.verified?'通过 · '+r.revision+' · '+r.versions+' 个报告版本':'失败 · '+r.code}}</div>
+        <div v-for="r in data.local_history" :key="r.at">{{stamp(r.at)}} · {{r.automatic?'自动':'手动'}} · {{r.verified?'通过 · '+r.revision+' · '+r.versions+' 个报告版本':'失败 · '+r.code}}</div>
       </details>
       <p>{{state.offsite}}</p>
-      <p>WebDAV · {{state.remote}} · 定时备份{{data?.scheduled?'已开启':'未开启'}} · {{state.restore}}</p>
+      <p>按{{state.label}}验收 · {{state.ok?'通过':'待核对'}} · 自动演练{{data?.policy?.interval?'每 '+data.policy.interval+' 天':'关闭'}}</p>
+      <details v-if="!migration&&data?.policy"><summary>设置验收策略与本地自动演练</summary>
+        <p>仅调整本站验收口径和本地演练周期。WebDAV 监控规则独立生效。自动演练只检查最新本地快照，不会创建备份。首次到期后约五分钟内执行，失败后一天再试。</p>
+        <label>验收要求 <select v-model="mode"><option value="webdav">WebDAV</option><option value="local">当前本地快照</option><option value="both">本地与 WebDAV 均通过</option></select></label>
+        <label>自动演练 <select v-model.number="interval"><option :value="0">关闭</option><option v-for="d in [1,7,30]" :key="d" :value="d">每 {{d}} 天</option></select></label>
+        <input type="password" v-model="password" placeholder="管理员当前密码" autocomplete="current-password">
+        <button type="button" :disabled="busy||!password" @click="savePolicy">确认保存策略</button>
+        <p role="status">{{policyNote}}</p>
+      </details>
+      <p>{{state.remote}} · 定时备份{{data?.scheduled?'已开启':'未开启'}} · {{state.restore}}</p>
       <p class="muted small">只统计 /backups 顶层非空 .sqlite、.sqlite3 和 .db 文件，文件存在不代表内容完整。恢复校验也不能替代异机恢复演练。</p>
       <button type="button" :disabled="!data?.local?.count" @click="rehearse">演练恢复最新本地快照</button>
       <small>仅在临时目录校验数据库结构、完整性、外键及恢复副本，不替换线上数据库，不执行任务。结束后清除副本。</small>

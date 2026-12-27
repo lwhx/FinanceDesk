@@ -59,6 +59,11 @@ def test_protocol_protection_is_opt_in_and_fails_closed(web, engine, bridge, mon
             assert "preflight" not in usage
         args["report"]["is_test"] = True
         assert submit({"report": args["report"]})["success"]
+        history = web.get("/api/v1/settings/mcp/catalog").json()["protocol_history"]
+        assert "dry_run" in history[0]["event"]["missing"]
+        assert "min_closes" in history[0]["event"]["missing"]
+        assert token not in json.dumps(history) and "stock_daily" not in json.dumps(history)
+        assert not any(x["event"]["preview"] for x in history)
 
 
 def test_row_evidence_batch_is_atomic_and_pinned(web, engine):

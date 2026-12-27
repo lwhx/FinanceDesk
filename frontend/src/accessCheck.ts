@@ -1,6 +1,6 @@
 import {compareGrant,scopeDiff,type McpTool} from './mcpScopes.ts'
-type ToolEvent={time:number;tool:string;ok:boolean;scopes:string[];count:number;expected?:number;preview:boolean;strict?:boolean;thresholds?:boolean;missing?:string[]}
-export type Usage={call?:ToolEvent;discovery?:ToolEvent;publication?:ToolEvent;preflight?:ToolEvent}
+export type ToolEvent={server?:string;time:number;tool:string;ok:boolean;scopes:string[];count:number;expected?:number;unexpected?:number;missing_tools?:string[];preview:boolean;strict?:boolean;thresholds?:boolean;missing?:string[]}
+export type Usage={handshake?:{time:number;server:string;version:string|null;protocol:string|null};call?:ToolEvent;discovery?:ToolEvent;publication?:ToolEvent;preflight?:ToolEvent}
 export type Access={ref:string;refresh_expires:number|null;scopes?:string[];usage?:Usage;last_access_scopes?:string[]|null;last_access_expires?:number|null}
 export function aligned(scopes:string[]|undefined|null,goal:string[]){
   if(!scopes?.length||!goal.some(s=>s!=='offline_access'))return false
@@ -29,7 +29,7 @@ export function accessReview(g:Access,goal:string[],tools:McpTool[],now:number){
   const exists=Number(g.refresh_expires)>now
   const active=Number(g.last_access_expires)>now&&aligned(g.last_access_scopes,goal)
   const matches=aligned(g.scopes,goal)
-  const ready=!!(exists&&matches&&active&&required&&seen?.ok&&seen.count===required&&
+  const ready=!!(exists&&matches&&active&&required&&seen?.ok&&!seen.unexpected&&!seen.missing_tools?.length&&seen.count===required&&
     aligned(seen.scopes,goal)&&granted===required)
   const reason=!exists?'刷新授权已失效':!matches?'授权与目标不一致':!required?'工具目录待核对':
     !active?'等待以目标权限访问':!seen?'请刷新客户端工具目录':!ready?'最近返回的工具清单与目标不符':'已核对目标权限及实际返回目录'
@@ -51,8 +51,12 @@ export function jointReview(g:Access,goal:string[],tools:McpTool[],now:number){
   const needsPreview=goal.includes('reports.write')
   const verified=check?.tool==='publish_daily_report'&&check.preview&&check.ok&&check.strict&&
     check.thresholds===true&&check.missing?.length===0&&aligned(check.scopes,goal)&&check.time>=(g.usage?.discovery?.time??Infinity)
-  const complete=review.ready&&(!needsPreview||!!verified)
-  const detail=!review.ready?'等待目录核对':!needsPreview?'无投递权限，跳过协议预检':
+  const last=g.usage?.publication
+  const regression=!!(needsPreview&&last&&!last.preview&&check&&last.time>=check.time&&
+    (!last.strict||last.missing?.length!==0||last.thresholds!==true))
+  const complete=review.ready&&!regression&&(!needsPreview||!!verified)
+  const detail=regression?'预检后的提交协议不完整，请更新客户端后重新预检':
+    !review.ready?review.reason+'，请完成授权与目录核对':!needsPreview?'无投递权限，跳过协议预检':
     verified?'目录与严格预检均已通过':'请在同一授权刷新目录后，显式填写全部参数并按保护阈值通过严格预检'
   return {...review,complete,detail}
 }

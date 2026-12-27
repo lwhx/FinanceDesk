@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, ValidationError
 from sqlalchemy import select
 
+from .source_match import matches
 from .portfolio import LedgerError
 from .report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
 from .report_values import timely_sources, closing_sources
@@ -55,6 +56,7 @@ def prepare(conn, request):
     if not request.row_sources.keys() <= {str(n) for n in request.rows}:
         raise LedgerError("evidence_row_invalid", 422)
     closing = closing_sources(data, day, saved_at=stored.saved_at)
+    sources = {s["id"]: s for s in data["data_sources"]}
     changes = []
     for number in request.rows:
         chosen = request.row_sources.get(str(number), request.source_ids)
@@ -64,6 +66,11 @@ def prepare(conn, request):
         if number > len(data[section]):
             raise LedgerError("evidence_row_invalid", 422)
         row = data[section][number - 1]
+        if any(not matches(section, row, sources[k]) for k in ids):
+            raise LedgerError("evidence_incompatible", 422)
+        if (section in ("stock_daily", "portfolio_snapshot") and row.get("close") is not None
+                and row.get("price_basis") != "unadjusted"):
+            raise LedgerError("evidence_basis_required", 422)
         if row.get("trade_date") not in (None, "", day) or row.get("source_ids") not in (None, [], chosen):
             raise LedgerError("evidence_conflict", 422)
         if (session_name(kind) == "post_market" and section in ("stock_daily", "portfolio_snapshot")

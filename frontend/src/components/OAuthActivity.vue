@@ -96,11 +96,13 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
         <n-alert v-for="r in reviews" :key="r.g.ref" :type="!active||!r.complete?'warning':'success'" :show-icon="false">
           <strong>{{r.g.ref.slice(0,8)}} · {{active?r.reason:'连接已停用'}}</strong>
           <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}<br v-if="active"><b v-if="active">联合验收 · {{r.detail}}</b></p>
+          <p v-if="active">权限与目录 {{r.ready?'通过':'待核对'}} · {{saved?.includes('reports.write')?(r.complete?'严格协议已验证':'严格协议待验证'):'只读连接无需投递'}} · <a href="#contract-review">核对客户端版本与字段</a></p>
           <p v-if="r.g.scopes&&saved&&scopeDiff(r.g.scopes,saved).added.length">缺少 {{scopeDiff(r.g.scopes,saved).added.map(scopeLabel).join('、')}}。若需这些能力，请在 ChatGPT 重新连接，自动续期不会增加权限。</p>
         </n-alert>
         <h3>ChatGPT 重新授权向导</h3>
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
+          <li>保留原连接。若工具数量不足，先核对授权范围，再刷新客户端目录。仅当客户端支持 dry_run 时使用测试稿预检。</li>
           <li>点击开始核对，保持本页打开。在 ChatGPT 中重新连接，逐项核对同意页。</li>
           <li>刷新客户端工具列表。有投递权限时，再用完整参数发起严格预检（dry_run=true），返回本页自动核对。完成后恢复每分钟检查一次。</li>
         </ol>

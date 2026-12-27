@@ -76,6 +76,8 @@ export interface ReportQuality {
   warnings: string[]
   preflight?: {
     rates_pct: Partial<Record<'market_indices'|'sector_rankings'|'closes',number|null>>
+    row_checks?: Array<{section:string;field:string;reason:string;first_row:number;count:number;hint:string}>
+    explicit_evidence?: Array<{section:string;field:string;first_row:number;count:number}>
     zero_usable: string[]
     warning?: string
     guidance: Record<string,string>

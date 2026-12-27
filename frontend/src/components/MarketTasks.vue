@@ -6,7 +6,7 @@ import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
 import { stamp } from '../time'
 import {
-  gapBatches, holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
+  classifyGaps, exemptions, gapBatches, holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
   type SavedTask, type TaskProgress, type TaskScope,
 } from '../marketRepair'
 
@@ -22,7 +22,18 @@ const archived=ref(false), page=ref(0), more=ref(false), tasks=ref<SavedTask[]>(
 const selected=ref(0), detail=shallowRef<TaskProgress>()
 const symbol=ref(''), day=ref(''), reason=ref<keyof typeof taskReasons|''>('')
 const issuePage=ref(0), limit=20
-const issues=computed(()=>detail.value?taskIssues(detail.value):[])
+const rawExemptions=ref(''),applied=ref(''),classError=ref('')
+const original=computed(()=>detail.value?taskIssues(detail.value):[])
+const issues=computed(()=>classifyGaps(original.value,applied.value))
+const exempted=computed(()=>issues.value.filter(i=>i.reasons.some(k=>k in exemptions)).length)
+watch(detail,()=>{rawExemptions.value=applied.value=classError.value=''},{flush:'sync'})
+watch(rawExemptions,()=>{applied.value=classError.value=''})
+function classify(){
+  try{
+    classifyGaps(original.value,rawExemptions.value)
+    applied.value=rawExemptions.value;classError.value='';resetFilters()
+  }catch(e){classError.value=(e as Error).message}
+}
 const dates=computed(()=>[...new Set(issues.value.map(x=>x.day))])
 const filtered=computed(()=>issues.value.filter(x=>
   (!symbol.value||!x.symbol||symbol.value===x.symbol)
@@ -179,15 +190,23 @@ onMounted(()=>void browse(false,0))
     <template v-if="detail">
       <p v-if="!detail.id">临时清单 · {{detail.start_date}} 至 {{detail.end_date}} · 可筛选与导出，保存行情前请创建任务。</p>
       <div class="row summary" aria-live="polite">
-        <strong>{{taskStep(detail)}}</strong>
+        <strong>{{exempted===detail.quotes_needed&&exempted&&!detail.calendar_missing.length?'缺价已分类，复核剩余冲突与依据':taskStep(detail)}}</strong>
         <span>未知日历 {{detail.calendar_missing.length}} 天</span>
         <span>开高低收齐全 {{detail.complete}} / {{detail.total}} 条</span>
-        <span>待补 {{detail.quotes_needed}} 条</span>
+        <span>待补 {{detail.quotes_needed-exempted}} 条 · 已核实无需报价 {{exempted}} 条</span>
         <span>量价冲突 {{detail.conflicts}} 条</span>
       </div>
+      <details v-if="detail.quotes_needed">
+        <summary>区分停牌、上市前和退市后缺口</summary>
+        <p>仅凭已核实公告逐行填入证券、日期、原因、依据，用英文逗号分隔。仅用于本次清单和导出，刷新后清除。不会改写行情或永久任务。</p>
+        <textarea v-model="rawExemptions" maxlength="500000" aria-label="已核实免补日期" placeholder="SZ000823,YYYY-MM-DD,停牌,公告编号" rows="3"/>
+        <button type="button" @click="classify">应用已核实分类</button>
+        <button type="button" @click="rawExemptions=''">清除</button>
+        <p v-if="classError" role="alert">{{classError}}</p>
+      </details>
       <details v-if="filtered.length">
         <summary>按证券和日期生成补全清单 · 当前筛选全部 {{filtered.length}} 项</summary>
-        <p>日历待核 {{batches.calendar.length}} 天 · 量价冲突 {{batches.review.length}} 条，单独复核，不加入报价请求。导出仅供查询核对，不自动写入。</p>
+        <p>日历待核 {{batches.calendar.length}} 天 · 冲突或已分类免补 {{batches.review.length}} 条，单独复核，不加入报价请求。导出仅供查询核对，不自动写入。</p>
         <n-button size="small" @click="exportBatches">导出分组缺口 JSON</n-button>
         <details v-for="r in batches.requests" :key="r.symbol"><summary>{{r.symbol}} · 待查询 {{r.dates.length}} 天</summary>{{r.dates.join('、')}}</details>
       </details>
@@ -215,7 +234,7 @@ onMounted(()=>void browse(false,0))
             <tbody><tr v-for="item in visible" :key="item.day+item.symbol">
               <td><button class="text-link" @click="day=item.day">{{item.day}}</button></td>
               <td><button v-if="item.symbol" class="text-link" @click="symbol=item.symbol">{{item.symbol}}</button><span v-else>全部证券</span></td>
-              <td>{{issueLabel(item)}}</td>
+              <td>{{issueLabel(item)}} {{item.evidence}}</td>
             </tr></tbody>
           </table>
         </div>

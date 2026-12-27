@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
+import {repairDestination,type PublicationData} from './publications'
 import { dailySeries } from './marketSeries'
 import { stamp } from './time'
 import { beijingToday } from './portfolio'
@@ -21,9 +22,25 @@ const ScheduledReports=defineAsyncComponent(()=>import('./components/ScheduledRe
 const center=ref<{refresh:()=>Promise<void>}>()
 const backfill=ref<{day:string;session:MarketSession}>()
 const fillPanel=ref<HTMLElement>()
+let backfillRequest=0
 async function prepareBackfill(day:string,session:MarketSession) {
-  backfill.value={day,session}
-  notice.value=''
+  const id=++backfillRequest
+  backfill.value=undefined
+  notice.value='正在核对 '+day+' 日历和正式版本…'
+  try{
+    const data=await api<PublicationData>('/publications?days=1&end_date='+encodeURIComponent(day))
+    if(id!==backfillRequest||menu.value!=='publications')return
+    const row=data.rows.find(r=>r.trade_date===day&&r.report_type===session)
+    if(!row)throw Error()
+    const target=repairDestination(row)
+    if(target==='test'){navigate('test');notice.value=day+' 存在待迁移测试稿，请先核对备份和版本。';return}
+    if(target==='calendar'){openCalendar(Number(day.slice(0,4)));notice.value=day+' 日历未知，请先核对。';return}
+    if(target==='closed'){notice.value=day+' 为休市日，无需补报。';return}
+    if(target==='scheduled'){notice.value=day+' 已有预约，请先核对投递计划。';return}
+    if(target==='revision'){navigate('governance');notice.value=day+' '+sessionTitle(session)+' 已归档 V'+row.version+'，请在质量明细中修订。';return}
+    backfill.value={day,session}
+    notice.value=''
+  }catch{if(id===backfillRequest&&menu.value==='publications')notice.value='未能确认归档状态，请重试。';return}
   await nextTick()
   fillPanel.value?.scrollIntoView({block:'center'})
 }
@@ -356,7 +373,7 @@ function openCalendar(target?:number){
 function navigate(id:string,initialOpeningDate?:string){
   openingDate.value=initialOpeningDate
   if(menu.value==='publications' && id!=='publications' && !reportBusy.value)void centerChanged()
-  if(menu.value==='publications' && id!=='publications')backfill.value=undefined
+  if(menu.value==='publications' && id!=='publications'){backfillRequest++;backfill.value=undefined}
   if(menu.value==='test' && id!=='test')history.replaceState(null,'',location.pathname)
   const url=new URL(window.location.href)
   if(linkedViews.includes(id)){

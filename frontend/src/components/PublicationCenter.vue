@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import WindowPicker from './WindowPicker.vue'
+import {windowDays} from '../publicationWindow'
+import { watch, computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import { api, ApiError } from '../api'
 import CalendarWarnings from './CalendarWarnings.vue'
@@ -78,7 +80,7 @@ async function refresh() {
   clearTimeout(timer)
   const id = ++request
   busy.value = true
-  const query = new URLSearchParams({days:'14', diagnostics:'true'})
+  const query = new URLSearchParams({days:String(windowDays.value), diagnostics:'true'})
   if (endDate) query.set('end_date',endDate)
   try {
     const result = await api<PublicationData>('/publications?'+query)
@@ -104,6 +106,7 @@ function changeRange(day:string) {
   expanded.value = message.value = retryError.value = error.value = ''
   void refresh()
 }
+watch(windowDays,()=>changeRange(endDate||''))
 function visibility() {
   if (document.hidden) clearTimeout(timer)
   else if (!retrying.value && !busy.value) void refresh()
@@ -145,10 +148,11 @@ async function retry(row:Slot) {
 </script>
 
 <template>
-  <n-card class="panel center" size="small" title="14 天发布概览">
+  <n-card class="panel center" size="small" :title="windowDays+' 天发布概览'">
     <template #header-extra>
       <n-button size="small" :loading="busy" :disabled="retrying" @click="refresh()">刷新记录</n-button>
     </template>
+    <WindowPicker :disabled="busy||retrying"/>
     <form class="line" @submit.prevent="changeRange(date)">
       <label>截至日期 <input type="date" v-model="date" class="archive-date" min="1990-01-01" :max="data?.today" /></label>
       <n-button size="small" attr-type="submit" :disabled="retrying">查询</n-button>

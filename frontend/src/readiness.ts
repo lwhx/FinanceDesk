@@ -3,7 +3,8 @@ import {jointReview,type Access} from './accessCheck.ts'
 import type {McpTool} from './mcpScopes.ts'
 import {sessionTitle,type MarketSession} from './marketSessions.ts'
 import type {PublicationData} from './publications.ts'
-export type BackupState={local_history?:{at:string;verified:boolean;snapshot?:string;versions?:number;code?:string;revision?:string}[];local:null|{snapshot?:string;count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
+export type DrillPolicy={mode:'local'|'webdav'|'both';interval:number;at:string|null}
+export type BackupState={policy?:DrillPolicy;local_history?:{automatic?:boolean;at:string;verified:boolean;snapshot?:string;versions?:number;code?:string;revision?:string}[];local:null|{snapshot?:string;count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
 export type Activity={server_time:number;grants:Access[]}
 export type Connection={scope:string;active:boolean;configured:boolean}
 export function backupStatus(b?:BackupState){
@@ -15,7 +16,11 @@ export function backupStatus(b?:BackupState){
   const drill=!b?'本地演练状态未知':!latest?'暂无本地演练记录':!latest.verified?'最近本地演练失败':
     latest.snapshot&&latest.snapshot===b.local?.snapshot?'当前快照演练通过':'快照已变化或不可读，请重新演练'
   const offsite='异机恢复未在本站验证'
-  return {local,drill,remote,restore,offsite,ok:!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)}
+  const mode=b?.policy?.mode??'webdav'
+  const remoteOK=!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)
+  const localOK=!!(latest?.verified&&latest.snapshot&&latest.snapshot===b?.local?.snapshot)
+  const label={webdav:'WebDAV',local:'当前本地快照',both:'本地与 WebDAV'}[mode]
+  return {local,drill,remote,restore,offsite,label,ok:mode==='both'?remoteOK&&localOK:mode==='local'?localOK:remoteOK}
 }
 export function clientStatus(config:Connection|undefined,data:Activity|undefined,tools:McpTool[]){
   if(!config||!data||!Array.isArray(data.grants)||!tools.length)return {ok:false,note:'授权或工具目录读取失败'}
