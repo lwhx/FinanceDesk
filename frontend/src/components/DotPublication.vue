@@ -24,7 +24,7 @@ async function copy() {
 <template>
   <details class="dot">
     <summary>Dot 自动发布模板与完整测试示例</summary>
-    <p class="muted small">v1.1.13 · 先检查当前连接是否支持预检、测试标记及三时段。旧接口仅可继续聊天交付，请勿降级试投。复制后在已授权的 Dot 任务中使用。模板要求先预检并开启严格模式，开盘分析与盘后复盘要求指数和板块可用率至少 1%，盘后还要求收盘价至少 1%。本页不会配置或执行外部任务。</p>
+    <p class="muted small">v1.1.14 · 先检查当前连接是否支持预检、测试标记及三时段。旧接口仅可继续聊天交付，请勿降级试投。复制后在已授权的 Dot 任务中使用。模板要求先预检并开启严格模式，开盘分析与盘后复盘要求指数和板块可用率至少 1%，盘后还要求收盘价至少 1%。本页不会配置或执行外部任务。</p>
     <div class="table-tools">
       <label>模板时段 <select v-model="session" :disabled="sample" class="archive-date" @change="notice=''">
         <option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackupReadiness from './BackupReadiness.vue'
 import { archiveJson } from '../archiveJson'
 import { computed, onMounted, ref } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
@@ -130,6 +131,7 @@ onMounted(async()=>{
   <n-card v-if="session==='post_market'&&plans.length" class="panel" title="历史测试报告迁移预览">
     <n-alert type="warning" title="迁移前请备份并核对测试标记">
       这些版本已暂停参与正式统计，对应日期的盘后正式报告暂不能入库。迁移只移动下列测试版本，保留原文、时间及版本号。
+      <BackupReadiness migration/>
       迁移不会自动补报或发送日报。请先查看各版本原文，确认测试标记并检查备份。
       <n-button size="tiny" :disabled="busy" @click="emit('backup')">查看备份与恢复</n-button>
     </n-alert>

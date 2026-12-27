@@ -3,6 +3,7 @@ import {computed,ref,watch} from 'vue'
 import {api,type ReportEnvelope} from '../api'
 import type {ReportKey} from '../recheck'
 import {fieldLabel} from '../sections'
+import {candidates} from '../repairTools'
 import {stamp} from '../time'
 const props=defineProps<{revision:ReportKey;busy:boolean}>()
 const emit=defineEmits<{draft:[raw:string];reset:[];working:[boolean]}>()
@@ -16,6 +17,10 @@ const records=computed(()=>(report.value?.report[section.value]??[]) as Row[])
 const meta=computed(()=>report.value?.report.data_quality[section.value])
 const sources=computed(()=>(report.value?.report.data_sources as Source[]||[]).filter(s=>
   meta.value?.source_ids?.includes(s.id)&&s.data_date===props.revision.trade_date&&s.status==='verified'))
+function suggest(row:Row){
+  const r=report.value?.report
+  return r?candidates(section.value,row,sources.value,props.revision.trade_date,r.generated_at,props.revision.report_type==='post_market'):[]
+}
 const labels:Record<string,string>={
   evidence_review_required:'请核实来源及行号。',evidence_conflict:'已有来源或日期冲突，请改用完整修订稿。',
   evidence_source_invalid:'来源日期、采集时间或核实状态不符。收盘来源须在当日 15:00 后取得。',
@@ -59,9 +64,14 @@ async function build(){
         <p v-if="!sources.length||!['partial','verified'].includes(meta?.status||'')">无可用模块来源，请用完整修订稿补充原始证据。</p>
         <template v-else>
           <label v-for="s in sources" :key="s.id" class="line"><input type="checkbox" v-model="ids" :value="s.id"> {{s.id}} · {{s.provider}} / {{s.tool}} · {{stamp(s.acquired_at)}} 北京时间</label>
+          <p class="muted small">展开一行查看候选来源，按原行引用、工具类型与采集时间提示。候选不证明数值属实。请先核对原文，勾选来源后再选行。</p>
           <p>仅勾选上述来源直接支持的记录，同批应用相同来源。已选 {{numbers.length}} / 500 行</p>
           <details v-for="(row,index) in records.slice(page*10,page*10+10)" :key="section+':'+(page*10+index)">
             <summary><label><input type="checkbox" v-model="numbers" :value="page*10+index+1">第 {{page*10+index+1}} 行 · {{row.name||row.code||row.series_id||row.thscode||'查看原文'}}</label></summary>
+            <p v-if="!suggest(row).length">未匹配到可用来源，请检查日期、原始引用与收盘采集时间。</p>
+            <div v-for="source in suggest(row)" :key="source.id">
+              候选 {{source.id}} · {{source.reason}} · {{source.tool}}
+            </div>
             <div v-for="(value,key) in row" :key="key">{{key}} · {{typeof value==='object'?JSON.stringify(value):String(value)}}</div>
           </details>
           <button type="button" :disabled="!page" @click="page--">上一组</button>

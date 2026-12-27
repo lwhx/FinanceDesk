@@ -11,14 +11,14 @@ export function dotPrompt(session:MarketSession) {
     dry_run:true, require_clean:true,...sessionGoals(session),
   }
   return [
-    'FinanceDesk v1.1.13 · 对照客户端实际工具协议。只有 daily_market 或缺少 dry_run、require_clean、is_test、任一质量目标时停止归档，继续交付聊天报告，列出缺项并提示重新授权及刷新工具。禁止用正式提交检测连接。',
+    'FinanceDesk v1.1.14 · 对照客户端实际工具协议。只有 daily_market 或缺少 dry_run、require_clean、is_test、任一质量目标时停止归档，继续交付聊天报告，列出缺项并提示重新授权及刷新工具。禁止用正式提交检测连接。',
     '只处理当前授权任务指定的交易日，使用北京时间 Asia/Shanghai，时段 report_type='+session+'。确认交易日和数据日期，休市或无法确认时停止。不得发布样例、补造来源、改写持仓或触发额外推送。',
     '先刷新工具目录。确认 FinanceDesk 的 publish_daily_report 支持 report 和以下全部顶层参数。缺少参数或权限时停止并报告，不得降级提交。',
     JSON.stringify(targets),
     '对照本站工具目录逐项核对 report 子字段、类型及 report.report_type 可选值。缺少字段、类型不匹配、缺少布尔标记 report.is_test、只支持旧式 daily_market 或不含指定时段时停止并报告差异，禁止删除参数或降级提交。不得用正式投递代替预检。',
     '同一交易日仅复用本次实际取得且已核验的来源。不要把报告文字、截图、历史行情或其他日期的引用直接当成当天已核实行情，不得编造来源编号、时间、价格、核实状态或改标未复权。',
     '按工具 schema 构造 report，schema_version="1.0"，trade_date 为 YYYY-MM-DD，generated_at 为实际生成时间（带时区）。首版 base_version=null，修订限已获授权的最新正式版本，填写其版本号。测试必须 is_test=true，禁止将测试稿转为正式稿。',
-    '严格预检须有实际来源和非空 market_summary.conclusion 或 ai_analysis.report_markdown，至少一个有实际内容的适用模块已核实，正文禁止用待补、暂无或 TODO 占位，空模块不能凑核实率，模块来源不得重复。',
+    '严格预检须有实际来源和非空 market_summary.conclusion 或 ai_analysis.report_markdown，至少一个有实际内容的适用模块已核实，正文禁止用待补、暂无或 TODO 占位，空模块不能凑核实率，模块来源不得重复。来源编号、机构、工具不能填占位符。所有核实行须有有效来源，报价须注明真实未复权口径。',
     '完整提供 market_summary、market_indices、market_funds、sector_rankings、market_sentiment、portfolio_snapshot、tomorrow_watchlist、announcements、dragon_tiger_list、news、market_events、stock_daily、stock_research、risk_alerts、ai_analysis，并在 data_quality 中为各模块注明 status、source_ids。缺失数据使用正确的空对象或空数组，注明原因，不能以 0 代填。',
     'data_sources 逐项填写唯一 id、provider、tool、data_date、acquired_at（带时区）、status。partial 模块中只有确有依据的行可标 verification_status="verified"，同时填写 trade_date 及 source_ids，引用本模块声明的同日已核实来源。保留未核实记录的真实状态。',
     '指数填写 market 和六位字符串 code，板块填写 thscode（如 881155.TI），也可用唯一稳定的 series_id。涨跌幅统一用 pct_change，1.2 表示上涨 1.2%。成交额按元，market_scope 区分沪深两市和沪深京三市。涨跌家数用 up_count、down_count。',

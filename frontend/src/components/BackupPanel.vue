@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackupReadiness from './BackupReadiness.vue'
 import { stamp as siteStamp } from '../time'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
@@ -257,12 +258,14 @@ async function loadRemote() {
 }
 
 type Drills={due:boolean;last_verified:string|null;entries:{at:string;filename:string;current:boolean;verified:boolean}[]}
+const readiness=ref<InstanceType<typeof BackupReadiness>>()
 const drills=ref<Drills>()
 const drillError=ref(false)
 const lastDrill=computed(()=>drills.value?.entries.find(e=>e.current))
 const recentRun=computed(()=>status.value?.runs.find(r=>r.current_target))
 let drillRequest=0
 async function history(){
+  void readiness.value?.refresh()
   const id=++drillRequest
   drillError.value=false
   drills.value=undefined
@@ -372,6 +375,7 @@ onBeforeUnmount(() => {
     当前 WebDAV 目标待首次验证。可立即备份，或等待自动任务。连接测试仅检查访问权限。
   </n-alert>
   <n-card title="首次备份与恢复检查" class="panel">
+    <BackupReadiness ref="readiness"/>
     <ol v-if="status">
       <li>{{status.configured?'已配置 WebDAV':'填写 WebDAV 地址、目录与凭据，保存后测试连接'}}。在站点外安全保存恢复所需密钥。</li>
       <li>{{status.target_verified?'当前目标已有已验证备份':'执行一次手动备份，等待当前目标验证成功'}} · 定时备份{{status.enabled?'已开启':'未开启'}}</li>

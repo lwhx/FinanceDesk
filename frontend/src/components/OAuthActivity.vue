@@ -6,7 +6,7 @@ import { api } from '../api'
 import { stamp } from '../monitor'
 
 import ToolActivity from './ToolActivity.vue'
-import {aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
+import {accessReview,protocolHint,aligned,recheckAccess,deadline,type Usage} from '../accessCheck'
 interface Grant {
   usage?:Usage
   scopes?:string[]
@@ -28,6 +28,8 @@ const now=ref(0)
 const before=ref<string[]|null>(null)
 const ready=computed(()=>props.active&&aligned(props.saved,props.target))
 function begin(){if(data.value)before.value=data.value.grants.map(g=>g.ref)}
+const reviews=computed(()=>(data.value?.grants??[]).map(g=>({g,...accessReview(g,props.saved??[],props.tools,now.value)})))
+const newReviews=computed(()=>reviews.value.filter(r=>before.value&&!before.value.includes(r.g.ref)))
 const busy=ref(false)
 const error=ref('')
 const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, delta:g.scopes?.length?scopeDiff(g.scopes,props.target):null, comparison:compareGrant(props.tools,g.scopes),
@@ -79,6 +81,13 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <p>刷新成功 <strong>{{data.refresh_count}}</strong> 次 · 失败 {{data.failure_count}} 次 · 连续失败 {{data.consecutive_failures}} 次</p>
       <n-alert v-if="data.consecutive_failures" type="warning">最近刷新异常 · {{oauthErrorLabel(data.events.find(e=>e.event==='refresh_failed')?.error_code||'')}}。请展开授权事件核对时间，检查客户端凭据和申请范围。授权失效时须重新连接。</n-alert>
       <section>
+        <h3>ChatGPT 授权与客户端诊断</h3>
+        <n-alert v-if="!active||!reviews.length" type="warning">{{!active?'OAuth 尚未启用':'暂无实际授权'}}。保存默认权限后还需在客户端连接。</n-alert>
+        <n-alert v-for="r in reviews" :key="r.g.ref" :type="!active||!r.ready?'warning':'success'" :show-icon="false">
+          <strong>{{r.g.ref.slice(0,8)}} · {{active?r.reason:'连接已停用'}}</strong>
+          <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}</p>
+          <p v-if="r.g.scopes&&saved&&scopeDiff(r.g.scopes,saved).added.length">缺少 {{scopeDiff(r.g.scopes,saved).added.map(scopeLabel).join('、')}}。若需这些能力，请在 ChatGPT 重新连接，自动续期不会增加权限。</p>
+        </n-alert>
         <h3>ChatGPT 重新授权向导</h3>
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
@@ -88,6 +97,10 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
         <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>
         <p v-if="!ready">请先启用服务并保存目标权限。</p>
         <p v-else-if="before&&!error" role="status">{{recheckAccess(data.grants,before,target,now)}}</p>
+        <div v-if="before&&ready&&!error" aria-live="polite">
+          <p v-for="r in newReviews" :key="r.g.ref">新授权 {{r.g.ref.slice(0,8)}} · {{r.reason}} · 返回 {{r.seen??'—'}} / 目标 {{r.required??'—'}} 个工具</p>
+          <strong v-if="newReviews.some(r=>r.ready)">新授权和目录核对完成。请再对比客户端参数并进行严格预检。</strong>
+        </div>
       </section>
       <section v-if="coverage.length">
         <h3>重新授权前核对</h3>

@@ -1,7 +1,7 @@
-import {scopeDiff} from './mcpScopes.ts'
-type ToolEvent={time:number;tool:string;ok:boolean;scopes:string[];count:number;preview:boolean;strict?:boolean;missing?:string[]}
+import {compareGrant,scopeDiff,type McpTool} from './mcpScopes.ts'
+type ToolEvent={time:number;tool:string;ok:boolean;scopes:string[];count:number;expected?:number;preview:boolean;strict?:boolean;missing?:string[]}
 export type Usage={call?:ToolEvent;discovery?:ToolEvent;publication?:ToolEvent}
-type Access={ref:string;refresh_expires:number|null;scopes?:string[];usage?:Usage;last_access_scopes?:string[]|null;last_access_expires?:number|null}
+export type Access={ref:string;refresh_expires:number|null;scopes?:string[];usage?:Usage;last_access_scopes?:string[]|null;last_access_expires?:number|null}
 export function aligned(scopes:string[]|undefined|null,goal:string[]){
   if(!scopes?.length||!goal.some(s=>s!=='offline_access'))return false
   const d=scopeDiff(scopes,goal)
@@ -20,4 +20,26 @@ export function deadline(seconds:number){
   if(seconds<=0)return '已到期'
   for(const days of [1,7,30])if(seconds<=days*86400)return days+' 天内到期'
   return ''
+}
+
+export function accessReview(g:Access,goal:string[],tools:McpTool[],now:number){
+  const required=compareGrant(tools,goal)?.matched.length
+  const granted=compareGrant(tools,g.scopes)?.matched.length
+  const seen=g.usage?.discovery
+  const exists=Number(g.refresh_expires)>now
+  const active=Number(g.last_access_expires)>now&&aligned(g.last_access_scopes,goal)
+  const matches=aligned(g.scopes,goal)
+  const ready=!!(exists&&matches&&active&&required&&seen?.ok&&seen.count===required&&
+    aligned(seen.scopes,goal)&&granted===required)
+  const reason=!exists?'刷新授权已失效':!matches?'授权与目标不一致':!required?'工具目录待核对':
+    !active?'等待以目标权限访问':!seen?'请刷新客户端工具目录':!ready?'最近返回的工具清单与目标不符':'已核对目标权限及实际返回目录'
+  return {required,granted,seen:seen?.count,ready,reason}
+}
+export function protocolHint(usage?:Usage) {
+  const item=usage?.publication
+  if(!item?.missing)return '尚无可核对的投递协议记录'
+  if(item.missing.length)return '最近请求缺少或不符合 '+item.missing.join('、')+'。请对比客户端定义，勿降级试投'
+  if(!item.ok)return '请求参数齐全，执行失败，请核对回执'
+  if(!item.strict)return '参数齐全，最近请求未开启严格模式'
+  return item.preview?'最近严格预检成功':'最近严格提交成功，预检须另行核对'
 }

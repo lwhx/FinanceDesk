@@ -147,3 +147,32 @@ export function holdingSymbols(rows:unknown):string[] {
     return [String(row.market)+row.code]
   }))]
 }
+
+// Accept only the read-only request payload, never an uploaded confirmation.
+export function calendarDraft(input:string,start:string,end:string,now=Date.now()){
+  if(!input.trim()||input.length>131072)throw Error('请粘贴 128 KiB 以内的日历参数。')
+  let data
+  try{data=JSON.parse(input)}catch{throw Error('无法识别日历 JSON。')}
+  const args=data?.params??data
+  const body=args?.name==='sync_trading_calendar'?args.arguments:args
+  const allowed=['provider','tool','acquired_at','status','sessions','dry_run']
+  if(!body||Object.keys(body).some(k=>!allowed.includes(k))||
+     body.status!=='verified'||('dry_run' in body&&body.dry_run!==true)||
+     ![body.provider,body.tool].every(v=>typeof v==='string'&&v.trim().length&&v.length<=120)||
+     !Array.isArray(body.sessions)||!body.sessions.length||body.sessions.length>732)
+    throw Error('请使用已核实的 sync_trading_calendar 预检参数，不要粘贴提交凭据。')
+  const acquired=body.acquired_at
+  const instant=Date.parse(acquired)
+  if(typeof acquired!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)$/.test(acquired)||
+    !Number.isFinite(instant)||instant>now||new Date(acquired.slice(0,10)).toISOString().slice(0,10)!==acquired.slice(0,10))
+    throw Error('请核实带时区的实际采集时间。')
+  const text=body.sessions.map((s:{trade_date:string;is_open:boolean})=>{
+    if(!s||typeof s.trade_date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(s.trade_date)||
+      typeof s.is_open!=='boolean'||Object.keys(s).length!==2||s.trade_date<start||s.trade_date>end)
+      throw Error('每一天须在所选范围内且明确提供 trade_date 和布尔值 is_open。')
+    return s.trade_date+','+(s.is_open?'开市':'休市')
+  }).join('\n')
+  explicitSessions(text)
+  return {text,provider:body.provider.trim() as string,tool:body.tool.trim() as string,acquired_at:acquired,
+    local:new Date(instant+28800000).toISOString().slice(0,19)}
+}

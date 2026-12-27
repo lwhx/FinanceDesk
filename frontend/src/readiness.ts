@@ -1,0 +1,44 @@
+import {stamp} from './time.ts'
+import {accessReview,type Access} from './accessCheck.ts'
+import type {McpTool} from './mcpScopes.ts'
+import {sessionTitle,type MarketSession} from './marketSessions.ts'
+import type {PublicationData} from './publications.ts'
+export type BackupState={local:null|{count:number;latest:number|null};configured:boolean;scheduled:boolean;verified:boolean;last_run:string|null;restored:string|null;due:boolean;failed:boolean}
+export type Activity={server_time:number;grants:Access[]}
+export type Connection={scope:string;active:boolean;configured:boolean}
+export function backupStatus(b?:BackupState){
+  const local=!b?.local?'本地目录不可读或未挂载':b.local.count?'本地候选 '+b.local.count+' 份 · 最近 '+stamp(b.local.latest):'未发现本地快照'
+  const remote=!b?'WebDAV 状态未知':!b.configured?'WebDAV 未配置':b.last_run==='failed'?'最近备份失败':
+    b.verified?'当前目标已验证':'当前目标待备份'
+  const restore=!b?'校验状态未知':b.failed?'最近恢复校验失败':!b.restored?'未通过恢复校验':b.due?'需重新校验':'近 30 天恢复校验通过'
+  return {local,remote,restore,ok:!!(b?.configured&&b.verified&&b.last_run!=='failed'&&b.restored&&!b.failed&&!b.due)}
+}
+export function clientStatus(config:Connection|undefined,data:Activity|undefined,tools:McpTool[]){
+  if(!config||!data||!Array.isArray(data.grants)||!tools.length)return {ok:false,note:'授权或工具目录读取失败'}
+  if(!config.active)return {ok:false,note:config.configured?'OAuth 已暂停':'OAuth 未配置'}
+  const reviews=data.grants.map(g=>accessReview(g,config.scope.split(' '),tools,data.server_time))
+  if(!reviews.length)return {ok:false,note:'尚无实际连接'}
+  const count=reviews.filter(r=>r.ready).length
+  const first=reviews.find(r=>!r.ready)??reviews[0]
+  return {ok:count===reviews.length,note:count+' / '+reviews.length+' 个连接符合目标 · '+first.reason+
+    ' · 授权 '+(first.granted??'—')+' / 目标 '+(first.required??'—')+' 个工具'}
+}
+export function deliveryStatus(center?:PublicationData){
+  if(!Array.isArray(center?.rows)||!Array.isArray(center?.report_sessions))return {ok:false,note:'发布记录未知'}
+  const alerts=new Set(center.rows.filter(r=>r.monitor_enabled).map(r=>r.report_type))
+  const missing=[...alerts].filter(id=>!center.diagnostics?.[id]?.mcp&&!center.diagnostics?.[id]?.appointment_at&&!center.diagnostics?.[id]?.running)
+  const subscriptions=center.report_sessions.map(sessionTitle)
+  const ok=!!center.diagnostics&&!missing.length&&!!subscriptions.length&&center.serverchan_state==='configured'&&center.worker_running===true
+  return {ok,note:(missing.length?missing.map(sessionTitle).join('、')+' 监控中，未见 MCP 归档或预约。':'')+
+    (subscriptions.length?'已订阅 '+subscriptions.join('、'):'未订阅微信日报')+'。平台受理和手机收件请另行核对'}
+}
+export function pushAdvice(session:MarketSession,form:{enabled:boolean;report_updates:boolean;report_sessions:string[];daily_limit:number},
+  configured:boolean,version:number,attempts?:number,running?:boolean){
+  if(!form.enabled)return '外发关闭，预计不发送'
+  if(!form.report_sessions.includes(session))return '未订阅，若需收件请勾选'+sessionTitle(session)
+  if(!configured)return '缺少通道凭据，请先配置'
+  if(version>1&&!form.report_updates)return '仅订阅首版，修订版不会发送'
+  if(running===false)return '后台服务未运行'
+  if(attempts!==undefined&&attempts>=form.daily_limit)return '今日额度已用完，需等待重置'
+  return '新归档满足表单条件时，首次发送预计占用 1 次请求，重试另计'
+}

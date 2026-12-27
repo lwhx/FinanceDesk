@@ -8,6 +8,7 @@ import { fieldLabel } from '../sections'
 import { reasonLabels } from '../qualityHints'
 import { verifiedTrend, metrics, metricCoverage, metricText, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
+import BatchRepair from './BatchRepair.vue'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
 
@@ -203,6 +204,7 @@ onActivated(() => {
 
 <template>
   <section class="recheck" aria-label="历史报告质量复检" :aria-busy="!!busy">
+    <BatchRepair v-if="governance" :scope="findings" :disabled="!!busy" @saved="revised"/>
     <div class="card">
       <form class="history-tools" @submit.prevent="load(0)">
         <label>报告时段 <select class="archive-date" v-model="kind" :disabled="busy==='scan'">

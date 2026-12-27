@@ -97,6 +97,7 @@ async function next() {
   <section class="plans">
     <div class="bar">
       <strong>发布计划与通知</strong>
+      <span class="small muted">外部任务是否启用需在客户端确认。可用联动设置向导逐时段选择仅聊天、只归档或归档并推送，预览后再保存。</span>
       <span class="small muted">三时段配置自检 · {{attention}} 个时段待核对 · {{data.timezone}}</span>
       <div class="bar links" v-if="!draft && !wizard">
         <n-button v-if="data.settings_revision && data.monitor_sessions && data.alert_sessions" size="small" type="primary"
@@ -115,6 +116,9 @@ async function next() {
         <dl>
           <template v-if="data.timezone!=='Asia/Shanghai' && s.localPlan"><dt>预计投递（站点）</dt><dd>{{s.localPlan}}</dd></template>
           <dt>统计范围</dt><dd>{{s.scope}}</dd>
+          <dt>交付方式</dt><dd>{{s.path.mode}}</dd>
+          <dt>最近归档与回执</dt><dd>{{s.path.last}}</dd>
+          <dt>任务证据</dt><dd>{{s.path.task}}</dd>
           <dt>交付来源</dt><dd>{{s.path.source}}</dd>
           <dt>建议操作</dt><dd>{{s.path.next}}</dd>
           <dt>报告推送</dt><dd>{{s.report}}</dd>

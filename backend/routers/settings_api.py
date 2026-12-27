@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StrictBool
 
-from .. import admin_history
+from .. import admin_history, report_notifications
 from ..mcp_permissions import SCOPES
 from ..mcp_tokens import active_count as count_active_tokens, edit_token, create_token, list_tokens, revoke_token
 from ..schemas import SH
@@ -306,6 +306,41 @@ def test_mcp_connection(ctx: AppContext = Depends(get_ctx)):
     }
 
 
+def local_snapshots(root=Path("/backups"), *, live=None):
+    """Only metadata of nonempty, regular CLI snapshot candidates. Never follow links."""
+    latest, count = None, 0
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return None
+        active = os.stat(live) if live else None
+        with os.scandir(root) as items:
+            for entry in items:
+                if not entry.name.lower().endswith((".sqlite", ".sqlite3", ".db")):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    stat = entry.stat(follow_symlinks=False)
+                    if stat.st_size and (active is None or not os.path.samestat(stat, active)):
+                        count += 1
+                        latest = max(latest or 0, int(stat.st_mtime))
+    except OSError:
+        return None
+    return {"count": count, "latest": latest}
+
+
+@router.get("/api/v1/backups/readiness", dependencies=[Depends(require_session)])
+def backup_readiness(ctx: AppContext = Depends(get_ctx)):
+    status = ctx.backup_manager.status()
+    with ctx.engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        drills = admin_history.drills(conn, datetime.now(SH))
+    drill = next((item for item in drills["entries"] if item["current"]), None)
+    run = next((row for row in status["runs"] if row["current_target"] and row["status"] != "running"), None)
+    return {"local": local_snapshots(live=ctx.engine.url.database), "configured": status["configured"], "scheduled": status["enabled"],
+            "verified": status["target_verified"], "last_run": run["status"] if run else None,
+            "restored": drills["last_verified"], "due": drills["due"],
+            "failed": bool(drill and not drill["verified"])}
+
+
 @router.get("/api/v1/backups", dependencies=[Depends(require_session)])
 def backup_status(ctx: AppContext = Depends(get_ctx)):
     return ctx.backup_manager.status()
@@ -448,6 +483,12 @@ def monitor_status(ctx: AppContext = Depends(get_ctx)):
 @router.post("/api/v1/monitor/test/{channel}", dependencies=[Depends(require_session), Depends(browser_write)])
 def monitor_test(channel: str, ctx: AppContext = Depends(get_ctx)):
     return ctx.monitor.request_test(channel)
+
+
+@router.get("/api/v1/settings/notifications/report-preview", dependencies=[Depends(require_session)])
+def simulate_report(session: Literal["pre_market", "intraday", "post_market"],
+                    excerpt: bool = False, ctx: AppContext = Depends(get_ctx)):
+    return report_notifications.preview_latest(ctx.engine, session, ctx.current_origin(), excerpt)
 
 
 @router.get("/api/v1/settings/notifications", dependencies=[Depends(require_session)])

@@ -5,7 +5,7 @@ defineProps<{usage?:Usage}>()
 </script>
 <template>
   <div class="activity">
-    <div v-if="usage?.discovery">最近查询目录 · {{stamp(usage.discovery.time)}} · 当次权限可用 {{usage.discovery.count}} 个工具</div>
+    <div v-if="usage?.discovery">最近查询目录 · {{stamp(usage.discovery.time)}} · 返回 {{usage.discovery.count}} 个工具 · 权限上限 {{usage.discovery.expected??usage.discovery.count}}</div>
     <div v-if="usage?.call">最近调用 · {{stamp(usage.call.time)}} · <code>{{usage.call.tool}}</code> · {{usage.call.preview?'预览 · ':''}}{{usage.call.ok?'成功':'失败'}} · 当次权限可用 {{usage.call.count}} 个工具</div>
     <div v-else>暂无工具调用记录</div>
     <div v-if="usage?.publication">最近投递请求 · {{stamp(usage.publication.time)}} · {{usage.publication.preview?'预检':'提交请求'}} · {{usage.publication.strict?'严格':'普通'}} · {{usage.publication.ok?'成功':'失败'}}

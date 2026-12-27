@@ -163,7 +163,12 @@ export function repairTask(row:Finding) {
   if(!row.quality)return {rank:0,hint:'无法解析，先核对备份和原稿'}
   if(row.issues.some(s=>/conflict|invalid_source|source_missing/.test(s)))
     return {rank:0,hint:'先查来源或冲突，勿直接覆盖'}
-  if(matchesCoverage(row,'coverage:zero',1))return {rank:0,hint:'行情全部不可用，请逐行查证来源和日期'}
+  const names={market_indices:'指数',sector_rankings:'板块',closes:'收盘价'}
+  const zero=metrics.flatMap(k=>{
+    const stat=metricCoverage(row,k)
+    return stat?.total&&!stat.usable?[names[k]+' 0/'+stat.total]:[]
+  })
+  if(zero.length)return {rank:0,hint:zero.join('、')+' 不可用，请核对这些指标的来源和日期'}
   if(row.issues.length||metrics.some(k=>{
     const stat=metricCoverage(row,k)
     return stat&&stat.total>stat.usable
