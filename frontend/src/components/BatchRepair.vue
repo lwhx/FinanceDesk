@@ -5,7 +5,7 @@ import {sessionTitle} from '../marketSessions'
 import type {ReportKey} from '../recheck'
 import type {Receipt} from '../api'
 import ReportImport from './ReportImport.vue'
-const props=defineProps<{scope:ReportKey[];disabled:boolean}>()
+const props=defineProps<{scope:ReportKey[];disabled:boolean;templateCheck?:boolean}>()
 const emit=defineEmits<{saved:[r:Receipt]}>()
 type Item={name:string;key:ReportKey;id:string}
 const panels=new Map<string,InstanceType<typeof ReportImport>>()
@@ -64,7 +64,7 @@ async function preview(event:Event){
       <p v-for="(err,index) in errors" :key="index">{{err}}</p>
       <section v-for="item in items" :key="item.id">
         <h4>{{item.name}} · {{item.key.trade_date}} {{sessionTitle(item.key.report_type)}} V{{item.key.version}}</h4>
-        <ReportImport batch :revision="item.key" :ref="el=>register(item.id,el)" @saved="emit('saved',$event)"/>
+        <ReportImport batch :template-check="templateCheck" :revision="item.key" :ref="el=>register(item.id,el)" @saved="emit('saved',$event)"/>
       </section>
     </fieldset>
   </details>

@@ -92,11 +92,15 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
       <n-alert v-if="data.consecutive_failures" type="warning">最近刷新异常 · {{oauthErrorLabel(data.events.find(e=>e.event==='refresh_failed')?.error_code||'')}}。请展开授权事件核对时间，检查客户端凭据和申请范围。授权失效时须重新连接。</n-alert>
       <section>
         <h3>ChatGPT 授权与客户端诊断</h3>
+        <p class="muted small">分别核对每个连接。重新获取目录会开始新一轮验收。预检通过不会消除旧协议告警。正式投递须在预检后以同一权限、完整参数和严格门槛新增或修订正式稿。测试、重复投递及失败不计。此处验证连接能力，稿件一致性和通知结果需另行核对。</p>
         <n-alert v-if="!active||!reviews.length" type="warning">{{!active?'OAuth 尚未启用':'暂无实际授权'}}。保存默认权限后还需在客户端连接。</n-alert>
         <n-alert v-for="r in reviews" :key="r.g.ref" :type="!active||!r.complete?'warning':'success'" :show-icon="false">
           <strong>{{r.g.ref.slice(0,8)}} · {{active?r.reason:'连接已停用'}}</strong>
           <p>已保存目标 {{r.required??'未知'}} 个工具 · 授权上限 {{r.granted??'未知'}} · 最近目录实际返回 {{r.seen??'暂无'}}。{{protocolHint(r.g.usage)}}<br v-if="active"><b v-if="active">联合验收 · {{r.detail}}</b></p>
-          <p v-if="active">权限与目录 {{r.ready?'通过':'待核对'}} · {{saved?.includes('reports.write')?(r.complete?'严格协议已验证':'严格协议待验证'):'只读连接无需投递'}} · <a href="#contract-review">核对客户端版本与字段</a></p>
+          <ol v-if="active" class="stages" aria-label="按同一授权逐项核对">
+            <li v-for="stage in r.stages" :key="stage.name">{{stage.name}} · <strong>{{stage.status}}</strong></li>
+          </ol>
+          <p v-if="active"><a href="#contract-review">核对客户端版本与字段</a></p>
           <p v-if="active"><strong>下一步</strong> · {{ready?nextAccessStep(r.g,saved??[],tools,now):'请先核对并保存所需默认权限'}}</p>
           <p v-if="r.g.usage?.protocol_warning" role="alert">
             此授权累计 {{r.g.usage.protocol_warning.count}} 次提交缺少协议参数，最近为 {{stamp(r.g.usage.protocol_warning.time)}}。缺项 {{r.g.usage.protocol_warning.missing.join('、')}}。严格预检和正式入库分开核对。
@@ -118,9 +122,10 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
         <h3>ChatGPT 重新授权向导</h3>
         <ol>
           <li>启用连接，保存所需默认权限。已有连接继续保留原来的权限。</li>
-          <li>保留原连接。若工具数量不足，先核对授权范围，再刷新客户端目录。仅当客户端支持 dry_run 时使用测试稿预检。</li>
+          <li>保留原连接。若工具数量不足，先核对授权范围，再刷新客户端目录。若顶层参数只有 report、仅支持 daily_market 或缺少 is_test，请暂停投递，核对网关地址、桥接版本及客户端缓存。</li>
           <li>点击开始核对，保持本页打开。在 ChatGPT 的应用设置中找到 FinanceDesk 并重新授权。核对站点地址及同意页权限，范围不符先取消并检查客户端请求的权限。无需重置密钥。</li>
-          <li>刷新客户端工具列表。有投递权限时，再用完整参数发起严格预检（dry_run=true），返回本页自动核对。完成后恢复每分钟检查一次。</li>
+          <li>刷新客户端工具列表。有投递权限时，再用完整参数发起严格预检（dry_run=true），请显式传入测试标记、时段和五项目标。缺少字段时保留聊天交付并停止归档。</li>
+          <li>确认旧任务已更新模板，保持原有授权范围与交付安排。等待下一次正常正式投递，在自动发布中心核对回执，无需为了验收试投。</li>
         </ol>
         <n-button size="small" :disabled="!ready||busy||!!error" @click="begin">{{before?'重新记录当前授权':'开始核对'}}</n-button>
         <p v-if="!ready">请先启用服务并保存目标权限。</p>
@@ -130,7 +135,7 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
           <p v-else-if="!newReviews.some(r=>r.complete)">快速核对已结束，可刷新状态继续比对原记录。</p>
           <n-button size="tiny" @click="before=null">结束核对</n-button>
           <p v-for="r in newReviews" :key="r.g.ref">新授权 {{r.g.ref.slice(0,8)}} · {{r.reason}} · {{r.detail}} · 返回 {{r.seen??'—'}} / 目标 {{r.required??'—'}} 个工具</p>
-          <strong v-if="newReviews.some(r=>r.complete)">新授权联合验收通过。实际提交仍须核对回执。</strong>
+          <strong v-if="newReviews.some(r=>r.complete)">新授权适用阶段已通过。稿件及通知仍须核对回执。</strong>
         </div>
       </section>
       <section v-if="coverage.length">
@@ -210,6 +215,8 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync);window.removeEven
 
 <style scoped>
 #oauth-tools{scroll-margin-top:72px}
+.stages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(162px,100%),1fr));gap:6px;padding:0;list-style:none}
+.stages li{border:1px solid currentColor;border-radius:5px;padding:6px;overflow-wrap:anywhere}
 .coverage summary{cursor:pointer;padding:8px 0}
 .coverage td{white-space:normal;overflow-wrap:anywhere;max-width:480px}
 .coverage code{overflow-wrap:anywhere}

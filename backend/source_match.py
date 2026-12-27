@@ -4,6 +4,10 @@ import re
 FUND = re.compile(r"^(SH5|SZ1[568])")
 SHARE = re.compile(r"^(SH[69]|SZ[023]|BJ[489])")
 # Mirror the candidate rules in repairTools.ts. Prefer purpose over instrument names.
+DRAGON = re.compile(r"dragon_?(?:and_?)?tiger|long_?hu_?bang|(?:^|_)lhb(?:_|$)|龙虎榜")
+NON_QUOTE = re.compile(
+    r"margin_?(?:trad|financ|lend|balance)|securities_?lending|financing_?(?:and_?)?(?:securities|balance)|"
+    r"asset_?(?:allocation|composition|distribution)|fund_?(?:allocation|holdings)|融资融券|两融|融资余额|融券余额|资产配置")
 OTHER = re.compile(
     r"special_data|backtest|constituents?|catalog|valuations?|managers?|profile|ipo_|"
     r"diagnostics|tickers?|quota_|offerings?|fund_(?:portfolio|holders|indicators|performance|companies)|"
@@ -23,7 +27,9 @@ SECTIONS = ("stock_daily", "portfolio_snapshot", "market_indices", "sector_ranki
 
 
 def purpose(source):
-    tool = source.get("tool", "").lower()
+    tool = re.sub(r"[-.\s]+", "_", source.get("tool", "").lower())
+    if DRAGON.search(tool) or NON_QUOTE.search(tool):
+        return "other"
     if OTHER.search(tool) or NAV.search(tool) or source.get("price_basis") == "nav":
         return "other"
     if POSITION.search(tool):
@@ -42,6 +48,11 @@ def purpose(source):
 
 
 def matches(section, row, source):
+    if section == "dragon_tiger_list":
+        # A ranking needs its own list, not an article or a stock price series.
+        # Keep unknown historical tools readable.
+        tool = re.sub(r"[-.\s]+", "_", source.get("tool", "").lower())
+        return bool(DRAGON.search(tool) and not re.search("news|announc|新闻|公告", tool)) or purpose(source) == "legacy"
     if section not in SECTIONS:
         return True
     symbol = str(row.get("market", "")) + str(row.get("code", ""))

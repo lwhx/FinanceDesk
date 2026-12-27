@@ -72,7 +72,7 @@ defineExpose({refresh})
       </details>
       <p>{{state.remote}} · 定时备份{{data?.scheduled?'已开启':'未开启'}} · {{state.restore}}</p>
       <p class="muted small">只统计 /backups 顶层非空 .sqlite、.sqlite3 和 .db 文件，文件存在不代表内容完整。恢复校验也不能替代异机恢复演练。</p>
-      <button type="button" :disabled="!data?.local?.count" @click="rehearse">演练恢复最新本地快照</button>
+      <button type="button" :disabled="!data?.local?.count||!!data?.local?.blocked" @click="rehearse">演练恢复最新本地快照</button>
       <small>仅在临时目录校验数据库结构、完整性、外键及恢复副本，不替换线上数据库，不执行任务。结束后清除副本。</small>
       <p v-if="drill?.verified" role="status">本地副本演练通过 · {{stamp(drill.modified)}} · {{drill.revision}} · {{drill.versions}} 个报告版本。尚需核对备份日期与异机启动能力。</p>
       <p v-if="problem" role="alert">{{problem}}</p>

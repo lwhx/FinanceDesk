@@ -56,7 +56,14 @@ export function validTargets(t:PublicationTargets) {
   return Object.values(t).every(value=>Number.isInteger(value) && value>=0 && value<=100)
 }
 type Metric = Coverage & {minimum:number; met:boolean; gaps:string[]}
+export type TemplateVerdict={
+  met:boolean;warnings:number;exclusions:number;empty:number;verified:number
+  failed:('market_indices'|'sector_rankings'|'closes')[]
+  zero_usable:('market_indices'|'sector_rankings'|'closes')[]
+  evidence_missing?:number;inherited_rows?:number;thresholds_met?:boolean
+}
 export interface ReportQuality {
+  acceptance?:TemplateVerdict
   targets?: {
     completeness:Metric; verified:Metric; met:boolean; verified_empty?:string[]
     rows?:Record<'market_indices'|'sector_rankings'|'closes',Coverage & {minimum:number; met:boolean; reason:string|null}>
@@ -77,7 +84,9 @@ export interface ReportQuality {
   preflight?: {
     rates_pct: Partial<Record<'market_indices'|'sector_rankings'|'closes',number|null>>
     row_checks?: Array<{section:string;field:string;reason:string;first_row:number;count:number;hint:string}>
-    explicit_evidence?: Array<{section:string;field:string;first_row:number;count:number}>
+    inherited_rows?:number
+    evidence_missing?:number
+    explicit_evidence?: Array<{section:string;field:string;first_row:number;count:number;row_numbers?:number[]}>
     zero_usable: string[]
     warning?: string
     guidance: Record<string,string>

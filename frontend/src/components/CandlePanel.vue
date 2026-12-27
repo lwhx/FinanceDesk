@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {exclusionNotice, priceConflict, quoteLabels, sourceLabel, type FieldSource, type QuoteExclusion} from '../marketRepair'
+import {exclusionNotice, priceConflict, quoteLabels, sourceLabel, supplementReason, reviewVersion, type QuoteEvidence, type FieldSource, type QuoteExclusion} from '../marketRepair'
 import FinanceValue from './FinanceValue.vue'
 import {ref,computed,watch,onMounted,onBeforeUnmount,nextTick} from 'vue'
 import {NCard,NButton,NAlert} from 'naive-ui'
@@ -12,13 +12,18 @@ import {quoteContext} from '../financeFormat'
 import {beijingToday} from '../portfolio'
 echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomComponent,CanvasRenderer])
 interface Bar {field_sources?:Record<string,FieldSource>;open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
-interface Row {trade_date:string;bar:Bar|null;conflict_fields?:string[];volume_sources?:FieldSource[]}
+interface Row {trade_date:string;bar:Bar|null;conflict_fields?:string[];volume_sources?:FieldSource[];conflict_evidence?:QuoteEvidence[];excluded_supplement?:QuoteEvidence[]}
 const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
-const emit=defineEmits<{range:[range?:{start:string;end:string;symbol:string}]}>()
+const emit=defineEmits<{review:[day:string,version:number,session:'post_market'];supplement:[];range:[range?:{start:string;end:string;symbol:string}]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
 const volumeConflicts=ref<string[]>([])
 const latestExcluded=ref<QuoteExclusion|null>(null)
+const audit=computed(()=>rows.value.flatMap(r=>{
+  const entries=[...(r.conflict_evidence??[]),...(r.excluded_supplement??[])]
+  return entries.length?[{day:r.trade_date,entries,version:reviewVersion(entries),
+    supplement:entries.some(e=>!e.source.version)}]:[]
+}).reverse())
 const otherConflicts=computed(()=>rows.value
   .filter(row=>row.trade_date!==latestExcluded.value?.trade_date && conflicts.value.includes(row.trade_date))
   .map(row=>row.trade_date+' · '+priceConflict(row.conflict_fields)))
@@ -83,6 +88,20 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
     <n-alert v-if="notice" type="warning">{{notice}}</n-alert>
     <n-alert v-if="otherConflicts.length" type="warning"><div v-for="issue in otherConflicts" :key="issue">{{issue}}</div></n-alert>
     <n-alert v-if="volumeConflicts.length" type="warning">成交量冲突已留空 {{volumeConflicts.join('、')}}。价格另行核对。</n-alert>
+    <details v-if="audit.length" class="audit">
+      <summary>核对报价冲突与未采纳补充行情 · {{audit.length}} 天</summary>
+      <p class="small muted">只列争议或排除字段。收盘来源不合格时整条补充日线停用，开高低任一来源不合格时整组留空。请对照原始凭证，保留历史记录，勿直接覆盖。</p>
+      <div v-for="d in audit" :key="d.day" class="audit-day">
+        <strong>{{d.day}}</strong>
+        <div v-for="(entry,i) in d.entries" :key="i">
+          {{quoteLabels[entry.field]}} <FinanceValue :field="entry.field" :row="instrument" :value="entry.value"/>
+          {{entry.field==='volume'?' 股或份':''}} · {{entry.reason?supplementReason(entry.reason):entry.field==='volume'?'成交量冲突':'报价冲突'}} · {{sourceLabel(entry.source)}}
+          <code v-if="entry.source.original_field">{{entry.source.original_field}}</code>
+        </div>
+        <n-button v-if="d.version" size="small" @click="emit('review',d.day,d.version,'post_market')">复检修订盘后 V{{d.version}}</n-button>
+        <n-button v-if="d.supplement" size="small" @click="emit('supplement')">核对补充行情</n-button>
+      </div>
+    </details>
     <div v-if="selected" class="reading">
       <strong>{{selected.trade_date}}</strong><span>开 <FinanceValue field="open" :row="instrument" :value="selected.bar?.open"/></span>
       <span>高 <FinanceValue field="high" :row="instrument" :value="selected.bar?.high"/></span><span>低 <FinanceValue field="low" :row="instrument" :value="selected.bar?.low"/></span>
@@ -108,6 +127,11 @@ onBeforeUnmount(()=>{seq++;observer?.disconnect();instance?.dispose()})
   </n-card>
 </template>
 <style scoped>
+.audit{margin-block:10px;overflow-wrap:anywhere;color:var(--text)}
+.audit summary{font-weight:600;color:var(--muted)}
+.audit-day{padding:8px 0;border-top:1px solid var(--border)}
+.audit-day>div{padding:4px 0}
+.audit-day button{margin:4px 6px 0 0}
 .source{width:260px;white-space:normal;overflow-wrap:anywhere}
 .controls,.reading{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .reading{font-variant-numeric:tabular-nums;background:var(--bg);border-radius:8px;padding:10px;margin-top:12px}

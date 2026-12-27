@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import Field, field_validator, model_validator
 from sqlalchemy import and_, insert, select, update
 from .db import trades, calendar, market_daily
+from .price_review import review_supplement
 from .report_spaces import live_reports as reports, live_versions as versions
 from .schemas import StrictModel, SH, valid_symbol
 from .report_values import SNAPSHOT_AMOUNTS
@@ -386,10 +387,12 @@ def verified_closes(conn, payload, day, *, saved_at=None):
     prices = closes(payload, day, saved_at=saved_at)
     archived = set(prices)
     c = market_daily.c
-    rows = conn.execute(select(c.market, c.code, c.close).join_from(market_daily, calendar,
+    rows = conn.execute(select(market_daily).join_from(market_daily, calendar,
         calendar.c.trade_date == c.trade_date).where(c.trade_date == day, calendar.c.is_open == 1))
-    for market, code, price in rows:
-        prices.setdefault((market, code), set()).add(Decimal(price))
+    for row in rows.mappings():
+        values, _, _ = review_supplement(row)
+        if values["close"] is not None:
+            prices.setdefault((row["market"], row["code"]), set()).add(Decimal(values["close"]))
     return prices, archived
 
 

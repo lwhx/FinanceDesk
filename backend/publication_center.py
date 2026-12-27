@@ -12,8 +12,8 @@ from .monitoring import day_start, future_calendar_gaps, year_boundary_coverage
 from .notifications import destinations_from_values
 from .portfolio import LedgerError
 from .publication_plans import in_plan, read_plans
-from .quality_targets import Targets
-from .report_quality import assess, mcp_exclusions
+from .quality_targets import template_targets
+from .report_quality import assess, mcp_exclusions, template_verdict
 from .report_spaces import LIVE, SESSIONS, formal_reports, formal_versions, session_name, storage_key, test_marker
 
 # These are expectations for external publishers, not evidence of job execution.
@@ -90,11 +90,6 @@ def _latest_external(conn):
     return event, archived_at, recent
 
 
-def template_targets(session):
-    return Targets(min_completeness=1, min_verified=1, min_indices=int(session != "pre_market"),
-                   min_sectors=int(session != "pre_market"), min_closes=int(session == "post_market"))
-
-
 def _latest_report(conn, session):
     # Recheck at most one formal version per session against the Dot template.
     # A passing archive is not evidence of a dry run or of the caller's settings.
@@ -114,11 +109,7 @@ def _latest_report(conn, session):
         check = assess(payload, conn, targets=goals, saved_at=row.saved_at, strict=True)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):
         return result  # One unreadable legacy report must not hide the timeline.
-    targets = check["targets"]
-    result["quality"] = dict(met=targets["met"] and not (check["warnings"] or check["exclusions"]),
-                             warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
-                             rows=targets["rows"], empty=len(targets["completeness"]["gaps"]),
-                             zero_usable=check["preflight"]["zero_usable"],
+    result["quality"] = dict(template_verdict(check), rows=check["targets"]["rows"],
                              guidance=check["preflight"]["guidance"],
                              # Only protocol fields, reasons and bounded coordinates, no user content.
                              details=mcp_exclusions(check))

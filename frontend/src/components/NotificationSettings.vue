@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {capability} from '../deliveryAudit'
 import {pushAdvice} from '../readiness'
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
@@ -89,7 +90,12 @@ async function simulate(){
   finally{if(seq===simulation)simulating.value=false}
 }
 const reports = computed(()=>sessions.map(session=>({
-  ...session, history:monitorData.value?reportHistory(monitorData.value,session.id):undefined, delivery:monitorData.value?.report_diagnostics?.[session.id],
+  ...session, ability:monitorData.value?capability({
+    enabled:monitorData.value.notify_enabled,state:monitorData.value.channels.serverchan?.state,
+    subscriptions:monitorData.value.report_sessions,updates:monitorData.value.report_updates,
+    used:monitorData.value.channels.serverchan?.attempts_today,limit:monitorData.value.channels.serverchan?.daily_limit,
+    worker:monitorData.value.worker_running
+  },session.id):undefined, history:monitorData.value?reportHistory(monitorData.value,session.id):undefined, delivery:monitorData.value?.report_diagnostics?.[session.id],
 })))
 function selectReports(all:boolean) {
   // Never change the external sender, credentials, excerpts or alerts implicitly.
@@ -373,11 +379,13 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
           <p>最近通道测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
         </div>
         <section class="diagnostic" v-if="monitorData">
-          <strong>各时段最近正式报告的推送结果</strong>
+          <strong>各时段新稿发送能力与历史回执</strong>
+          <p v-if="reports[0]?.ability?.left!=null" class="small">今日共享请求剩余 {{reports[0].ability.left}} 次，含测试、告警和重试。发送能力按已保存设置判断，不代表平台已受理。</p>
           <p class="small muted">按归档日期、时段和版本核对。平台受理后请另行确认手机收件。近期计数仅包含下方记录中的不同正式版本。</p>
           <div class="events-grid">
             <div v-for="s in reports" :key="s.id">
               <b>{{s.title}}</b>
+              <p>新稿 · {{s.ability?.label}}</p>
               <template v-if="s.delivery">
                 <p>{{s.delivery.trade_date}} · V{{s.delivery.version}}</p>
                 <p v-if="['disabled','no_key','unsubscribed','updates_disabled'].includes(s.delivery.status)">该版未发送 · {{deliveryAdvice(s.delivery.status)}}</p>

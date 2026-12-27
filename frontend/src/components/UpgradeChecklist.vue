@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {calendarFocus} from '../calendarAudit'
+import {beijingToday} from '../portfolio'
 import WindowPicker from './WindowPicker.vue'
 import {windowDays} from '../publicationWindow'
 import { ref, computed, shallowRef, watch, onBeforeUnmount } from 'vue'
@@ -15,6 +17,7 @@ const props=defineProps<{server:Runtime|null;web:Build;checking:boolean;home:boo
 const emit=defineEmits<{refresh:[];go:[id:string];settings:[tab:string];calendar:[year?:number]}>()
 const results=shallowRef<Probes>({})
 const busy=ref(true)
+const focusYear=computed(()=>calendarFocus(results.value.center,beijingToday()))
 const summary=computed(()=>acceptance(props.web,props.server,results.value,windowDays.value))
 const backup=shallowRef<BackupState>(),oauth=shallowRef<Connection>(),access=shallowRef<Activity>()
 const extra=computed(()=>{
@@ -100,7 +103,7 @@ onBeforeUnmount(()=>{sequence++})
       </div>
       <section v-if="operations.length" aria-label="业务可用性">
         <div class="line"><strong>业务可用性 · 近 {{windowDays}} 天</strong>
-          <n-button size="tiny" @click="go('calendar',2027)">核对 2027 日历</n-button>
+          <n-button size="tiny" @click="go('calendar',focusYear)">核对 {{focusYear}} 日历</n-button>
           <n-button size="tiny" @click="go('publications')">核对投递</n-button>
           <n-button size="tiny" @click="emit('settings','notify')">核对微信订阅</n-button>
           <n-button size="tiny" @click="go('governance')">补全行情与来源</n-button>
@@ -109,8 +112,8 @@ onBeforeUnmount(()=>{sequence++})
         <div class="health">
           <button v-for="s in operations" :key="s.id" type="button" @click="go('publications')">
             <strong>{{s.title}} · {{s.latest?s.latest.day+' '+s.latest.archive:'本期暂无正式稿'}}</strong>
-            <span :class="{issue:s.overdue}">正式稿 {{s.archived}} · 最新版自动入库 {{s.automatic}} · 超期缺报 {{s.overdue}} · 计划待核对 {{s.unconfirmed}}</span>
-            <span>Server酱 · {{s.push}} · 最新版受理 {{s.accepted}} 份</span>
+            <span :class="{issue:s.overdue}">正式稿 {{s.archived}} · 曾自动入库 {{s.ever}} · 最新版自动入库 {{s.automatic}} · 超期缺报 {{s.overdue}} · 计划待核对 {{s.unconfirmed}}</span>
+            <span>{{s.scope}}</span><span>Server酱 · {{s.ability.label}} · 最新版受理 {{s.accepted}} 份</span>
           </button>
         </div>
       </section>

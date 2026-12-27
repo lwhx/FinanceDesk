@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from sqlalchemy import select
 
 from .db import calendar, market_daily
+from .price_review import review_supplement
 
 from .period_reports import (
     TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
@@ -142,7 +143,7 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, strict=False):
+def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, strict=False, evidence_rows=False):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
@@ -302,8 +303,11 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
         supplements = {}
         if conn is not None and not test_marker(payload) and (payload["stock_daily"] or payload["portfolio_snapshot"]):
             c = market_daily.c
-            stmt = select(c.market, c.code, c.open, c.high, c.low, c.close, c.volume).where(c.trade_date == day)
-            supplements = {(row.market, row.code): row._mapping for row in conn.execute(stmt)}
+            stmt = select(market_daily).where(c.trade_date == day)
+            symbols = {(r["market"], r["code"]) for name in ("stock_daily", "portfolio_snapshot")
+                       for r in payload[name]}
+            supplements = {(row["market"], row["code"]): review_supplement(row)[0]
+                           for row in conn.execute(stmt).mappings() if (row["market"], row["code"]) in symbols}
         prices = closes(payload, day, explain=explain, supplements=supplements, saved_at=saved_at)
         for reason in ("incomplete_ohlc", "invalid_ohlc", "ohlc_conflict", "invalid_close_time", "invalid_volume_unit",
                        "invalid_volume", "volume_conflict", "supplement_conflict"):
@@ -363,23 +367,46 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
         for (s, reason, field), indices in excluded.items() if indices
     ][:20]
     plan["row_number_base"] = 1
-    # Advisory only. Historical module-level evidence remains supported.
+    # Legacy valuation may inherit verified module metadata. Keep this distinct
+    # from the explicit evidence required by the current publication checklist.
     plan["explicit_evidence"] = []
+    plan["inherited_rows"] = 0
     for section in ("market_indices", "sector_rankings", "stock_daily", "portfolio_snapshot"):
         rows = payload.get(section)
         if not isinstance(rows, list):
             continue
-        for key in ("verification_status", "source_ids", "trade_date"):
+        evidence_fields = ("verification_status", "source_ids", "trade_date")
+        if modules.get(section) == "verified":
+            plan["inherited_rows"] += sum(
+                isinstance(row, dict) and any(k not in row for k in evidence_fields) for row in rows)
+        for key in evidence_fields:
             absent = [i+1 for i, row in enumerate(rows) if isinstance(row, dict) and not row.get(key)]
             if absent:
-                plan["explicit_evidence"].append(dict(section=section, field=key, count=len(absent),
-                                                      first_row=absent[0]))
+                item = dict(section=section, field=key, count=len(absent), first_row=absent[0])
+                if evidence_rows:  # Per-report admin details only, never lists or MCP.
+                    item["row_numbers"] = absent
+                plan["explicit_evidence"].append(item)
+    plan["evidence_missing"] = sum(item["count"] for item in plan["explicit_evidence"])
+    if plan["evidence_missing"]:
+        plan["evidence_hint"] = "逐行证据缺失，兼容投递成功仍不满足严格入库验收，请根据原始来源补齐后重新预检。"
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
             "preflight": plan, "targets": goals,
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
             "exclusions": [exclusion(payload, section, reason, field, list(dict.fromkeys(indices)))
                            for (section, reason, field), indices in excluded.items()]}
+
+
+def template_verdict(check):
+    """One bounded, content-free verdict shared by archives and strict revisions."""
+    goals, plan = check["targets"], check["preflight"]
+    missing = plan["evidence_missing"]
+    return dict(met=goals["met"] and not (check["warnings"] or check["exclusions"] or missing),
+                thresholds_met=goals["met"], warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
+                failed=[k for k, v in goals["rows"].items() if not v["met"]],
+                zero_usable=plan["zero_usable"], empty=len(goals["completeness"]["gaps"]),
+                verified=goals["verified"]["usable"], inherited_rows=plan["inherited_rows"],
+                evidence_missing=missing)
 
 
 def mcp_exclusions(quality, *, with_prices=True):

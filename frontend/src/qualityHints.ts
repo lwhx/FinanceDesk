@@ -2,6 +2,7 @@ import type { ReportQuality } from './api'
 import type { DailySection } from './marketSeries'
 
 export const reasonLabels: Record<string, string> = {
+  missing_row_evidence:'缺少明确的行级证据',
   placeholder_source:'来源编号、提供方或工具名称含占位内容，请核对原始来源',
   placeholder:'正文只有占位符，请提供实际结论或复盘正文',no_verified_content:'至少需要一个有有效内容和来源的已核实模块',only_empty_verified:'已核实模块均无有效内容',
   duplicate_source:'模块来源编号重复，请核实后去重', empty_body:'缺少市场结论或 AI 复盘正文', no_sources:'缺少数据来源',

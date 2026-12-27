@@ -20,14 +20,16 @@ type RevisionReceipt = Receipt & {repair?:{
     before_count?:number; after_count?:number; changed_count?:number; changed_rows?:number[]
   }>
 }}
-const props = defineProps<{ target?: {day:string;session:MarketSession}; revision?:ReportKey; batch?:boolean }>()
+const props = defineProps<{ target?: {day:string;session:MarketSession}; revision?:ReportKey; batch?:boolean; templateCheck?:boolean }>()
 
-const goals = ref(defaultTargets())
+const checklist=!!props.revision&&!!props.templateCheck
+const goals = ref(props.revision&&checklist?sessionGoals(props.revision.report_type):defaultTargets())
+const previewing=ref(false)
 const strict=ref(true),automatic=ref(true)
 function submit(action:'preview'|'import',report:string) {
   const r=props.revision
   if(r) {
-    const body={...goals.value,trade_date:r.trade_date,report_type:r.report_type,version:r.version}
+    const body={...goals.value,...(checklist?{require_clean:true}:{}),trade_date:r.trade_date,report_type:r.report_type,version:r.version}
     if(action==='preview')return sendReport<RevisionReceipt>('/report-repairs/preview',report,body)
     return sendReport<RevisionReceipt>('/report-repairs/confirm',report,{...body,confirmation:receipt.value?.repair?.confirmation})
   }
@@ -111,6 +113,11 @@ async function previewDraft(report:string) {
       error.value='无法确认本次修订的基准版本，请刷新复检目录。'
       return
     }
+    if(checklist && result.success && !result.quality?.acceptance?.met){
+      error.value='服务未确认严格验收，请核对部署版本并重新预检。'
+      return
+    }
+    previewing.value=true
     receipt.value=result
     if(result.success) pending.value=report
     else error.value=problems[result.error_code||''] || result.error_code || '预检失败'
@@ -126,6 +133,7 @@ async function save() {
   try{
     const result=await submit('import',pending.value)
     pending.value=undefined
+    previewing.value=false
     receipt.value=result
     if(result.success) emit('saved',result)
     else error.value=problems[result.error_code||''] || result.error_code || '归档失败'
@@ -147,7 +155,9 @@ async function save() {
   <p v-if="!revision&&!batch"><label><input type="checkbox" v-model="strict" :disabled="busy" @change="reset();if(automatic)goals=defaultTargets()"> 严格导入（推荐）</label>
     {{strict?'预检和写入均拦截警告及排除项。':'兼容导入仍检查已设质量目标，未核实行情可能无法用于统计。'}}</p>
   <label v-if="strict&&!revision&&!batch"><input type="checkbox" v-model="automatic" :disabled="busy" @change="reset();goals=defaultTargets()"> 预检时按稿件时段应用最低目标，手动修改目标后取消自动</label>
-  <QualityTargets v-if="!batch" v-model="goals" :busy="busy||building" @changed="automatic=false;reset()"/>
+  <p v-if="checklist" class="muted small">严格修订 · 预检与确认均按该时段最低目标核对。行情与持仓需逐行明确交易日、核实状态及来源。存在警告、排除项或缺失证据时不会新增版本。</p>
+  <p v-else-if="revision" class="muted small">常规历史修订 · 按已设置的目标核对。通过后仍可能有警告或缺少逐行证据，请核对明细。</p>
+  <QualityTargets v-if="!batch" :locked="checklist" v-model="goals" :busy="busy||building" @changed="automatic=false;reset()"/>
   <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
   <div v-if="!batch" class="import-row"><label>日报 JSON · 先预检再导入 <input type="file" accept=".json,application/json" :disabled="busy || building || !validTargets(goals)" @change="preflight"></label></div>
   <n-alert v-if="error" type="error">{{ error }} <code v-if="receipt?.error_code && problems[receipt.error_code]" class="muted small">{{receipt.error_code}}</code></n-alert>
@@ -179,7 +189,10 @@ async function save() {
         </li>
       </ul>
     </div>
-    <ReportQuality :quality="receipt.quality" :identity="{...receipt,preview:receipt.status==='preview'||!!pending}"/>
+    <p v-if="receipt.quality?.preflight?.evidence_missing" role="alert">
+      逐行证据缺 {{receipt.quality.preflight.evidence_missing}} 项，涉及 {{receipt.quality.preflight.inherited_rows}} 行沿用已核实模块的依据。仅凭模块声明无法通过严格入库验收。
+    </p>
+    <ReportQuality v-if="receipt.quality" :quality="receipt.quality" :identity="{...receipt,preview:previewing,base_version:revision?.version}"/>
     <div class="table-tools">
       <n-button v-if="pending" type="primary" size="small" :loading="busy" @click="save">{{revision?'确认新增正式版 V'+receipt.version:target?'确认补入正式报告':receipt.is_test?'确认导入测试区':'确认导入正式区'}}</n-button>
       <n-button :disabled="busy" size="small" @click="reset">{{ pending?'取消':'关闭' }}</n-button>

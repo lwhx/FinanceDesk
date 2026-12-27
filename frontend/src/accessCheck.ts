@@ -34,7 +34,7 @@ export function accessReview(g:Access,goal:string[],tools:McpTool[],now:number){
     aligned(seen.scopes,goal)&&granted===required)
   const reason=!exists?'刷新授权已失效':!matches?'授权与目标不一致':!required?'工具目录待核对':
     !active?'等待以目标权限访问':!seen?'请刷新客户端工具目录':!ready?'最近返回的工具清单与目标不符':'已核对目标权限及实际返回目录'
-  return {required,granted,seen:seen?.count,ready,reason}
+  return {required,granted,seen:seen?.count,authorized:exists&&matches,ready,reason}
 }
 // Never combine scopes from different grants. A past access tells us what
 // the client asked for then, independently of whether that token is still live.
@@ -60,8 +60,9 @@ export function nextAccessStep(g:Access,goal:string[],tools:McpTool[],now:number
     return '最近访问权限与目标不符，检查客户端申请范围并重新获取访问令牌'
   const check=jointReview(g,goal,tools,now)
   if(!check.ready)return '在同一连接刷新工具列表，核对实际返回数和缺少的工具'
-  if(!check.complete)return '核对客户端定义后执行完整的严格 dry_run=true 预检，不得用正式提交试探'
-  return goal.includes('reports.write')?'联合验收已通过。下一次获授权的正式投递后，核对该版本回执':'目录验收通过，无需投递预检'
+  if(!check.prepared)return '核对客户端定义后执行完整的严格 dry_run=true 预检，不得用正式提交试探'
+  if(!check.complete)return '等待同一连接下一次正常授权的正式任务，核对新增版本和回执。勿为验收额外试投'
+  return goal.includes('reports.write')?'已核对四项连接证据。具体稿件请在发布中心核对日期、版本和质量':'目录验收通过，无需投递预检'
 }
 
 export function protocolHint(usage?:Usage) {
@@ -81,14 +82,31 @@ export function jointReview(g:Access,goal:string[],tools:McpTool[],now:number){
   const review=accessReview(g,goal,tools,now)
   const check=g.usage?.preflight
   const needsPreview=goal.includes('reports.write')
-  const verified=check?.tool==='publish_daily_report'&&check.preview&&check.ok&&check.strict&&
+  const verified=check?.tool==='publish_daily_report'&&check.preview===true&&check.ok&&check.strict&&
+    (check.receipt===undefined||check.receipt==='preview')&&
     check.thresholds===true&&check.missing?.length===0&&aligned(check.scopes,goal)&&check.time>=(g.usage?.discovery?.time??Infinity)
   const last=g.usage?.publication
   const regression=!!(needsPreview&&last&&!last.preview&&check&&last.time>=check.time&&
     (!last.strict||last.missing?.length!==0||last.thresholds!==true))
-  const complete=review.ready&&!regression&&(!needsPreview||!!verified)
+  // The publication is the last observed attempt for this grant. Refreshing
+  // the catalog or starting another preview opens a fresh verification cycle.
+  const prepared=review.ready&&!regression&&(!needsPreview||!!verified)
+  const warning=!!g.usage?.protocol_warning
+  const formal=!!(prepared&&needsPreview&&!warning&&check&&last&&last.tool==='publish_daily_report'&&
+    last.time>=check.time&&last.preview===false&&last.ok&&last.strict&&last.thresholds===true&&
+    last.missing?.length===0&&aligned(last.scopes,goal)&&
+    (last.receipt==='created'||last.receipt==='updated'))
+  const complete=prepared&&(!needsPreview||formal)
+  const stages=[
+    {name:'授权权限',status:review.authorized?'通过':'待核对'},
+    {name:'实际目录',status:review.ready?'通过':'待核对'},
+    {name:'严格预检',status:!needsPreview?'不适用':prepared?'通过':'待验证'},
+    {name:'正式投递',status:!needsPreview?'不适用':warning?'旧协议待复核':formal?'通过':'待验证'},
+  ]
   const detail=regression?'预检后的提交协议不完整，请更新客户端后重新预检':
     !review.ready?review.reason+'，请完成授权与目录核对':!needsPreview?'无投递权限，跳过协议预检':
-    verified?'目录与严格预检均已通过':'请在同一授权刷新目录后，显式填写全部参数并按保护阈值通过严格预检'
-  return {...review,complete,detail}
+    !prepared?'请在同一授权刷新目录后，显式填写全部参数并按保护阈值通过严格预检':
+    warning?'严格预检已通过，仍有旧协议提交待复核':
+    !formal?'严格预检已通过，等待下一次正式新增或修订回执':'四项均已核对，正式投递协议通过'
+  return {...review,prepared,formal,complete,stages,detail}
 }

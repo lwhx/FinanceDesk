@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone
 from sqlalchemy import and_, select, insert, update
 from .db import reports, versions, stock_refs, calendar, logs, legacy_tests, scheduled_reports
-from .report_quality import assess
+from .report_quality import assess, template_verdict
 from .report_values import SNAPSHOT_AMOUNTS, TIMED_SECTIONS, RowEvidence, aware_timestamp, closing_sources
 from .report_notifications import queue_report
 from .report_spaces import LIVE, session_name, storage_key, test_marker
@@ -140,9 +140,11 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
     version_key = and_(versions.c.trade_date == day, versions.c.report_type == kind)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN" if dry_run else "BEGIN IMMEDIATE")
-        if source == "mcp" and not dry_run and not is_test:
+        guarded = False
+        if source == "mcp" and not is_test:
             from .admin_history import guard_enabled
-            if guard_enabled(conn) and not protocol_ready(report, complete_protocol, require_clean, targets):
+            guarded = guard_enabled(conn)
+            if guarded and not dry_run and not protocol_ready(report, complete_protocol, require_clean, targets):
                 return {"success": False, "status": "rejected", "dry_run": True,
                         "projected_status": None, "error_code": "mcp_protocol_required",
                         "retryable": False, "report_url": None, "version": None,
@@ -156,9 +158,17 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if current is not None and digest != legacy:
             replay = _future_retry(conn, version_key, report.generated_at, payload, legacy)
         quality = assess(payload, conn, targets=targets, saved_at=replay.saved_at if replay else saved_at,
-                         archived=current is not None, strict=require_clean)
+                         archived=current is not None, strict=require_clean,
+                         evidence_rows=repair is not None and require_clean)
         below_target = not quality["targets"]["met"]
-        if below_target or (require_clean and (quality["warnings"] or quality["exclusions"])):
+        # Keep ordinary old-client submissions compatible. Explicit row evidence
+        # is mandatory for checklist repairs and opt-in protected MCP reports.
+        if require_clean and (repair is not None or guarded):
+            quality["acceptance"] = template_verdict(quality)
+            needs_review = not quality["acceptance"]["met"]
+        else:
+            needs_review = require_clean and (quality["warnings"] or quality["exclusions"])
+        if below_target or needs_review:
             return {"success": False, "status": "rejected", "dry_run": True,
                     "projected_status": None,
                     "error_code": "quality_target_missed" if below_target else "quality_review_required",

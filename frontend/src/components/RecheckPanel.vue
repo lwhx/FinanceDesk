@@ -8,6 +8,7 @@ import { fieldLabel } from '../sections'
 import { reasonLabels } from '../qualityHints'
 import { verifiedTrend, metrics, metricCoverage, metricText, matchesCoverage, moduleCoverage, verificationCoverage, percentage, scan, summarize,
   type Finding, type Inventory, type ReportKey, type Scan } from '../recheck'
+import {qualityNote} from '../archiveReview'
 import BatchRepair from './BatchRepair.vue'
 import ReportImport from './ReportImport.vue'
 import QualityDetails from './ReportQuality.vue'
@@ -63,7 +64,11 @@ let inactive = false
 function message(code: string) {
   if (code === 'report_unreadable') return '归档无法解析'
   const [section, reason] = code.split('.')
+  if (section==='template') return ({
+    evidence:'逐行证据缺失',exclusions:'存在统计排除项',verified:'模块核实率未达标',completeness:'模块完整度未达标'
+  } as Record<string,string>)[reason]??'模板需核对'
   const title = section === 'closes' ? '收盘价' : fieldLabel(section)
+  if (reason==='target_missed') return title+' · 未达时段最低目标'
   return title + ' · ' + (reason === 'empty_module' ? '模块无内容' : reasonLabels[reason] ?? reason ?? code)
 }
 function query(offset:number, limit:number, pinned=false) {
@@ -225,7 +230,7 @@ onActivated(() => {
 
 <template>
   <section class="recheck" aria-label="历史报告质量复检" :aria-busy="!!busy">
-    <BatchRepair v-if="governance" :scope="findings" :disabled="!!busy" @saved="revised"/>
+    <BatchRepair v-if="governance" :template-check="!!target" :scope="findings" :disabled="!!busy" @saved="revised"/>
     <div class="card">
       <form class="history-tools" @submit.prevent="load(0)">
         <label>报告时段 <select class="archive-date" v-model="kind" :disabled="busy==='scan'">
@@ -266,7 +271,7 @@ onActivated(() => {
         <div><span>需核对或补全</span><strong>{{ stats.affected }} 份</strong></div>
         <div><span>无法解析</span><strong>{{ stats.unreadable }} 份</strong></div>
       </div>
-      <p class="muted small">模块完整度只反映是否填写。模块核实率按已核实来源声明统计。图表和周月报还需逐条核对日期、口径和来源，请查看各项行情可用率。</p>
+      <p class="muted small">{{target?'严格模板按有效内容核算完整度和核实率，已声明核实但无有效内容的模块不计入核实分子。':'模块完整度只反映是否填写。模块核实率按已核实来源声明统计。'}}图表和周月报还需逐条核对日期、口径和来源，请查看各项行情可用率。</p>
       <div class="card">
         <template v-if="governance">
         <header class="line"><h3>模块完整度趋势</h3><span class="muted small">最近 {{ Math.min(14, stats.days.length) }} 个已复检日期 · 从早到晚</span></header>
@@ -389,10 +394,11 @@ onActivated(() => {
               </tr>
               <tr v-if="detail?.offset===offset"><td colspan="8" class="detail" id="review-details">
                 <p v-if="result?.quality?.empty_modules.length">空缺模块 · {{result.quality.empty_modules.map(k=>fieldLabel(k)).join('、')}}</p>
+                <p v-if="detail.quality.acceptance" role="status">严格验收 · {{detail.quality.acceptance.met?'达到模板要求':qualityNote(detail.quality.acceptance)}}</p>
                 <QualityDetails :quality="detail.quality" :identity="key"/>
                 <details class="revision">
                   <summary>修订或补全此报告 · 先预览变更</summary>
-                  <ReportImport :revision="key" @saved="revised"/>
+                  <ReportImport :revision="key" :template-check="!!target" @saved="revised"/>
                 </details>
               </td></tr>
             </template>

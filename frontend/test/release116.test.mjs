@@ -30,7 +30,7 @@ test('joint check needs current discovery followed by a successful strict previe
   const discovery={time:11,scopes,ok:true,count:1}
   const preview={time:12,tool:tools[0].name,ok:true,scopes,strict:true,thresholds:true,preview:true,missing:[]}
   const check=preflight=>jointReview({scopes,last_access_scopes:scopes,last_access_expires:25,refresh_expires:50,
-    usage:{discovery,preflight,publication:preview}},scopes,tools,20).complete
+    usage:{discovery,preflight,publication:preview}},scopes,tools,20).prepared
   assert.equal(check(preview),true)
   assert.equal(check(undefined),false)
   for(const patch of [{time:10},{preview:false},{ok:false},{strict:false},{thresholds:false},{scopes:['reports.read']},{missing:['dry_run']}]){

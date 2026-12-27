@@ -4,6 +4,8 @@ import {api,type ReportEnvelope} from '../api'
 import type {ReportKey} from '../recheck'
 import {fieldLabel} from '../sections'
 import ArchiveValue from './ArchiveValue.vue'
+import {groupFields} from '../archiveFields'
+import GroupedValue from './GroupedValue.vue'
 import {candidates,candidateGroups,groupedRows,purpose,purposeLabel,selectionIssue} from '../repairTools'
 import {stamp} from '../time'
 const props=defineProps<{revision:ReportKey;busy:boolean}>()
@@ -134,8 +136,13 @@ async function build(){
               <span v-else-if="issue(page*10+index+1)">本行未采用 · {{issue(page*10+index+1)}}</span>
               <span v-else>本行拟采用 {{chosen(page*10+index+1).join('、')}}</span>
               <button v-if="overrides[page*10+index+1]" type="button" @click="delete overrides[page*10+index+1]">恢复默认来源</button></p>
-            <dl class="values"><template v-for="(value,key) in row" :key="key">
-              <dt :title="key">{{fieldLabel(key)}}</dt><dd><ArchiveValue :field="key" :value="value" :row="row"/></dd>
+            <dl class="values"><template v-for="g in [...groupFields(row,section).values()]" :key="g.key">
+              <dt :title="g.fields.join(' / ')">{{fieldLabel(g.key)}}</dt>
+              <dd><GroupedValue :group="g" :row="row"/>
+                <details v-if="g.fields.length>1&&!g.conflict&&!g.incomplete"><summary>查看同义字段原值</summary>
+                  <div v-for="field in g.fields" :key="field"><code>{{field}}</code> · {{row[field]}}</div>
+                </details>
+              </dd>
             </template></dl>
           </details>
           <button type="button" :disabled="!page" @click="page--">上一组</button>

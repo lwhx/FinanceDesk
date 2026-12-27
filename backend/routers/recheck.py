@@ -9,8 +9,8 @@ from sqlalchemy import select, tuple_
 
 from ..market_revision import market_revision
 from ..db import calendar
-from ..publication_center import template_targets
-from ..report_quality import assess
+from ..quality_targets import template_targets
+from ..report_quality import assess, template_verdict
 from ..report_spaces import formal_reports, formal_versions, session_name, storage_key, test_marker
 from ..schemas import ReportType
 from .deps import AppContext, get_ctx, require_session
@@ -74,6 +74,8 @@ def _summary(payload, quality):
     summary = {key: quality[key] for key in ("session", "closing_archive", "counts", "modules",
                                             "statistics", "warnings")}
     summary["empty_modules"] = quality["targets"]["completeness"]["gaps"]
+    if "acceptance" in quality:
+        summary.update(acceptance=quality["acceptance"], targets=quality["targets"])
     return summary
 
 
@@ -116,20 +118,13 @@ def recheck_reports(
                     continue
                 if acceptance or template_check:
                     check = assess(payload, conn, saved_at=saved_at, strict=True,
-                                   targets=template_targets(session_name(kind)))
+                                   targets=template_targets(session_name(kind)),
+                                   evidence_rows=template_check and not (summary or acceptance))
+                    check["acceptance"] = template_verdict(check)
                 else:
                     check = assess(payload, conn, saved_at=saved_at)
                 if acceptance:
-                    goals = check["targets"]
-                    # A historical acceptance check is a current diagnosis,
-                    # not a claim about which flags the original client used.
-                    results[day, kind, version] = dict(
-                        met=goals["met"] and not (check["warnings"] or check["exclusions"]),
-                        warnings=len(check["warnings"]), exclusions=len(check["exclusions"]),
-                        failed=[k for k, v in goals["rows"].items() if not v["met"]],
-                        zero_usable=check["preflight"]["zero_usable"],
-                        empty=len(goals["completeness"]["gaps"]),
-                        verified=goals["verified"]["usable"])
+                    results[day, kind, version] = check["acceptance"]
                 else:
                     results[day, kind, version] = _summary(payload, check) if summary else check
             except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):

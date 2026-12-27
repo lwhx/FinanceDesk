@@ -115,23 +115,23 @@ async function next() {
         </div>
         <dl>
           <template v-if="data.timezone!=='Asia/Shanghai' && s.localPlan"><dt>预计投递（站点）</dt><dd>{{s.localPlan}}</dd></template>
-          <dt>统计范围</dt><dd>{{s.scope}}</dd>
+          <dt>归档生效日</dt><dd>{{s.trace.scope}}</dd>
           <dt>交付方式</dt><dd>{{s.path.mode}}</dd>
           <dt>最近归档与回执</dt><dd>{{s.path.last}}</dd>
           <dt>任务证据</dt><dd>{{s.path.task}}</dd>
           <dt>交付来源</dt><dd>{{s.path.source}}</dd>
           <dt>建议操作</dt><dd>{{s.path.next}}</dd>
-          <dt>报告推送</dt><dd>{{s.report}}</dd>
+          <dt>新稿推送</dt><dd>{{s.trace.ability.label}}</dd>
           <dt>缺报检查（站点）</dt><dd>{{s.check}}</dd>
           <dt>新告警推送</dt><dd>{{s.alert}}</dd>
         </dl>
         <div v-if="s.activity" class="evidence small">
           <strong>任务与归档对照</strong>
-          <p>最新版本自动入库 {{s.trace.automatic}} / {{s.trace.archived}} 份 · 平台受理 {{s.trace.accepted}} 份</p>
+          <p>曾自动入库 {{s.trace.ever}} 份 · 最新版本自动入库 {{s.trace.automatic}} / {{s.trace.archived}} 份 · 平台受理 {{s.trace.accepted}} 份</p>
           <p>Server酱 · {{s.trace.push}}。当前订阅不追溯历史，平台受理后请核对微信。</p>
           <details v-if="s.trace.items.length"><summary>逐日对照任务、最新归档来源与回执</summary>
             <p v-for="i in s.trace.items" :key="i.day">
-              <strong>{{i.day}}</strong> · {{i.task}} · {{i.archive}} · {{i.receipt}}
+              <strong>{{i.day}}</strong> · {{i.ever&&!i.automatic?'曾自动入库，后有修订':i.task}} · {{i.archive}} · {{i.receipt}}
               <span v-if="i.prior&&!i.accepted">（其他版本有受理记录）</span>
               <n-button v-if="i.version" size="tiny" @click="emit('open',i.day,i.version,s.id)">查看归档</n-button>
             </p>

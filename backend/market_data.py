@@ -14,7 +14,9 @@ from .portfolio import LedgerError, PRICE_FIELDS, candle_problem, positive_decim
 from .report_spaces import live_reports as reports, live_versions as versions
 from .report_values import VOLUME_FACTORS, closing_time
 from .schemas import SH, StrictModel
+from .calendar_evidence import named
 from .source_match import matches
+from .price_review import BAR_FIELDS, provenance, review_supplement
 
 
 class CalendarRange(StrictModel):
@@ -80,6 +82,8 @@ class MarketBatch(StrictModel):
 
     @model_validator(mode="after")
     def verified(self):
+        if self.calendar and not (named(self.provider) and named(self.tool)):
+            raise ValueError("invalid_calendar_evidence")
         if (not self.provider.strip() or not self.tool.strip() or self.acquired_at.utcoffset() is None
                 or self.acquired_at > datetime.now(SH) or not (self.prices or self.calendar)):
             raise ValueError("missing_verified_data")
@@ -112,20 +116,9 @@ def existing_quotes(conn, quotes):
     return rows
 
 
-BAR_FIELDS = (*PRICE_FIELDS, "volume")
-
-
 def _field_sources(values, meta):
     source = {k: meta[k] for k in ("provider", "tool", "acquired_at")}
     return {k: source for k in BAR_FIELDS if values.get(k) is not None}
-
-
-def _provenance(row):
-    if row["field_sources"]:
-        return json.loads(row["field_sources"])
-    # Existing rows only recorded the last contributor. Do not attribute every
-    # value to that provider with the same certainty as newly ingested fields.
-    return {k: dict(source, legacy=True) for k, source in _field_sources(row, row).items()}
 
 
 def _reports(conn, dates, symbol=None):
@@ -217,7 +210,7 @@ def ingest(engine, batch, actor, *, task_id=None):
                 continue
             missing = {k: values[k] for k in BAR_FIELDS if values[k] is not None and row[k] is None}
             if missing:
-                sources = {**_provenance(row), **_field_sources(missing, meta)}
+                sources = {**provenance(row), **_field_sources(missing, meta)}
                 # Supply a uniform shape so all enrichments share one executemany.
                 upgrades.append({"k_market": key[0], "k_code": key[1], "k_date": ds,
                     "field_sources": json.dumps(sources),
@@ -267,7 +260,14 @@ def history(conn, q):
     if q.end_date:
         stmt = stmt.where(c.trade_date <= q.end_date.isoformat())
     rows = conn.execute(stmt.order_by(c.trade_date.desc()).offset(q.offset).limit(q.limit+1)).mappings().all()
-    return {"items": [dict(row, field_sources=_provenance(row)) for row in reversed(rows[:q.limit])],
+    items = []
+    for row in reversed(rows[:q.limit]):
+        values, sources, rejected = review_supplement(row)
+        item = {**row, **values, "field_sources": sources}
+        if rejected:
+            item["excluded_supplement"] = rejected
+        items.append(item)
+    return {"items": items,
             "price_basis": "unadjusted",
             "has_more": len(rows) > q.limit, "offset": q.offset, "limit": q.limit}
 
@@ -310,7 +310,7 @@ def gaps(query, observation_result):
             "offset": query.offset, "limit": query.limit}
 
 
-def _report_sources(report, section, index, version, sources, values):
+def _report_sources(report, section, index, version, sources, values, *, volume_field=None):
     row = report[section][index]
     ids = row.get("source_ids") or report["data_quality"][section]["source_ids"]
     source = dict(section=section, version=version, source_ids=ids, row_index=index)
@@ -321,7 +321,7 @@ def _report_sources(report, section, index, version, sources, values):
         source["contributors"] = [{k: sources[ref].get(k) for k in ("id", *fields)} for ref in ids]
     result = {k: source for k in values}
     if "volume" in values:
-        field = "volume" if row.get("volume") is not None else "volume_shares"
+        field = volume_field or ("volume" if row.get("volume") is not None else "volume_shares")
         unit = row.get(field + "_unit", "shares")
         result["volume"] = dict(source, original_unit=unit, multiplier=VOLUME_FACTORS[unit], original_field=field)
     return result
@@ -337,10 +337,15 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
     candidates = {d: [] for d in dates}
     stmt = select(daily).where(daily.c.market == symbol.market, daily.c.code == symbol.code,
                                daily.c.trade_date.in_(dates))
+    exclusions = {}
     for row in conn.execute(stmt).mappings():
-        candidates[row["trade_date"]].append(dict(source="supplement", field_sources=_provenance(row),
-            **{k:row[k] for k in BAR_FIELDS}))
+        values, sources, rejected = review_supplement(row)
+        if rejected:
+            exclusions[row["trade_date"]] = rejected
+        if values["close"] is not None:
+            candidates[row["trade_date"]].append(dict(source="supplement", field_sources=sources, **values))
     diagnostics = {}
+    conflicting_units = {}
     for day, version, report, saved_at in _reports(conn, dates, symbol):
         reasons = set()
         by_section = {}
@@ -349,6 +354,15 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
         def explain(section, index, reason, field=None):
             reasons.add(reason)
             by_section.setdefault(section, set()).add(reason)
+            if reason == "volume_conflict":
+                # report_volume has already validated both numeric observations.
+                # Preserve the original field/unit, compare in shares.
+                row = report[section][index]
+                for key in ("volume", "volume_shares"):
+                    meta = _report_sources(report, section, index, version, sources,
+                                           {"volume": row[key]}, volume_field=key)["volume"]
+                    amount = int(Decimal(str(row[key])) * meta["multiplier"])
+                    conflicting_units.setdefault(day, []).append(dict(field="volume", value=amount, source=meta))
 
         # Filter before collecting issues to prevent private holdings and other
         # symbols from affecting even the existence of an exclusion notice.
@@ -371,6 +385,13 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
         prices = [k for k in PRICE_FIELDS if len({b[k] for b in bars if b[k] is not None}) > 1]
         if prices:
             conflicts.append(ds)
+        # Capture only conflicting, authorized field values, before removing them
+        # from a candle. Never include a full report row (quantity, cost, etc.).
+        details = conflicting_units.get(ds, [])
+        for field in prices + (["volume"] if disputed else []):
+            for bar in bars:
+                if bar[field] is not None:
+                    details.append(dict(field=field, value=bar[field], source=bar["field_sources"][field]))
         if "close" in prices:
             reasons = {"price_conflict"}
             bars = []
@@ -392,6 +413,10 @@ def chart(conn, symbol, limit, end, *, start='1990-01-01', include_portfolio=Tru
             if prices:
                 latest_excluded["conflict_fields"] = prices
         item = {"trade_date": ds, "bar": best}
+        if details:
+            item["conflict_evidence"] = details
+        if ds in exclusions:
+            item["excluded_supplement"] = exclusions[ds]
         if prices or disputed:
             item["conflict_fields"] = prices + (["volume"] if disputed else [])
         # A disagreement on volume alone never invalidates a verified OHLC bar.
