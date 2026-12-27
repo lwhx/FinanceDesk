@@ -40,6 +40,8 @@ MONITOR_RULE_KEYS = (
     "oauth_refresh",
     "oauth_expiring",
     "oauth_expired",
+    "credential_deadline",
+    "backup_drill",
     "disk_space",
     "backup_failed",
     "backup_overdue",
@@ -284,7 +286,7 @@ def validate_telegram_chat_id(value: str) -> str:
 
 def default_rules() -> dict[str, bool]:
     # Keep existing installations quiet until each new delivery is configured.
-    return {k: k not in ("pre_market_missing", "intraday_missing") for k in MONITOR_RULE_KEYS}
+    return {k: k not in ("pre_market_missing", "intraday_missing", "credential_deadline", "backup_drill") for k in MONITOR_RULE_KEYS}
 
 
 def validate_rules_map(value: Any) -> dict[str, bool]:
@@ -471,7 +473,7 @@ class SettingsStore:
 
     def read_snapshot(self, conn) -> SettingsSnapshot:
         """Read against the caller's transaction without updating the live cache."""
-        raw = self._decode_settings(conn.execute(select(app_settings)).mappings())
+        raw = self._decode_settings(conn.execute(select(app_settings).where(~app_settings.c.key.like("history.%"))).mappings())
         web_origin = raw.get("system.web_origin") or self.default_origin
         try:
             web_origin = validate_origin(web_origin)

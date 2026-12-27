@@ -164,6 +164,8 @@ def authorize(request: Request, cfg=Depends(active), ctx: AppContext = Depends(g
     button{{cursor:pointer}}button:first-of-type{{background:#12634e;color:white}}</style>
     <main><strong>FinanceDesk</strong><h1>允许 ChatGPT 使用以下权限？</h1>
     <small>{escape(cfg['issuer'])}/mcp · {escape(requested)}</small><ul>{permissions}</ul>
+    <p>{"本次请求与新连接默认权限不同，请逐项核实额外权限。" if set(requested.split()) - {"offline_access"} != set(cfg["default_scope"].split()) else "本次请求与新连接默认权限一致。"}
+    {"含写入权限，请确认允许此连接提交数据。" if any(s.endswith((".write", ".sync")) for s in requested.split()) else "本次仅申请读取权限。"}</p>
     <p>请核对以上范围。授权后可自动续期，无法下单或改写交易账本。可在 MCP 设置中撤销授权。</p>
     <form method="post" action="/oauth/authorize"><input type="hidden" name="tx" value="{tx}">
     <label>FinanceDesk 管理员密码<input name="password" type="password" maxlength="500"

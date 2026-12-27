@@ -107,8 +107,8 @@ export function activeIncidentGroups(data:Pick<MonitorStatus,'active_by_kind'|'i
   const groups = [
     {title:'缺报与投递',action:'publications',kinds:['pre_market_missing','intraday_missing','report_missing','mcp_publish'],hint:'核对投递记录、截止时间和正式归档，再决定是否补录。'},
     {title:'交易日历',action:'calendar',kinds:['calendar_missing'],hint:'核对并补全对应日期的开休市记录。'},
-    {title:'OAuth 授权',action:'',kinds:['oauth_refresh','oauth_expiring','oauth_expired'],hint:'在系统管理中核对授权有效期与最近刷新结果。'},
-    {title:'WebDAV 备份',action:'',kinds:['backup_config','backup_failed','backup_overdue','backup_retention'],hint:'核对最近备份记录、存储空间与保留策略。'},
+    {title:'OAuth 授权',action:'',kinds:['credential_deadline','oauth_refresh','oauth_expiring','oauth_expired'],hint:'在系统管理中核对授权有效期与最近刷新结果。'},
+    {title:'WebDAV 备份',action:'',kinds:['backup_drill','backup_config','backup_failed','backup_overdue','backup_retention'],hint:'核对最近备份记录、存储空间与保留策略。'},
     {title:'存储空间',action:'',kinds:['disk_space','disk_probe'],hint:'检查数据库所在磁盘的可用容量与访问权限。'},
   ]
   const known = new Set(groups.flatMap(group=>group.kinds))

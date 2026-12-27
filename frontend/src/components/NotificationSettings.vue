@@ -3,7 +3,7 @@ import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut, ApiError } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
-import { sessions } from '../marketSessions'
+import { sessions,sessionTitle } from '../marketSessions'
 import { deliveryAdvice, deliveryLabels, type ReportDiagnostic } from '../publications'
 
 type NotificationStatus = MonitorStatus & {
@@ -16,6 +16,8 @@ const EVENT_LABELS: Record<string, string> = {
   report_missing: '盘后复盘缺失',
   calendar_missing: '交易日历缺失',
   mcp_publish: 'MCP 各时段投递失败',
+  credential_deadline: 'Bearer 与 OAuth 分级到期提醒（30、7、1 天）',
+  backup_drill: '近 30 天未通过恢复校验',
   oauth_refresh: 'OAuth 连续刷新失败',
   oauth_expiring: 'OAuth 刷新期限不足 7 天',
   oauth_expired: 'OAuth 授权已过期',
@@ -73,6 +75,7 @@ function selectReports(all:boolean) {
   // Never change the external sender, credentials, excerpts or alerts implicitly.
   form.value.report_sessions = all ? sessions.map(s=>s.id) : ['post_market']
 }
+const lastTest=computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='test'))
 const lastReport = computed(()=>monitorData.value?.notifications.find(n=>n.channel==='serverchan'&&n.kind==='report'))
 const loaded = ref(false)
 const loading = ref(false)
@@ -337,6 +340,9 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
         <div v-if="monitorData" class="summary-live">
           <b>当前生效</b> · {{reportReadiness(monitorData)}}
           <p>订阅时段 · {{sessions.filter(s=>monitorData?.report_sessions?.includes(s.id)).map(s=>s.title).join('、')||'无'}} · 修订版{{monitorData.report_updates?'已开启':'已关闭'}}</p>
+          <p>最近测试 · {{lastTest?stamp(lastTest.created_at)+' '+stateLabels[lastTest.status]:'近期无测试记录'}} {{lastTest?.last_error?errorLabel(lastTest.last_error):''}}</p>
+          <p v-for="slot in monitorData.report_sessions" :key="slot">{{sessionTitle(slot)}} · 最新正式归档 {{monitorData.latest_by_session[slot]||'暂无'}}
+            · 近期平台受理 {{monitorData.notifications.filter(n=>n.kind==='report'&&n.channel==='serverchan'&&n.report_type===slot&&n.status==='accepted').length}} 条（仅统计下方回执，微信收件需另行确认）</p>
           <p v-if="lastReport">最近一条报告通知 · {{noticeType(lastReport)}} · {{stateLabels[lastReport.status]}}</p>
           <p v-else>最近 50 条记录中没有报告通知。上线前的历史报告和重复提交不会自动补发。</p>
         </div>

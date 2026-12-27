@@ -125,6 +125,7 @@ async function loadSettings() {
     const data = await api<BackupForm>('/settings/backup')
     if (!disposed) {
       form.value = data
+      void history()
       if (configChanged.value) {
         configChanged.value = false
         error.value = passwordInput.value = keyInput.value = ''
@@ -181,6 +182,7 @@ async function save(generateKey = false) {
     if (keyInput.value.trim()) payload.encryption_key = keyInput.value.trim()
     const res = await apiPut<BackupForm & { generated_key?: string }>('/settings/backup', payload)
     form.value = res
+    void history()
     remoteFiles.value = []
     stagedResult.value = null
     if (payload.encryption_key) generatedKey.value = ''
@@ -254,6 +256,17 @@ async function loadRemote() {
   }
 }
 
+type Drills={due:boolean;last_verified:string|null;entries:{at:string;filename:string;current:boolean;verified:boolean}[]}
+const drills=ref<Drills>()
+let drillRequest=0
+async function history(){
+  const id=++drillRequest
+  drills.value=undefined
+  try{
+    const data=await api<Drills>('/backups/verification-history')
+    if(id===drillRequest)drills.value=data
+  }catch{ /* Backup actions remain available independently. */ }
+}
 async function verifyBackup(filename:string) {
   if (stagingFile.value || saving.value) return
   stagingFile.value=filename
@@ -263,7 +276,7 @@ async function verifyBackup(filename:string) {
     if (!res.verified || res.filename!==filename) throw Error()
     notice.value=filename+' 已通过恢复校验，临时副本已清除。校验时间 '+res.checked_at
   } catch(e) {error.value=fmtErr(e,'恢复校验未完成，请检查密钥、文件和可用空间。')}
-  finally {stagingFile.value=''}
+  finally {stagingFile.value='';void history()}
 }
 
 async function stageRestore(filename: string) {
@@ -463,6 +476,11 @@ onBeforeUnmount(() => {
       </div>
     </template>
     <n-alert v-if="!status?.configured" type="warning">尚未配置远端备份。迁移或升级前请先验证可用的离线副本。</n-alert>
+    <n-alert v-if="drills?.due&&status?.configured" type="warning">当前配置近 30 天未通过恢复校验。可在监控中开启定期提醒。</n-alert>
+    <details v-if="drills"><summary>恢复校验记录 · 当前配置最近成功 {{siteStamp(drills.last_verified)}}</summary>
+      <p v-if="!drills.entries.length">尚无记录</p>
+      <p v-for="r in drills.entries" :key="r.at">{{siteStamp(r.at)}} · {{r.filename}} · {{r.verified?'通过':'失败'}} · {{r.current?'当前配置':'历史配置'}}</p>
+    </details>
     <p class="muted small">建议升级前、迁移前和更换密钥后对最新文件执行「仅校验恢复」。系统下载并解密，在临时目录按恢复流程检查数据库，结束后清除本次副本。请另行保管主密钥与备份密钥。</p>
     <p class="muted small">选择「下载并校验至暂存区」将把远端密文下载并解密至安全暂存目录，完成完整性与外键验证，绝不热覆盖正在运行中的数据库。</p>
     <n-alert v-if="stagedResult" type="info" class="panel">

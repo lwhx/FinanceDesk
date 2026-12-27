@@ -139,7 +139,11 @@ export function holdingSymbols(rows:unknown):string[] {
   if (!Array.isArray(rows)) return []
   return [...new Set(rows.flatMap(row=>{
     if (!row || !['SZ','SH','BJ'].includes(row.market) || typeof row.code!=='string' || !/^\d{6}$/.test(row.code)) return []
-    if (row.quantity!=null && !(Number(row.quantity)>0)) return []
+    if ('quantity' in row) {
+      const q=row.quantity
+      if (!(typeof q==='number'||(typeof q==='string'&&/^\d+$/.test(q.trim()))) ||
+          !Number.isSafeInteger(Number(q)) || Number(q)<=0) return []
+    }
     return [String(row.market)+row.code]
   }))]
 }

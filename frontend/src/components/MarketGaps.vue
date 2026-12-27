@@ -5,7 +5,7 @@ import { api, type Stock } from '../api'
 import { repairTask } from '../marketRepair'
 import { beijingToday } from '../portfolio'
 
-const props=defineProps<{stock?:Stock}>()
+const props=defineProps<{stock?:Stock;range?:{start:string;end:string;symbol:string}}>()
 const emit=defineEmits<{import:[]}>()
 const reasons={calendar_missing:'日历未知',close_missing:'缺少有效收盘价',ohlc_missing:'仅有收盘价',price_conflict:'价格冲突',volume_conflict:'成交量冲突'}
 type Gap={trade_date:string;reason:keyof typeof reasons}
@@ -18,6 +18,15 @@ let request=0
 function reset(){request++;result.value=undefined;busy.value=false;error.value=''}
 watch(()=>props.stock,s=>{if(s){market.value=s.market;code.value=s.code}reset()},{immediate:true})
 watch([market,code,start,end],reset,{flush:'sync'})
+function followChart(){
+  const r=props.range
+  if(!props.stock||!r||r.symbol!==props.stock.market+props.stock.code)return
+  market.value=props.stock.market
+  code.value=props.stock.code
+  start.value=r.start
+  end.value=r.end
+  void load()
+}
 async function load(){
   reset()
   if(!/^[0-9]{6}$/.test(code.value)){error.value='请输入六位证券代码。';return}
@@ -51,6 +60,7 @@ function download(data:Coverage){
         <label>市场 <select v-model="market"><option>SH</option><option>SZ</option><option>BJ</option></select></label>
         <label>证券代码 <input v-model.trim="code" placeholder="六位代码" inputmode="numeric" maxlength="6"></label>
       </template>
+      <n-button v-if="stock&&range?.symbol===stock.market+stock.code" size="small" :disabled="busy" @click="followChart">按 K 线区间查询</n-button>
       <label>起始日 <input v-model="start" type="date" min="1990-01-01" :max="today"></label>
       <label>截止日 <input v-model="end" type="date" min="1990-01-01" :max="today"></label>
       <n-button attr-type="submit" size="small" :loading="busy">检查缺失行情</n-button>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {sessionGoals} from '../dotPublication'
+import {sessions} from '../marketSessions'
 import type { PublicationTargets } from '../api'
 const options = [
   ['min_completeness','最低完整度'], ['min_verified','最低核实率'],
@@ -17,6 +19,9 @@ function update(key:keyof PublicationTargets, event:Event) {
 <template>
   <details :open="Object.values(model).some(value=>value!==0)">
     <summary>本次投递质量目标（可选）</summary>
+    <div class="table-tools">
+      <button v-for="s in sessions" :key="s.id" type="button" :disabled="busy" @click="model=sessionGoals(s.id);emit('changed')">{{s.title}}最低目标</button>
+    </div>
     <div class="table-tools">
       <label v-for="[key,label] in options" :key="key">{{label}}
         <input type="number" min="0" max="100" step="1" required :disabled="busy"

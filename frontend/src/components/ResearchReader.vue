@@ -17,6 +17,20 @@ let overflow = ''
 let generation = 0
 let selected: { element: HTMLElement; top: number } | undefined
 
+const query=ref(''), at=ref(-1), total=ref(0)
+function search(step=1){
+  const term=query.value.trim().toLowerCase()
+  if(!frame.value||!term)return
+  const hits=Array.from(frame.value.querySelectorAll<HTMLElement>('article h1,article .reader-summary,.reader-body :is(h2,h3,h4,p,li,tr,pre)'))
+    .filter(el=>el.textContent?.toLowerCase().includes(term))
+  total.value=hits.length
+  if(!hits.length)return
+  at.value=at.value<0?(step>0?0:hits.length-1):(at.value+step+hits.length)%hits.length
+  const hit=hits[at.value]
+  hit.scrollIntoView({block:'center'})
+  hit.animate?.([{backgroundColor:'rgba(237,179,64,.55)'},{backgroundColor:'transparent'}],{duration:1400})
+}
+watch([query,view,preview,full],()=>{at.value=-1;total.value=0})
 function close() {
   if (!full.value) return
   full.value = false
@@ -133,6 +147,12 @@ function download() {
         :aria-controls="prefix + '-index'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
         {{ collapsed ? '展开目录' : '收起目录' }}
       </button>
+      <template v-if="!preview">
+        <input type="search" v-model="query" aria-label="搜索正文" placeholder="搜索正文" @keydown.enter.prevent="search()">
+        <button type="button" :disabled="!query.trim()" @click="search(-1)">上一处</button>
+        <button type="button" :disabled="!query.trim()" @click="search()">下一处</button>
+        <span v-if="query" role="status">{{at+1}} / {{total}} 段</span>
+      </template>
       <button v-if="!view.raw" type="button" @click="original = !original; notice = ''">{{ original ? '返回阅读' : '查看原文' }}</button>
       <button type="button" @click="copy">复制全文</button>
       <button type="button" @click="download">导出 Markdown</button>

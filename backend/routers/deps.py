@@ -31,6 +31,14 @@ class AppContext:
 
     mcp_diagnostics: Any = None
 
+    last_preview: dict | None = None
+
+    def note_preview(self, result, strict, actor="bridge"):
+        # Keep only a public diagnostic in memory, never the draft, credentials or raw headers.
+        self.last_preview = dict(at=int(time.time()), actor=actor, strict=strict,
+                                 session=result.get("report_type"), test=result.get("is_test"),
+                                 success=bool(result.get("success")), code=result.get("error_code"))
+
     def current_origin(self) -> str:
         return self.force_origin or self.settings_store.snapshot().general.web_origin
 

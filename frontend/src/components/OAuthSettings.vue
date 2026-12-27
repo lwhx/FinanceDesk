@@ -139,7 +139,7 @@ onMounted(load)
       </template>
     </div>
   </n-card>
-  <OAuthActivity :key="revision" :tools="tools" :active="config?.active"/>
+  <OAuthActivity :target="scopes" :saved="config?.scope.split(' ')" :key="revision" :tools="tools" :active="config?.active"/>
 </template>
 
 <style scoped>

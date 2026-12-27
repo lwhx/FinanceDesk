@@ -1,5 +1,7 @@
 """系统配置中心、管理员凭证、MCP 管理、WebDAV 备份与系统监控路由。"""
 import base64
+from typing import Literal
+
 import tempfile
 import os
 from datetime import datetime
@@ -9,8 +11,9 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, StrictBool
 
+from .. import admin_history
 from ..mcp_permissions import SCOPES
-from ..mcp_tokens import create_token, list_tokens, revoke_token
+from ..mcp_tokens import edit_token, create_token, list_tokens, revoke_token
 from ..schemas import SH
 from ..security import verify_password
 from ..settings import BackupSettings, webdav_host_key
@@ -110,6 +113,15 @@ class McpTokenCreate(BaseModel):
     scopes: list[str] | None = Field(default=None, max_length=len(SCOPES))
     name: str = Field(min_length=1, max_length=100)
     expires_in_days: int | None = Field(default=90, ge=1, le=3650)
+    current_password: str = Field(max_length=500)
+
+
+class McpTokenEdit(BaseModel, extra="forbid"):
+    revision: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=100)
+    scopes: list[str] = Field(min_length=1, max_length=len(SCOPES))
+    status: Literal["active", "paused"]
+    expires_at: str | None = Field(max_length=64)
     current_password: str = Field(max_length=500)
 
 
@@ -228,12 +240,28 @@ def get_mcp_tokens(
 
 @router.post("/api/v1/settings/mcp/tokens", dependencies=[Depends(require_session), Depends(browser_write)])
 def post_mcp_token(body: McpTokenCreate, request: Request, ctx: AppContext = Depends(get_ctx)):
+    _verify_token_admin(ctx, request, body.current_password)
+    return create_token(ctx.engine, body.name, expires_in_days=body.expires_in_days, scopes=body.scopes)
+
+
+def _verify_token_admin(ctx, request, password):
     if not ctx.credential_limiter.allow(client_key(request)):
         raise HTTPException(429, "too_many_attempts")
     admin = ctx.settings_store.get_admin()
-    if admin is None or not verify_password(body.current_password, admin["password_hash"]):
+    if admin is None or not verify_password(password, admin["password_hash"]):
         raise HTTPException(403, "invalid_current_password")
-    return create_token(ctx.engine, body.name, expires_in_days=body.expires_in_days, scopes=body.scopes)
+
+
+@router.put("/api/v1/settings/mcp/tokens/{token_id}", dependencies=[Depends(require_session), Depends(browser_write)])
+def update_token(token_id: int, body: McpTokenEdit, request: Request, ctx: AppContext = Depends(get_ctx)):
+    _verify_token_admin(ctx, request, body.current_password)
+    return edit_token(ctx.engine, token_id, **body.model_dump(exclude={"current_password"}))
+
+
+@router.get("/api/v1/settings/mcp/tokens/{token_id}/history", dependencies=[Depends(require_session)])
+def token_history(token_id: int, ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return admin_history.recent(conn, f"bearer.{token_id}")
 
 
 @router.post("/api/v1/settings/mcp/tokens/{token_id}/revoke", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -243,7 +271,7 @@ def post_mcp_token_revoke(token_id: int, ctx: AppContext = Depends(get_ctx)):
 
 @router.get("/api/v1/settings/mcp/catalog", dependencies=[Depends(require_session)])
 async def mcp_catalog(ctx: AppContext = Depends(get_ctx)):
-    return await ctx.mcp_diagnostics()
+    return {**await ctx.mcp_diagnostics(), "last_preview": ctx.last_preview}
 
 
 @router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -326,20 +354,33 @@ def backup_remote_list(ctx: AppContext = Depends(get_ctx)):
         raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
 
 
+@router.get("/api/v1/backups/verification-history", dependencies=[Depends(require_session)])
+def verification_history(ctx: AppContext = Depends(get_ctx)):
+    with ctx.engine.connect() as conn:
+        return admin_history.drills(conn, datetime.now(SH))
+
+
 @router.post("/api/v1/backups/verify", dependencies=[Depends(require_session), Depends(browser_write)])
 def backup_verify(body: StageRestoreInput, ctx: AppContext = Depends(get_ctx)):
     """Run the actual offline restore checks without retaining a plaintext copy."""
     if not valid_name(body.filename):
         raise HTTPException(422, "invalid_backup_name")
+    revision = ctx.settings_store.snapshot().backup.revision
+    verified = False
     try:
         cfg = _effective_webdav_config(ctx, require_key=True)
         with tempfile.TemporaryDirectory(prefix=".fd-check-", dir=_staging_root(ctx).parent) as folder:
             restore_to_file(cfg, body.filename, Path(folder) / "checked.sqlite3")
+        verified = True
         return {"verified": True, "filename": body.filename, "checked_at": datetime.now(SH).isoformat()}
     except BackupError as exc:
         raise HTTPException(409 if exc.code == "invalid_webdav_config" else 502, exc.code) from None
     except OSError:
         raise HTTPException(503, "verification_storage_failed") from None
+    finally:
+        with ctx.engine.begin() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            admin_history.append(conn, "restore", dict(filename=body.filename, revision=revision, verified=verified))
 
 
 @router.post("/api/v1/backups/stage-restore", dependencies=[Depends(require_session), Depends(browser_write)])

@@ -2,12 +2,16 @@
 import { ref, computed, onMounted } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { diagnoseSchema } from '../clientSchema'
+import { stamp } from '../time'
+import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
 import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
-type Catalog={tools:McpTool[];version:string;publication_schema?:PublicationSchema}
+type Preview={at:number;actor:string;strict:boolean;session:string;test:boolean;success:boolean;code?:string}
+type Catalog={last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
 const catalog=ref<Catalog>(), selection=ref(0), busy=ref(false), failed=ref(false)
+const last=computed(()=>catalog.value?.last_preview)
 const active=computed(()=>props.tokens.filter(t=>t.status==='active'&&!t.expired))
 const visible=computed(()=>{
   const allowed=active.value.find(t=>t.id===selection.value)?.scopes??[]
@@ -40,6 +44,8 @@ onMounted(load)
 </script>
 <template>
   <n-card title="MCP 工具与权限核对" class="panel">
+    <p v-if="last">本进程最近一次 MCP 预检 · {{stamp(last.at)}} · {{last.actor}} · {{sessionTitle(last.session)}} · {{last.test?'测试':'正式稿'}} · {{last.strict?'严格':'普通'}} · {{last.success?'通过':'未通过 '+(last.code||'')}}</p>
+    <p v-else-if="catalog">本进程暂未收到可核对的 MCP 预检。重启后清空，目录匹配不表示客户端已执行预检。</p>
     <div class="table-tools">
       <label>本机工具目录 <select v-model.number="selection">
         <option :value="0">全部注册工具</option>

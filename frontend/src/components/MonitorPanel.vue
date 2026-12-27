@@ -13,6 +13,8 @@ const RULE_LABELS: Record<string, string> = {
   report_missing: '盘后复盘缺失',
   calendar_missing: '交易日历缺失',
   mcp_publish: 'MCP 各时段投递失败',
+  credential_deadline: 'Bearer 与 OAuth 分级到期提醒（30、7、1 天）',
+  backup_drill: '近 30 天未通过恢复校验',
   oauth_refresh: 'OAuth 连续刷新失败',
   oauth_expiring: 'OAuth 刷新期限不足 7 天',
   oauth_expired: 'OAuth 授权已过期',
@@ -245,7 +247,12 @@ onBeforeUnmount(() => {
           <thead><tr><th>异常</th><th>首次检测</th><th>最近检测</th><th>状态</th><th>结束时间</th></tr></thead>
           <tbody>
             <tr v-for="r in incidents" :key="r.id">
-              <td>{{ r.message }}</td>
+              <td>{{ r.message }}
+                <div v-if="['pre_market_missing','intraday_missing','report_missing'].includes(r.kind)">
+                  <template v-if="r.state==='active'">仅同日同时段正式归档或确认休市可恢复。补录后等下一轮监控复核，超出 7 天窗口标记过期。<n-button size="tiny" @click="emit('publications')">核对发布记录</n-button></template>
+                  <template v-else>{{r.state==='resolved'?'已归档或已确认休市':'超出窗口或规则已停用，未确认补录'}}</template>
+                </div>
+              </td>
               <td>{{ stamp(r.first_seen, data.timezone) }}</td>
               <td>{{ stamp(r.last_seen, data.timezone) }}</td>
               <td><n-tag size="small" :type="r.state === 'active' ? 'warning' : r.state === 'resolved' ? 'success' : 'default'">{{ state(r.state) }}</n-tag></td>

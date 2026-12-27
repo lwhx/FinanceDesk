@@ -99,14 +99,14 @@ def _latest_report(conn, session):
     if not row:
         return None
     result = dict(trade_date=row.trade_date, version=row.version, at=_stamp(row.saved_at), quality=None)
-    goals = Targets(min_indices=int(session != "pre_market"), min_sectors=int(session != "pre_market"),
+    goals = Targets(min_completeness=1, min_verified=1, min_indices=int(session != "pre_market"), min_sectors=int(session != "pre_market"),
                     min_closes=int(session == "post_market"))
     try:
         payload = json.loads(row.payload)
         if (test_marker(payload) or payload["trade_date"] != row.trade_date
                 or session_name(payload.get("report_type", LIVE)) != session):
             return result
-        check = assess(payload, conn, targets=goals, saved_at=row.saved_at)
+        check = assess(payload, conn, targets=goals, saved_at=row.saved_at, strict=True)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):
         return result  # One unreadable legacy report must not hide the timeline.
     targets = check["targets"]

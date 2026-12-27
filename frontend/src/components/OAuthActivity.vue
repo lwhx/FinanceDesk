@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { scopeLabel, oauthErrorLabel, compareGrant, type McpTool } from '../mcpScopes'
+import { scopeDiff,scopeLabel, oauthErrorLabel, compareGrant, type McpTool } from '../mcpScopes'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
@@ -18,13 +18,13 @@ interface Activity {
   server_time:number; refresh_count:number; failure_count:number
   consecutive_failures:number; expired:boolean; expiring:boolean; expiring_count:number
 }
-const props=defineProps<{tools:McpTool[];active?:boolean}>()
+const props=defineProps<{tools:McpTool[];active?:boolean;target:string[];saved?:string[]}>()
 const url='/settings/mcp/oauth'
 const data=ref<Activity>()
 const now=ref(0)
 const busy=ref(false)
 const error=ref('')
-const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, comparison:compareGrant(props.tools,g.scopes),
+const coverage=computed(()=>data.value?.grants.map(g=>({grant:g, delta:g.scopes?.length?scopeDiff(g.scopes,props.target):null, comparison:compareGrant(props.tools,g.scopes),
   last:compareGrant(props.tools,g.last_access_scopes??undefined),
   groups:g.active_access?.map(row=>({...row,match:compareGrant(props.tools,row.scopes)}))}))??[])
 let timer:number, sync:number, clockOffset=0
@@ -71,6 +71,17 @@ onBeforeUnmount(()=>{ clearInterval(timer);clearInterval(sync) })
       <n-alert v-else-if="data.expiring" type="warning">所有授权的刷新期限均在 7 天内，请检查连接。</n-alert>
       <n-alert v-else-if="data.expiring_count" type="warning">有 {{data.expiring_count}} 项授权的刷新期限不足 7 天，请核对相应连接。</n-alert>
       <p>刷新成功 <strong>{{data.refresh_count}}</strong> 次 · 失败 {{data.failure_count}} 次 · 连续失败 {{data.consecutive_failures}} 次</p>
+      <n-alert v-if="data.consecutive_failures" type="warning">最近刷新异常 · {{oauthErrorLabel(data.events.find(e=>e.event==='refresh_failed')?.error_code||'')}}。请展开授权事件核对时间，检查客户端凭据和申请范围。授权失效时须重新连接。</n-alert>
+      <section v-if="coverage.length">
+        <h3>重新授权前核对</h3>
+        <p>目标取自上方勾选项 · {{target.map(scopeLabel).join('、')||'尚未选择'}} · {{saved?.slice().sort().join()===target.slice().sort().join()?'已保存':'尚未保存'}}</p>
+        <p v-for="{grant:g,delta} in coverage" :key="g.ref">
+          <strong>{{g.ref.slice(0,8)}}</strong> · {{!g.refresh_expires||g.refresh_expires<=now?'需要重新授权':!active?'服务未启用':g.refreshed?'有续期成功记录':'等待客户端首次续期'}}
+          <template v-if="delta"> · 需新增 {{delta.added.map(scopeLabel).join('、')||'无'}} · 原授权另有 {{delta.removed.map(scopeLabel).join('、')||'无'}}</template>
+          <template v-else> · 授权范围未知</template>
+        </p>
+        <p class="muted">保存默认权限后，在 ChatGPT 连接设置重新授权，核对同意页。用新连接刷新工具并确认最近访问权限，再撤销不再需要的旧授权。修改默认值不会收回旧连接权限，无需重置客户端密钥。</p>
+      </section>
       <div v-if="data.grants.length" class="table-scroll"><table>
         <thead><tr><th>授权标识</th><th>已授权范围</th><th>首次授权</th><th>最近访问</th><th>最近刷新</th><th>访问令牌剩余</th><th>刷新令牌剩余</th><th>操作</th></tr></thead>
         <tbody><tr v-for="g in data.grants" :key="g.ref">

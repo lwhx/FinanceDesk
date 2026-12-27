@@ -14,7 +14,7 @@ test('manual goals default off, Dot always previews with session-aware safety ch
   for(const [session,inSession,closing] of [['pre_market',0,0],['intraday',1,0],['post_market',1,1]]){
     const prompt=dotPrompt(session)
     const params=JSON.parse(prompt.split('\n').find(row=>row.startsWith('{')))
-    assert.deepEqual(params,{...goals,dry_run:true,require_clean:true,min_indices:inSession,min_sectors:inSession,min_closes:closing})
+    assert.deepEqual(params,{...goals,min_completeness:1,min_verified:1,dry_run:true,require_clean:true,min_indices:inSession,min_sectors:inSession,min_closes:closing})
     assert.ok(prompt.includes('report_type='+session) && prompt.includes('verification_status'))
     assert.ok(prompt.includes('source_ids') && prompt.includes('quality.exclusions'))
   }
