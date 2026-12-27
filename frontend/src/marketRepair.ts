@@ -176,3 +176,41 @@ export function calendarDraft(input:string,start:string,end:string,now=Date.now(
   return {text,provider:body.provider.trim() as string,tool:body.tool.trim() as string,acquired_at:acquired,
     local:new Date(instant+28800000).toISOString().slice(0,19)}
 }
+
+export function combineCalendar(files:string[]){
+  if(!files.length||files.length>24)throw Error('每次选择 1 至 24 份同来源清单。')
+  const days=new Map<string,boolean>()
+  for(const raw of files){
+    for(const d of explicitSessions(raw)){
+      if(days.has(d.trade_date)&&days.get(d.trade_date)!==d.is_open)throw Error(d.trade_date+' 开休市记录冲突，请核对来源。')
+      days.set(d.trade_date,d.is_open)
+    }
+  }
+  if(days.size>732)throw Error('每批最多 732 个日期。')
+  return [...days.keys()].sort().map(day=>day+','+(days.get(day)?'开市':'休市')).join('\n')
+}
+export function monthCoverage(range:{start_date:string;end_date:string;missing:string[]},incoming:{trade_date:string}[]){
+  const byMonth=new Map<string,{month:string;days:number;known:number;added:number;left:number}>()
+  const gaps=new Set(range.missing),added=new Set(incoming.map(s=>s.trade_date))
+  for(let t=Date.parse(range.start_date);t<=Date.parse(range.end_date);t+=86400000){
+    const day=new Date(t).toISOString().slice(0,10),month=day.slice(0,7)
+    const m=byMonth.get(month)??{month,days:0,known:0,added:0,left:0}
+    m.days++
+    if(!gaps.has(day))m.known++
+    else if(added.has(day))m.added++
+    else m.left++
+    byMonth.set(month,m)
+  }
+  return [...byMonth.values()]
+}
+export function gapBatches(items:TaskIssue[]){
+  const calendar=new Set<string>(),review:TaskIssue[]=[],quotes=new Map<string,Set<string>>()
+  for(const item of items){
+    if(!item.symbol){calendar.add(item.day);continue}
+    if(item.reasons.some(r=>r.endsWith('_conflict'))){review.push(item);continue}
+    if(!quotes.has(item.symbol))quotes.set(item.symbol,new Set())
+    quotes.get(item.symbol)!.add(item.day)
+  }
+  return {price_basis:'unadjusted',calendar:[...calendar].sort(),review,
+    requests:[...quotes].map(([symbol,days])=>({symbol,dates:[...days].sort()}))}
+}

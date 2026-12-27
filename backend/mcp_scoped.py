@@ -18,6 +18,7 @@ Use quality.preflight.next_step. Correct only from verified evidence, then repea
 Never invent calendar dates or change verification status to remove a warning.
 For strict submissions set require_clean=true on preview and submit. Include data_sources
 and substantive market_summary.conclusion or ai_analysis.report_markdown.
+Strict checks require at least one verified module with substantive content.
 Placeholders and empty verified modules do not count toward strict coverage. Any diagnostic
 warning or exclusion returns quality_review_required without publishing. The default
 remains advisory. Optional min_completeness and min_verified (integer percent, 0-100,
@@ -50,7 +51,12 @@ def publish_receipt(result):
     quality = receipt["quality"]
     if isinstance(quality, dict) and "exclusions" in quality:
         groups = mcp_exclusions(quality)
+        targets = quality.get("targets") or {}
+        failed = [key for key in ("completeness", "verified") if targets.get(key, {}).get("met") is False]
+        failed.extend(k for k, v in targets.get("rows", {}).items() if not v["met"])
         plan = {**quality.get("preflight", {}),
+                "failed_targets": failed,
+                "blocked": result.get("error_code") in ("quality_review_required", "quality_target_missed"),
                 "next_step": "review_targets" if result.get("error_code") == "quality_target_missed"
                 else "review_fields" if groups or quality.get("warnings") else "no_quality_warnings",
                 "review_groups": len(groups),
@@ -99,6 +105,7 @@ class ScopedMCP(FastMCP):
         self.identity = identity
         self.dispatch = dispatch
         super().__init__(*args, **kwargs)
+        self._mcp_server.version = __version__
 
     async def list_tools(self):
         return await self.catalog((self.identity() or {}).get("scopes", ()))

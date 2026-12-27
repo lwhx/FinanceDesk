@@ -6,7 +6,7 @@ import { api, apiPut } from '../api'
 import { beijingToday } from '../portfolio'
 import { stamp } from '../time'
 import {
-  holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
+  gapBatches, holdingSymbols, repairTask, taskIssues, issueLabel, taskReasons, taskScope, taskStep,
   type SavedTask, type TaskProgress, type TaskScope,
 } from '../marketRepair'
 
@@ -27,6 +27,17 @@ const dates=computed(()=>[...new Set(issues.value.map(x=>x.day))])
 const filtered=computed(()=>issues.value.filter(x=>
   (!symbol.value||!x.symbol||symbol.value===x.symbol)
   &&(!day.value||x.day===day.value)&&(!reason.value||x.reasons.includes(reason.value))))
+const batches=computed(()=>gapBatches(filtered.value))
+function exportBatches(){
+  if(!detail.value||!filtered.value.length)return
+  const {id,start_date,end_date}=detail.value
+  const payload={id,start_date,end_date,...batches.value,items:filtered.value}
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
+  link.download='market-gaps-'+id+'-'+start_date+'-'+end_date+'.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
 const visible=computed(()=>filtered.value.slice(issuePage.value*limit,(issuePage.value+1)*limit))
 const prompt=computed(()=>detail.value?repairTask(detail.value):'')
 watch([symbol,day,reason],()=>{issuePage.value=0})
@@ -162,6 +173,12 @@ onMounted(()=>void browse(false,0))
         <span>待补 {{detail.quotes_needed}} 条</span>
         <span>量价冲突 {{detail.conflicts}} 条</span>
       </div>
+      <details v-if="filtered.length">
+        <summary>按证券和日期生成补全清单 · 当前筛选全部 {{filtered.length}} 项</summary>
+        <p>日历待核 {{batches.calendar.length}} 天 · 量价冲突 {{batches.review.length}} 条，单独复核，不加入报价请求。导出仅供查询核对，不自动写入。</p>
+        <n-button size="small" @click="exportBatches">导出分组缺口 JSON</n-button>
+        <details v-for="r in batches.requests" :key="r.symbol"><summary>{{r.symbol}} · 待查询 {{r.dates.length}} 天</summary>{{r.dates.join('、')}}</details>
+      </details>
       <TaskPrices v-if="!detail.archived" :key="detail.id" :task="detail" @saved="pricesSaved"/>
       <p class="muted small">每只证券每个已收盘交易日计一条。成交量冲突可能与价格缺口重叠，开高低收齐全时仍需复核冲突。<strong v-if="detail.waiting">今日尚未收盘，收盘后请刷新。</strong></p>
       <div class="row symbols" aria-label="按证券筛选开高低收缺口和冲突">

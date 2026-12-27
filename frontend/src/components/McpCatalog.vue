@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
-import { diagnoseSchema } from '../clientSchema'
+import { diagnoseSchema, handshake } from '../clientSchema'
 import { stamp } from '../time'
 import { sessionTitle } from '../marketSessions'
 import { api } from '../api'
@@ -20,6 +20,7 @@ const visible=computed(()=>{
   return catalog.value?.tools.filter(t=>!selection.value||t.scopes.every(x=>allowed.includes(x)))??[]
 })
 const publish=computed(()=>visible.value.find(t=>t.name==='publish_daily_report'))
+const initResult=ref('')
 const clientSchema=ref('')
 const clientIssues=computed(()=>diagnoseSchema(clientSchema.value))
 const input=ref(''), fields=ref(''), types=ref('')
@@ -29,7 +30,7 @@ const comparisons=computed(()=>[
   {name:'report 子字段',diff:comparison.value?.nested},
   {name:'report.report_type 可选值',diff:comparison.value?.sessions},
 ])
-function clearInput() { clientSchema.value=input.value=fields.value=types.value='' }
+function clearInput() { initResult.value=clientSchema.value=input.value=fields.value=types.value='' }
 const issues=computed(()=>[...catalogIssues(catalog.value?.tools),...publicationIssues(schema.value)])
 const differences=computed(()=>publish.value && compareParameters(publish.value.parameters,input.value))
 async function load(){
@@ -76,6 +77,13 @@ onMounted(load)
       <n-alert v-if="publish" :type="clientIssues.length||issues.length?'warning':'info'" :show-icon="false">
         <strong>投递协议综合诊断</strong>
         <p>站点目录{{issues.length?'待核对':'正常'}} · {{selection?'选中令牌可投递':'请单独核对授权'}} · 客户端定义{{!clientSchema.trim()?'待提供':clientIssues.length?'存在差异':'与本站一致'}}</p>
+        <details><summary>核对 MCP 握手版本与客户端缓存</summary>
+          <label>粘贴脱敏的 initialize 结果（仅本地解析，请勿粘贴密钥或请求头）
+            <textarea v-model="initResult" rows="2" maxlength="32768" autocomplete="off" spellcheck="false"/>
+          </label>
+          <p role="status">{{handshake(initResult,catalog.version)||'待提供握手信息'}} · 站点 {{catalog.version}}</p>
+          <p>{{!clientSchema.trim()?'请继续对比下方投递参数':clientIssues.length||issues.length?'协议存在差异，请刷新工具后再核对':'参数匹配，可进行只读预检'}}</p>
+        </details>
         <p v-if="selection">{{protocolHint(catalog?.usage?.['bearer:'+selection])}}</p>
         <span>先核对权限，再刷新客户端目录、粘贴最新定义并执行严格预检。此处不会触发实际投递。</span>
       </n-alert>
@@ -122,7 +130,7 @@ onMounted(load)
           <p class="muted">手动输入区只比对填入的名称。请另行确认 report.is_test 支持布尔值。扩大 OAuth 权限不能更新客户端缓存的参数。</p>
         </template>
         <p v-else>本站投递参数或报告结构不完整，请核对前后端版本，暂停投递。</p>
-        <n-button v-if="input||fields||types||clientSchema" size="tiny" @click="clearInput">清空</n-button>
+        <n-button v-if="input||fields||types||clientSchema||initResult" size="tiny" @click="clearInput">清空</n-button>
       </details>
       <details><summary>查看工具、必要权限及参数</summary>
         <div class="table-scroll"><table><thead><tr><th>工具</th><th>需要全部权限</th><th>顶层参数</th></tr></thead>

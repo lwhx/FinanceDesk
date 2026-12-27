@@ -30,3 +30,18 @@ export function draftKey(raw:string,scope:ReportKey[]):ReportKey{
   if(!key)throw Error()
   return {trade_date:key.trade_date,report_type:key.report_type,version:key.version}
 }
+
+export function candidateGroups(rows:Row[],suggest:(r:Row)=>{id:string;reason:string}[]){
+  const groups=new Map<string,number[]>()
+  rows.forEach((row,i)=>{
+    const refs=row.source_ids
+    if(Array.isArray(refs)&&refs.length>1)return
+    const matches=suggest(row).filter(s=>s.reason==='原行已引用'||s.reason==='工具类型相符')
+    if(matches.length!==1)return
+    if(row.verification_status==='verified'&&row.trade_date&&Array.isArray(refs)&&refs.length)return
+    const id=matches[0].id
+    if(!groups.has(id))groups.set(id,[])
+    groups.get(id)!.push(i+1)
+  })
+  return [...groups].map(([id,lines])=>({id,lines}))
+}

@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
+import {incidentTimeline} from '../business'
 import CalendarWarnings from './CalendarWarnings.vue'
 import { activeIncidentGroups, type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, bytes, noticeType, testBlock, pendingLabel, reportReadiness } from '../monitor'
 
@@ -63,6 +64,7 @@ const calendarYear = computed(()=>{
   const date = data.value?.incidents.find(r=>r.kind==='calendar_missing' && r.state==='active')?.subject
   return date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? Number(date.slice(0,4)) : undefined
 })
+const timeline=computed(()=>incidentTimeline(data.value?.incidents??[]).filter(i=>!activeOnly.value||i.active))
 const incidents = computed(() => data.value?.incidents.filter(x => !activeOnly.value || x.state === 'active') || [])
 function state(s: string) { return stateLabels[s] || s }
 
@@ -242,6 +244,15 @@ onBeforeUnmount(() => {
     <n-card id="incident-log" title="异常记录" class="panel">
       <template #header-extra><label class="check"><input type="checkbox" v-model="activeOnly">仅未恢复</label></template>
       <p class="small muted">明细最多显示 100 条，未恢复记录优先。{{reliable?'':'当前无法确认监控状态，以下为历史记录。'}}</p>
+      <details v-if="timeline.length" open>
+        <summary>合并同一告警并跟踪恢复 · {{timeline.length}} 组</summary>
+        <p class="muted small">按同一规则、对象及事件标识去重，保留以下原始记录。仅统计本页历史，过期未计入恢复。</p>
+        <div class="table-scroll capped"><table>
+          <thead><tr><th>最近告警</th><th>发生次数</th><th>当前状态</th><th>已恢复次数</th><th>最近恢复时间</th></tr></thead>
+          <tbody><tr v-for="t in timeline" :key="t.latest.id"><td>{{t.latest.message}}</td><td>{{t.episodes}}</td>
+            <td>{{state(t.latest.state)}}</td><td>{{t.recovered}}</td><td>{{stamp(t.lastRecovery,data.timezone)}}</td></tr></tbody>
+        </table></div>
+      </details>
       <div v-if="incidents.length" class="table-scroll capped">
         <table>
           <thead><tr><th>异常</th><th>首次检测</th><th>最近检测</th><th>状态</th><th>结束时间</th></tr></thead>

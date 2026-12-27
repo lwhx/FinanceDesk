@@ -4,6 +4,7 @@ import { NAlert, NButton } from 'naive-ui'
 import { api, ApiError } from '../api'
 import { catalogIssues, validPublicationSchema, validTools, type PublicationSchema } from '../mcpScopes'
 import { stamp } from '../time'
+import {reconcile} from '../business'
 import PublicationWizard from './PublicationWizard.vue'
 import PublicationQuality from './PublicationQuality.vue'
 import { sessions, type MarketSession } from '../marketSessions'
@@ -32,7 +33,7 @@ const issue = ref('')
 const message = ref('')
 const changed = computed(()=>!!draft.value && base.value!==props.revision)
 const summary = computed(()=>publicationChecks(props.data).map(s=>({
-  ...s, path:deliveryPath(props.data,s.id), activity:props.data.diagnostics?.[s.id],
+  ...s, trace:reconcile(props.data,s.id), path:deliveryPath(props.data,s.id), activity:props.data.diagnostics?.[s.id],
   gaps:gapBreakdown(props.data.rows.filter(row=>row.report_type===s.id)),
 })))
 const capability = ref('正在核对本站工具目录…')
@@ -127,6 +128,16 @@ async function next() {
         </dl>
         <div v-if="s.activity" class="evidence small">
           <strong>任务与归档对照</strong>
+          <p>最新版本自动入库 {{s.trace.automatic}} / {{s.trace.archived}} 份 · 平台受理 {{s.trace.accepted}} 份</p>
+          <p>Server酱 · {{s.trace.push}}。当前订阅不追溯历史，平台受理后请核对微信。</p>
+          <details v-if="s.trace.items.length"><summary>逐日对照任务、最新归档来源与回执</summary>
+            <p v-for="i in s.trace.items" :key="i.day">
+              <strong>{{i.day}}</strong> · {{i.task}} · {{i.archive}} · {{i.receipt}}
+              <span v-if="i.prior&&!i.accepted">（其他版本有受理记录）</span>
+              <n-button v-if="i.version" size="tiny" @click="emit('open',i.day,i.version,s.id)">查看归档</n-button>
+            </p>
+            <p>只对照同一日期、时段与版本。预约信息来自本站，无法证明外部任务是否执行。</p>
+          </details>
           <p v-if="s.deliveryHint" class="attention">{{s.deliveryHint}}</p>
           <p>所选期间缺报 {{s.gaps.missing}} · 待核对 {{s.gaps.unconfirmed}}</p>
           <p>站内预约 · {{s.activity.running ? '执行中' : s.activity.appointment_at!=null ? '下次尝试 '+stamp(s.activity.appointment_at,data.timezone) : '无进行中的预约'}}</p>

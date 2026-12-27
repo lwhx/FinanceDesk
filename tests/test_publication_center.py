@@ -94,6 +94,7 @@ def test_submission_and_latest_archive_are_independent_of_tests_duplicate_and_co
     assert latest["version"] == 2 and latest["state"] == "archived"
     assert latest["submission"]["source"] == "scheduled" and latest["submission"]["status"] == "conflict"
     assert latest["submission"]["automated_archive"] is True
+    assert latest["archive_source"] == "manual"
 
 
 def test_unassigned_validation_failure_and_test_do_not_forge_formal_arrival(engine):
