@@ -9,13 +9,14 @@ type Evidence={trade_date:string;is_open:number;provider:string|null;tool:string
 function credible(value:string|null){return !!value?.trim()&&!/^(未知|待补|待核实|暂无|unknown|n\/a|[-—]+)$/i.test(value.trim())}
 function traceable(s:Evidence){return credible(s.provider)&&credible(s.tool)&&!!s.acquired_at}
 type Range = {sources:Evidence[];start_date:string; end_date:string; missing:string[]}
-type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
+type Summary = {sources_added?:number;calendar_added:number;calendar_conflicts:string[];confirmation:string}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
 const emit = defineEmits<{changed:[]}>()
 const rangeError=ref(false)
 const listing=ref<Range>(), error=ref(''), notice=ref(''),busy=ref(false)
 const source=ref(''), acquired=ref(''), text=ref(''), verified=ref(false)
 const mcp=ref(''),imported=ref<ReturnType<typeof calendarDraft>>()
+const provenance=ref(false)
 const tool=ref('web-calendar')
 const prompt=computed(()=>listing.value?'请查询 '+listing.value.start_date+' 至 '+listing.value.end_date+
   ' 的 A 股开休市日历。只依据可追溯的交易所公告或已核实的行情 MCP 结果，返回 sync_trading_calendar 预检参数 JSON。提供 provider、tool、带时区的 acquired_at、status="verified"、dry_run=true、sessions 数组。每行明确提供 trade_date 与布尔 is_open，未知日期跳过，不能将未返回的日期推断为休市。若来源只给交易日，仅列出明确开市的日期。不要执行写入。':'')
@@ -31,17 +32,19 @@ function importDraft(){
 }
 const preview=ref<{batch:Batch;result:Summary}>()
 watch(mcp,()=>{preview.value=undefined;verified.value=false},{flush:'sync'})
+watch(provenance,()=>{preview.value=undefined;verified.value=false;notice.value=""},{flush:"sync"})
 watch([source,acquired,text,tool,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
 const currentYear=Number(beijingToday().slice(0,4))
 const props=defineProps<{initialYear?:number}>()
 const year=ref(props.initialYear??0)
 const outstanding=computed(()=>{
   if(!listing.value || !preview.value) return []
+  if(provenance.value)return listing.value.missing
   const provided=new Set(preview.value.batch.sessions.map(s=>s.trade_date))
   return listing.value.missing.filter(day=>!provided.has(day))
 })
 watch([source,acquired,text,tool],()=>{verified.value=false;imported.value=undefined},{flush:'sync'})
-const coverage=computed(()=>listing.value?monthCoverage(listing.value,preview.value?.batch.sessions??[]):[])
+const coverage=computed(()=>listing.value?monthCoverage(listing.value,provenance.value?[]:preview.value?.batch.sessions??[]):[])
 const months=computed(()=>Array.from(new Set(listing.value?.missing.map(d=>d.slice(0,7)))))
 function template(month=''){
   if(!listing.value)return
@@ -86,14 +89,14 @@ async function submit(save:boolean) {
   if(busy.value || !verified.value) return
   busy.value=true; error.value='';notice.value=''
   try {
-    const url='/market/calendar/sync'
+    const url=provenance.value?'/market/calendar/evidence':'/market/calendar/sync'
     if(save){
       const p=preview.value
       if(!p?.result.confirmation)return
       const result=await api<Summary>(url,{...p.batch,dry_run:false,confirmation:p.result.confirmation})
       preview.value=undefined
       verified.value=false
-      notice.value='已补入 '+result.calendar_added+' 天。已有日历保持不变。'
+      notice.value=provenance.value?'已补录 '+result.sources_added+' 天来源，开休市记录未变。':'已补入 '+result.calendar_added+' 天。已有日历保持不变。'
       emit('changed')
       await refresh()
       notice.value+=listing.value?' 刷新后仍缺 '+listing.value.missing.length+' 天。':' 尚未核实剩余缺口。'
@@ -172,6 +175,8 @@ onMounted(refresh)
         </div>
         <label>批量导入同来源两列 CSV（无表头，第二列填开市或休市）<input type="file" multiple accept=".csv,.txt" @change="readFile"></label>
         <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
+        <label><input type="checkbox" v-model="provenance" :disabled="busy"> 仅为已有日历补录来源</label>
+        <p v-if="provenance">请独立核对公告并逐日填写。已留来源的日期跳过，缺少日期或状态不符会阻止整批提交。不新增日期，不覆盖原记录。</p>
         <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
       </fieldset>
       <n-button size="small" :disabled="!!mcp.trim()||!verified||busy" @click="submit(false)">预览日历变更</n-button>
@@ -181,9 +186,10 @@ onMounted(refresh)
         <details><summary>逐日核对本批全部开休市状态</summary>
           <div v-for="day in preview.batch.sessions" :key="day.trade_date">{{day.trade_date}} · {{day.is_open?'开市':'休市'}}</div>
         </details>
-        <p>已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
-        <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">冲突日期保留本站记录 {{preview.result.calendar_conflicts.join('、')}}</n-alert>
-        <n-button type="primary" size="small" :disabled="busy||!preview.result.calendar_added" @click="submit(true)">确认补入日历</n-button>
+        <p v-if="provenance">拟补录来源 {{preview.result.sources_added}} 天 · 不修改开休市记录</p>
+        <p v-else>已核对 {{preview.batch.sessions.length}} 天，开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天，拟新增 {{preview.result.calendar_added}} 天。</p>
+        <n-alert v-if="preview.result.calendar_conflicts.length" type="warning">{{provenance?'以下日期不存在或开休市冲突，请重新核对':'冲突日期保留本站记录'}} {{preview.result.calendar_conflicts.join('、')}}</n-alert>
+        <n-button type="primary" size="small" :disabled="busy||!preview.result.confirmation||!(preview.result.calendar_added||preview.result.sources_added)" @click="submit(true)">{{provenance?'确认补录来源':'确认补入日历'}}</n-button>
       </div>
     </details>
     <n-alert v-if="notice" type="success">{{notice}}</n-alert>

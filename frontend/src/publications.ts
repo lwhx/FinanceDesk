@@ -190,6 +190,14 @@ export function slotLabel(row:Slot) {
   return publicationLabels[row.state]
 }
 
+export function repairDestination(row:Slot){
+  if(row.migration_pending)return 'test'
+  if(row.calendar==='unknown')return 'calendar'
+  if(row.calendar==='closed')return 'closed'
+  if(row.version)return 'revision'
+  if(row.schedule)return 'scheduled'
+  return 'backfill'
+}
 export function canBackfill(row:Slot) {
   return !row.version && row.calendar==='open' && (hasGap(row)||row.historical_gap) && !row.schedule && !row.migration_pending
 }

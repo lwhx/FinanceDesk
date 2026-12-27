@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import {windowDays} from '../publicationWindow'
+import { watch, computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { NCard, NButton, NTag, NAlert, NInput } from 'naive-ui'
 import { api, apiPut } from '../api'
 import {gapBreakdown,type PublicationData} from '../publications'
@@ -74,13 +75,14 @@ async function load(statusOnly=false) {
   if (busy.value || disposed) return
   busy.value = true
   try {
+    const range=windowDays.value
     const [value, summary, cfg] = await Promise.all([
       api<MonitorStatus>('/monitor'),
-      api<PublicationData>('/publications?days=7').then(d=>gapBreakdown(d.rows)).catch(()=>undefined),
+      api<PublicationData>('/publications?days='+range).then(d=>gapBreakdown(d.rows)).catch(()=>undefined),
       statusOnly && loaded.value ? null : api<MonitorForm>('/settings/monitor'),
     ])
     if (!disposed) {
-      gaps.value=summary
+      gaps.value=windowDays.value===range?summary:undefined
       data.value = value
       if(cfg){form.value = cfg;loaded.value = true;configChanged.value=false}
       error.value = ''
@@ -139,6 +141,7 @@ async function test(channel: string) {
   }
 }
 
+watch(windowDays,()=>{gaps.value=undefined;if(!busy.value)void load(true)})
 onMounted(() => {
   void load()
   timer = setInterval(() => void load(true), 15000)
@@ -152,9 +155,9 @@ onBeforeUnmount(() => {
 <template>
   <n-card title="系统健康" class="panel">
     <template #header-extra><n-button size="small" :loading="busy" @click="load(true)">刷新状态</n-button></template>
-    <p v-if="gaps">近 7 天 · 计划内超期缺报 {{gaps.missing}} · 计划待核对 {{gaps.unconfirmed}}
+    <p v-if="gaps">近 {{windowDays}} 天 · 计划内超期缺报 {{gaps.missing}} · 计划待核对 {{gaps.unconfirmed}}
       <n-button size="tiny" @click="emit('publications')">核对发布记录</n-button></p>
-    <p v-else-if="!busy">未取得近 7 天缺报统计。</p>
+    <p v-else-if="!busy">未取得近 {{windowDays}} 天缺报统计。</p>
     <n-alert v-if="error" type="error" :show-icon="false">{{ error }}</n-alert>
     <n-alert v-if="notice" type="success" :show-icon="false">{{ notice }}</n-alert>
     <template v-if="data">
@@ -254,7 +257,7 @@ onBeforeUnmount(() => {
       <p class="small muted">明细最多显示 100 条，未恢复记录优先。{{reliable?'':'当前无法确认监控状态，以下为历史记录。'}}</p>
       <details v-if="timeline.length" open>
         <summary>合并同一告警并跟踪恢复 · {{timeline.length}} 组</summary>
-        <p class="muted small">按同一规则、对象及事件标识去重，保留以下原始记录。仅统计本页历史，过期未计入恢复。缺报告警按监控规则触发，计划待核对也可能告警。计划内超期数量见上方近 7 天统计。</p>
+        <p class="muted small">按同一规则、对象及事件标识去重，保留以下原始记录。仅统计本页历史，过期未计入恢复。缺报告警按监控规则触发，计划待核对也可能告警。计划内超期数量见上方近 {{windowDays}} 天统计。</p>
         <div class="table-scroll capped"><table>
           <thead><tr><th>最近告警</th><th>发生次数</th><th>当前状态</th><th>已恢复次数</th><th>最近恢复时间</th></tr></thead>
           <tbody><tr v-for="t in timeline" :key="t.latest.id"><td>{{t.latest.message}}</td><td>{{t.episodes}}</td>

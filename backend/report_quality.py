@@ -43,7 +43,7 @@ REPAIR_HINTS = {
     "invalid_volume": "核对成交量，换算为股或份后须为非负整数且不超过 10 的 15 次方。成交量不影响独立核实的价格。",
     "volume_conflict": "核对同一证券的成交量和单位。不同记录或同义字段换算为股或份后须一致，冲突时不采纳成交量。",
     "wrong_day": "核对来源日期，只使用报告交易日的数据。不同日期的记录须另行归档。",
-    "unverified_source": "核对 source_ids。每个来源须在本模块声明，已核实、同日且不重复。",
+    "unverified_source": "核对 source_ids。每个来源须在本模块声明，已核实、同日且不重复。核对市场代码、证券类型与价格口径，基金净值不能作为股票收盘价。",
     "unverified": "核对记录和模块的原始证据。不能确认时保留未核实状态。",
     "invalid_symbol": "核对市场和六位证券代码，代码须保留前导零。",
     "invalid_basis": "请从原始来源核对未复权收盘价及其 price_basis，不要将复权价直接改标。",
@@ -356,8 +356,26 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
         problems.append("data_quality.no_verified_content")
     if strict and goals["verified_empty"] and not goals["verified"]["usable"]:
         problems.append("data_quality.only_empty_verified")
+    plan = preflight(stats, goals)
+    plan["row_checks"] = [
+        {"section": s, "field": field, "reason": reason, "count": len(set(indices)),
+         "first_row": min(indices)+1, "hint": REPAIR_HINTS.get(reason, GUIDANCE.get(s, "核对原始来源"))}
+        for (s, reason, field), indices in excluded.items() if indices
+    ][:20]
+    plan["row_number_base"] = 1
+    # Advisory only. Historical module-level evidence remains supported.
+    plan["explicit_evidence"] = []
+    for section in ("market_indices", "sector_rankings", "stock_daily", "portfolio_snapshot"):
+        rows = payload.get(section)
+        if not isinstance(rows, list):
+            continue
+        for key in ("verification_status", "source_ids", "trade_date"):
+            absent = [i+1 for i, row in enumerate(rows) if isinstance(row, dict) and not row.get(key)]
+            if absent:
+                plan["explicit_evidence"].append(dict(section=section, field=key, count=len(absent),
+                                                      first_row=absent[0]))
     return {"session": session, "closing_archive": session == "post_market" and not test_marker(payload),
-            "preflight": preflight(stats, goals), "targets": goals,
+            "preflight": plan, "targets": goals,
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
             "exclusions": [exclusion(payload, section, reason, field, list(dict.fromkeys(indices)))

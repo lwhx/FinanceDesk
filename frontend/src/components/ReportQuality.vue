@@ -35,7 +35,9 @@ function exportRows(){
 const verification = computed(()=>verificationCoverage(props.quality))
 const missing = computed(()=>(props.quality.exclusions||[]).filter(item=>item.missing_count))
 function exportIssues(){
-  const data = {session:props.quality.session, warnings:props.quality.warnings, index_base:0, exclusions:props.quality.exclusions}
+  const data = {session:props.quality.session, warnings:props.quality.warnings, index_base:0, row_number_base:1,
+    exclusions:(props.quality.exclusions??[]).map(e=>({...e,row_numbers:e.indices.map(i=>i+1),
+      missing_row_numbers:(e.missing_indices??[]).map(i=>i+1)}))}
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
   const a=document.createElement('a')
   a.href=url
@@ -98,6 +100,11 @@ function explain(code:string) {
         {{quality.targets.verified_empty.map(k=>fieldLabel(k)).join('、')}}已声明为已核实，但内容为空。请核对是否确实没有记录，必要时补充来源说明。
       </n-alert>
     </template>
+    <details v-if="quality.preflight?.row_checks?.length || quality.preflight?.explicit_evidence?.length">
+      <summary>统计预检与行级核实建议（从第 1 行起）</summary>
+      <p v-for="r in quality.preflight.row_checks" :key="r.section+r.reason+r.field">{{fieldLabel(r.section)}} · {{qualityFieldLabel(r.field)}}，首处第 {{r.first_row}} 行，共 {{r.count}} 行。{{r.hint}}</p>
+      <p v-for="r in quality.preflight.explicit_evidence" :key="r.section+r.field">{{fieldLabel(r.section)}} · 从第 {{r.first_row}} 行起共 {{r.count}} 行未单列{{qualityFieldLabel(r.field)}}。请据原始证据核实，旧稿兼容模块依据。</p>
+    </details>
     <n-alert v-if="zero.length" type="warning" title="已有记录，但以下项目没有可统计的数据">
       <div v-for="key in zero" :key="key">{{ fieldLabel(key) }} · {{ guidance(key) }}</div>
       请对照下方字段和行号核实原始来源，再决定是否修订。未核实的记录请保留原状态。
@@ -132,7 +139,7 @@ function explain(code:string) {
     </details>
     <details v-if="quality.exclusions?.length">
       <summary>查看排除原因、字段与行号（{{ quality.exclusions.length }} 组）</summary>
-      <button type="button" @click="exportIssues">导出本报告核对清单</button> <span class="muted small">仅含字段诊断，JSON 行号从 0 开始。</span>
+      <button type="button" @click="exportIssues">导出本报告核对清单</button> <span class="muted small">网页与 JSON 的 row_numbers 均从 1 开始，原始 indices 从 0 开始。</span>
       <p v-if="missing.length">其中 {{missing.length}} 组存在缺失项，建议先补齐来源和日期，再复核数值及单位。</p>
       <p class="muted small">行号按各模块原始顺序从 1 开始。同一行可有多个问题，独立报价与持仓核对分别判定。</p>
       <div class="table-scroll">

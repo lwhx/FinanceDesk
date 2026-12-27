@@ -70,7 +70,11 @@ def test_mcp_write_only_protocol(monkeypatch):
         assert "portfolio_snapshot" not in structured
         assert len(calls) == 1
         assert calls[0][0] == "http://archive:8000/internal/v1/reports/publish"
-        assert calls[0][2] == {"Authorization": "Bearer "+internal}
+        assert calls[0][2] == {
+            "Authorization": "Bearer "+internal, "X-MCP-Session": "daily_market",
+            "X-MCP-Missing": ("dry_run,require_clean,min_completeness,min_verified,min_indices,"
+                              "min_sectors,min_closes,report.is_test,report.report_type"),
+        }
 
         for bad in ([], {"success":True,"status":"created","version":1,"trade_date":"1900-01-01"}):
             malformed.append(bad)

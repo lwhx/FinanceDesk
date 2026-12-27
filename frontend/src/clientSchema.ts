@@ -110,3 +110,22 @@ export function handshake(raw:string,site:string){
     return 'MCP 协议 '+p+' · 握手版本 '+v+' · '+(v===site?'与站点版本一致，仍需核对工具定义':'与站点版本不同，请检查连接地址、桥接服务和缓存')
   }catch{return '无法核对版本，请提供含 protocolVersion 和 serverInfo.version 的 initialize 结果。'}
 }
+
+// A single inputSchema carries no information about other tool grants.
+export function catalogDiff(input:string,names:string[]){
+  if(!input.trim()||input.length>131072)return ''
+  try{
+    let value:unknown=JSON.parse(input)
+    if(object(value)&&object(value.result))value=value.result
+    if(object(value))value=value.tools
+    if(!Array.isArray(value))return ''
+    const seen=new Set<string>()
+    for(let t of value){
+      if(object(t)&&object(t.function))t=t.function
+      if(object(t)&&typeof t.name==='string'&&names.includes(t.name))seen.add(t.name)
+    }
+    const missing=names.filter(n=>!seen.has(n))
+    return '目录匹配 '+seen.size+' / '+names.length+' 个，重复、未知或不在所选范围 '+(value.length-seen.size)+' 个。'+
+      (missing.length?'缺少 '+missing.join('、')+'。请先核对授权范围。':'')
+  }catch{return ''}
+}

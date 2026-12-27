@@ -3,7 +3,6 @@ import base64
 from typing import Literal
 
 import tempfile
-import sqlite3
 from .. import local_drill
 import os
 from datetime import datetime
@@ -277,14 +276,15 @@ async def mcp_catalog(ctx: AppContext = Depends(get_ctx)):
 
     def observations():
         with ctx.engine.connect() as conn:
-            return ctx.usage.snapshot(conn)
+            conn.exec_driver_sql("BEGIN")
+            return {"usage": ctx.usage.snapshot(conn), "protocol_history": admin_history.recent(conn, "protocol")}
 
     cfg = ctx.settings_store.snapshot()
     rule = "credential_deadline"
     reminders = {"monitor": bool(cfg.mcp.enabled and cfg.monitor.enabled and cfg.monitor.rules.get(rule)),
                  "subscribed": cfg.notify.enabled and rule in cfg.notify.events}
     return {**await ctx.mcp_diagnostics(), "last_preview": ctx.last_preview, "reminders": reminders,
-            "usage": await run_in_threadpool(observations)}
+            **await run_in_threadpool(observations)}
 
 
 @router.post("/api/v1/settings/mcp/test", dependencies=[Depends(require_session), Depends(browser_write)])
@@ -330,15 +330,7 @@ def local_snapshots(root=Path("/backups"), *, live=None, identify=False):
 
 @router.post("/api/v1/backups/local-drill", dependencies=[Depends(require_session), Depends(browser_write)])
 def local_drill_check(ctx: AppContext = Depends(get_ctx)):
-    try:
-        entry = local_drill.rehearse(ctx.engine.url.database)
-    except BackupError as exc:
-        entry = dict(verified=False, code=exc.code)
-    except (OSError, sqlite3.Error):
-        entry = dict(verified=False, code="snapshot_unreadable")
-    with ctx.engine.begin() as conn:
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
-        admin_history.append(conn, "local_restore", entry, limit=20)
+    entry = local_drill.record(ctx.engine)
     if not entry["verified"]:
         raise HTTPException(409, entry["code"])
     return entry
@@ -349,12 +341,13 @@ def backup_readiness(ctx: AppContext = Depends(get_ctx)):
     status = ctx.backup_manager.status()
     with ctx.engine.connect() as conn:
         conn.exec_driver_sql("BEGIN")
+        policy = local_drill.policy(conn)
         local_history = admin_history.recent(conn, "local_restore")
         drills = admin_history.drills(conn, datetime.now(SH))
     drill = next((item for item in drills["entries"] if item["current"]), None)
     run = next((row for row in status["runs"] if row["current_target"] and row["status"] != "running"), None)
     return {"local": local_snapshots(local_drill.ROOT, live=ctx.engine.url.database, identify=True),
-            "local_history": local_history, "configured": status["configured"], "scheduled": status["enabled"],
+            "policy": policy, "local_history": local_history, "configured": status["configured"], "scheduled": status["enabled"],
             "verified": status["target_verified"], "last_run": run["status"] if run else None,
             "restored": drills["last_verified"], "due": drills["due"],
             "failed": bool(drill and not drill["verified"])}
@@ -565,3 +558,23 @@ def change_guard(body: GuardUpdate, request: Request, ctx: AppContext = Depends(
             raise HTTPException(409, "guard_changed")
         admin_history.append(conn, "mcp_guard", {"enabled": body.enabled}, limit=10)
     return {"enabled": body.enabled}
+
+
+class DrillPolicy(BaseModel, extra="forbid"):
+    mode: Literal["local", "webdav", "both"]
+    interval: int = Field(strict=True)
+    expected: str | None = Field(max_length=64)
+    current_password: str = Field(max_length=500)
+
+
+@router.put("/api/v1/backups/drill-policy", dependencies=[Depends(require_session), Depends(browser_write)])
+def save_drill_policy(body: DrillPolicy, request: Request, ctx: AppContext = Depends(get_ctx)):
+    if body.interval not in (0, 1, 7, 30):
+        raise HTTPException(422, "invalid_interval")
+    _verify_token_admin(ctx, request, body.current_password)
+    with ctx.engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if body.expected != local_drill.policy(conn)["at"]:
+            raise HTTPException(409, "policy_changed")
+        admin_history.append(conn, "drill_policy", dict(mode=body.mode, interval=body.interval), limit=10)
+        return local_drill.policy(conn)

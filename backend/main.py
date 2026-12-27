@@ -148,10 +148,13 @@ def create_app(
         backup_manager.start()
         monitor.start()
         schedules.start()
+        from .local_drill import start_scheduler
+        stop_rehearsals = start_scheduler(engine)
         try:
             async with mcp_session_manager.run():
                 yield
         finally:
+            stop_rehearsals()
             schedules.stop()
             monitor.stop()
             backup_manager.stop()

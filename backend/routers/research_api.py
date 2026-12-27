@@ -32,6 +32,7 @@ from ..report_quality import assess
 from ..report_repairs import RepairCheck, RepairConfirmation, RepairDraft
 from ..report_spaces import (LIVE, SESSIONS, formal_reports as reports, formal_versions as versions,
                              inspect_pending, migrate, preview, session_name, storage_key, test_marker)
+from ..mcp_usage import bridge_profile
 from ..mcp_tokens import authorize_token_hash
 from ..mcp_queries import execute
 from ..portfolio_sync import reconcile, PortfolioQuery, SyncInput, checked_day, read_portfolio, summary, synchronize
@@ -234,7 +235,7 @@ def _bridge_publish(body, request, ctx, *, require_clean, targets=None):
                              targets=targets, complete_protocol=request.headers.get("X-MCP-Protocol") == "explicit-v1")
     if info and isinstance(result, dict):
         ctx.usage.observe(ctx.engine, info, "publish_daily_report", result.get("success"),
-                          publication={"strict": require_clean})
+                          publication=bridge_profile(request, require_clean, targets))
     return result
 
 

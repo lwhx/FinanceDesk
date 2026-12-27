@@ -7,13 +7,18 @@ import {candidates,candidateGroups} from '../repairTools'
 import {stamp} from '../time'
 const props=defineProps<{revision:ReportKey;busy:boolean}>()
 const emit=defineEmits<{draft:[raw:string];reset:[];working:[boolean]}>()
-type Source={id:string;data_date:string;provider:string;tool:string;status:string;acquired_at:string}
+type Source={symbols?:string[];security_type?:string;price_basis?:string;id:string;data_date:string;provider:string;tool:string;status:string;acquired_at:string}
 type Row=Record<string,unknown>
 const report=ref<ReportEnvelope>(),loading=ref(false),error=ref('')
 const sections=['market_indices','sector_rankings','stock_daily','dragon_tiger_list','portfolio_snapshot']
 const section=ref('market_indices'),ids=ref<string[]>([]),numbers=ref<number[]>([]),reviewed=ref(false)
 const overrides=ref<Record<number,string[]>>({})
-const complete=computed(()=>numbers.value.every(n=>(overrides.value[n]??ids.value).length>0))
+const complete=computed(()=>numbers.value.every(n=>{
+  const row=records.value[n-1],chosen=overrides.value[n]??ids.value
+  if(!row||!chosen.length||(['stock_daily','portfolio_snapshot'].includes(section.value)&&row.close!=null&&row.price_basis!=='unadjusted'))return false
+  const allowed=new Set(suggest(row).map(s=>s.id))
+  return chosen.every(i=>allowed.has(i))
+}))
 function toggle(n:number,id:string){
   const old=overrides.value[n]??[]
   overrides.value[n]=old.includes(id)?old.filter(i=>i!==id):[...old,id]
@@ -33,6 +38,7 @@ function choose(id:string,lines:number[]){
   overrides.value={};ids.value=[id];numbers.value=lines.slice(0,500);page.value=Math.floor((lines[0]-1)/10);reviewed.value=false
 }
 const labels:Record<string,string>={
+  evidence_incompatible:'来源与代码、证券类型或口径不匹配。',evidence_basis_required:'请用完整修订稿核对未复权口径。',
   evidence_review_required:'请核实来源及行号。',evidence_conflict:'已有来源或日期冲突，请改用完整修订稿。',
   evidence_source_invalid:'来源日期、采集时间或核实状态不符。收盘来源须在当日 15:00 后取得。',
   evidence_module_invalid:'模块尚未核实或来源重复，请先用完整修订稿核对。',repair_duplicate:'所选证据与原记录一致。',
@@ -75,7 +81,7 @@ async function build(){
         <p v-if="!sources.length||!['partial','verified'].includes(meta?.status||'')">无可用模块来源，请用完整修订稿补充原始证据。</p>
         <template v-else>
           <label v-for="s in sources" :key="s.id" class="line"><input type="checkbox" v-model="ids" :value="s.id"> {{s.id}} · {{s.provider}} / {{s.tool}} · {{stamp(s.acquired_at)}} 北京时间</label>
-          <p class="muted small">展开一行查看候选来源，按原行引用、工具类型与采集时间提示。候选不证明数值属实。请先核对原文，勾选来源后再选行。</p>
+          <p class="muted small">展开一行查看候选来源，按原行引用、工具类型与采集时间提示。候选不证明数值属实。默认来源仅对匹配行有效。未声明代码范围须人工核对，不得推定适用。</p>
           <details>
             <summary>按唯一候选来源批量选行 · {{groups.length}} 组</summary>
             <p>仅匹配原始单一引用或唯一同类工具。跳过多义、日期冲突及证据齐全的行。选择会替换当前勾选，仍需人工逐行确认。</p>
@@ -101,6 +107,7 @@ async function build(){
           </details>
           <button type="button" :disabled="!page" @click="page--">上一组</button>
           <button type="button" :disabled="(page+1)*10>=records.length" @click="page++">下一组</button>
+          <p v-if="!complete" role="alert">所选行缺少可用来源、来源范围不符或收盘价未明确标记为未复权。请逐行核对，价格口径须用完整修订稿修复。</p>
           <label class="line"><input type="checkbox" v-model="reviewed"> 我已逐行核对原始证据，确认交易日、来源和记录内容均属实。</label>
           <button type="button" :disabled="!reviewed||!complete||!numbers.length||numbers.length>500" @click="build">生成修订稿并预检</button>
         </template>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import WindowPicker from './WindowPicker.vue'
+import {windowDays} from '../publicationWindow'
 import { ref, computed, shallowRef, watch, onBeforeUnmount } from 'vue'
 import { NButton, NCard } from 'naive-ui'
 import { api } from '../api'
@@ -13,14 +15,14 @@ const props=defineProps<{server:Runtime|null;web:Build;checking:boolean;home:boo
 const emit=defineEmits<{refresh:[];go:[id:string];settings:[tab:string];calendar:[year?:number]}>()
 const results=shallowRef<Probes>({})
 const busy=ref(true)
-const summary=computed(()=>acceptance(props.web,props.server,results.value))
+const summary=computed(()=>acceptance(props.web,props.server,results.value,windowDays.value))
 const backup=shallowRef<BackupState>(),oauth=shallowRef<Connection>(),access=shallowRef<Activity>()
 const extra=computed(()=>{
   const b=backupStatus(backup.value),client=clientStatus(oauth.value,access.value,results.value.catalog?.tools??[])
   const delivery=deliveryStatus(results.value.center)
   return [
     {title:'ChatGPT 授权与协议',action:'mcp',...client,ok:client.ok&&!!client.joint},
-    {title:'备份与恢复（按 WebDAV 判断）',action:'backup',ok:b.ok,note:[b.local,b.drill,b.remote,b.restore,b.offsite].join(' · ')},
+    {title:'备份与恢复（'+b.label+'）',action:'backup',ok:b.ok,note:[b.local,b.drill,b.remote,b.restore,b.offsite].join(' · ')},
     {title:'任务与订阅',action:'publications',...delivery},
   ] as const
 })
@@ -40,7 +42,7 @@ const acceptanceRows=computed(()=>{
     ['投递预检',preview?.success&&preview.strict?stamp(preview.at)+' · '+sessionTitle(preview.session)+(preview.test?' 测试稿':' 正式稿')+'严格预检通过':'暂无最近严格预检成功证据'],
     ['正式入库',slots&&Object.values(slots).some(s=>s?.mcp)?'有 MCP 入库记录，请逐时段核对日期':'未见正式 MCP 入库证据'],
     ['报告质量',!q?'待取得可解析报告':!assessed?'最新报告严格复核结果待确认':assessed.met?'当前版本通过模板复核，请另行核对原始证据':'最新稿未达模板门槛，请在数据治理中复检'],
-    ['微信送达',receipts.length?'近 7 天有 '+receipts.length+' 个时段最新版本已受理，请核对手机收件':'近 7 天未见最新版本的受理证据'],
+    ['微信送达',receipts.length?'近 '+windowDays.value+' 天有 '+receipts.length+' 个时段最新版本已受理，请核对手机收件':'近 '+windowDays.value+' 天未见最新版本的受理证据'],
     ['恢复演练','核对备份校验时间，使用独立环境验证恢复'],
   ]
 })
@@ -54,13 +56,13 @@ function go(action:Destination,year?:number){
   else emit('go',action)
 }
 let sequence=0
-watch(()=>[props.server,props.checking] as const,async ([server,checking])=>{
+watch(()=>[props.server,props.checking,windowDays.value] as const,async ([server,checking])=>{
   const n=++sequence
   busy.value=true
   if(checking)return
   if(!server){backup.value=access.value=oauth.value=undefined;results.value={};busy.value=false;return}
   const [center,catalog,review,b,c,a]=await Promise.all([
-    api<Probes['center']>('/publications?days=7&diagnostics=true').catch(()=>undefined),
+    api<Probes['center']>('/publications?days='+windowDays.value+'&diagnostics=true').catch(()=>undefined),
     api<Probes['catalog']>('/settings/mcp/catalog').catch(()=>undefined),
     api<Probes['review']>('/report-recheck?limit=1&summary=true').catch(()=>undefined),
     api<BackupState>('/backups/readiness').catch(()=>undefined),
@@ -74,6 +76,7 @@ onBeforeUnmount(()=>{sequence++})
 
 <template>
   <n-card size="small" class="panel acceptance">
+    <WindowPicker :disabled="busy"/>
     <div class="line">
       <strong>升级验收 · v{{web.version}}</strong>
       <span v-if="busy">正在核对本机服务…</span>
@@ -96,7 +99,7 @@ onBeforeUnmount(()=>{sequence++})
         </button>
       </div>
       <section v-if="operations.length" aria-label="业务可用性">
-        <div class="line"><strong>业务可用性 · 近 7 天</strong>
+        <div class="line"><strong>业务可用性 · 近 {{windowDays}} 天</strong>
           <n-button size="tiny" @click="go('calendar',2027)">核对 2027 日历</n-button>
           <n-button size="tiny" @click="go('publications')">核对投递</n-button>
           <n-button size="tiny" @click="emit('settings','notify')">核对微信订阅</n-button>
@@ -120,7 +123,7 @@ onBeforeUnmount(()=>{sequence++})
       <details :open="!home||nOK!==summary.checks.length">
         <summary>查看检查范围</summary>
         <div class="line"><span v-for="c in summary.checks" :key="c.title" :class="{issue:!c.ok}">{{c.title}} · {{c.ok?'通过':'待核对'}}</span></div>
-        <p class="muted small">核对版本、数据库迁移、完整工具目录与权限声明、服务端近 7 天共 21 个时段及最新一份复检摘要。客户端授权、外部定时任务、消息实际送达及异机恢复需另行验证。</p>
+        <p class="muted small">核对版本、数据库迁移、完整工具目录与权限声明、服务端近 {{windowDays}} 天共 {{windowDays*3}} 个时段及最新一份复检摘要。客户端授权、外部定时任务、消息实际送达及异机恢复需另行验证。</p>
       </details>
       <div v-if="home && summary.todo.length">
         <div class="line task">

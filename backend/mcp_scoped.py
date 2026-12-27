@@ -14,6 +14,7 @@ from .report_quality import mcp_exclusions
 from .quality_targets import Targets
 
 
+missing_parameters = ContextVar("missing_parameters", default=None)
 explicit_protocol = ContextVar("explicit_protocol", default=False)
 
 PUBLISH_DESCRIPTION = """Archive a report. First call dry_run=true (no save or notification).
@@ -164,11 +165,14 @@ class ScopedMCP(FastMCP):
                           "hint": "Send report, dry_run, require_clean and the following top-level targets: "
                                   + ", ".join(Targets.model_fields) + ". Refresh tools/list."}
             else:
-                token = explicit_protocol.set(not profile(arguments)["missing"])
+                missing = profile(arguments)["missing"]
+                omitted = missing_parameters.set(missing)
+                token = explicit_protocol.set(not missing)
                 try:
                     return await super().call_tool(name, arguments)
                 finally:
                     explicit_protocol.reset(token)
+                    missing_parameters.reset(omitted)
         else:
             result = await self.dispatch(identity, name, arguments)
         return types.CallToolResult(isError=not result["success"], structuredContent=result,

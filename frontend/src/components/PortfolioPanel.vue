@@ -69,6 +69,7 @@ onBeforeUnmount(()=>{sequence++;historySequence++;observer?.disconnect();chart?.
     <template #header-extra><n-button size="small" @click="emit('journal')">交易日志</n-button></template>
     <p class="muted">移动加权平均成本，基于已录入的交易记录。该账本不是证券账户，也不会修改 Dot 保存的历史快照。</p>
     <div class="ledger-tools"><label>统计截至 <input type="date" v-model="asOf" :max="today" @change="useVersion=false;load()"></label><n-button size="small" @click="selectToday">今天</n-button><n-button size="small" :disabled="!reportDate" @click="selectReport">所选日报日期</n-button><n-button size="small" :loading="busy" @click="load">刷新</n-button></div>
+    <p v-if="reportDate&&asOf!==reportDate" class="muted">当前统计截至 {{asOf}}，所选日报为 {{reportDate}}。下表只比较同日数据，点击“所选日报日期”核对归档持仓。</p>
     <n-alert v-if="error" type="error">{{error}}</n-alert>
     <template v-if="ledger">
       <n-alert v-if="!ledger.ledger_initialized" type="info" :show-icon="false">尚未建立该日期的本地账本，请先录入期初持仓或成交记录。未录入不代表空仓。

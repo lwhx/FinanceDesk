@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
 
+from .source_match import matches
 from .schemas import SH, valid_symbol
 
 
@@ -64,6 +65,8 @@ class RowEvidence:
         if len(allowed) != len(quality.get("source_ids", [])):
             allowed = set()
         self.allowed = allowed
+        self.section = section
+        self.sources = {s["id"]: s for s in payload.get("data_sources", []) if s["id"] in allowed}
         # A source with a mismatched data date is also ineligible for a
         # same-day quote. A wrong date must not hide a future timestamp.
         self.invalid_times = {s["id"] for s in payload.get("data_sources", [])
@@ -75,7 +78,15 @@ class RowEvidence:
                            if s["id"] in allowed and s.get("status") == "verified"} if section == "stock_daily" else set()
         self.valid_section_sources = bool(allowed) and allowed == self.verified_ids
 
+    def incompatible(self, row):
+        refs = row.get("source_ids", self.allowed)
+        return isinstance(refs, (list, set)) and any(
+            isinstance(k, str) and k in self.sources and not matches(self.section, row, self.sources[k])
+            for k in refs)
+
     def invalid_quote_refs(self, row):
+        if self.incompatible(row):
+            return True
         if "source_ids" not in row:
             return self.status != "verified" or not self.allowed or self.allowed != self.quote_refs
         refs = row["source_ids"]
@@ -112,6 +123,8 @@ class RowEvidence:
                     or not all(isinstance(ref, str) and ref in self.verified_ids for ref in refs)
                     or len(set(refs)) != len(refs)):
                 problems.append("unverified_source")
+        if not problems and self.incompatible(row):
+            problems.append("unverified_source")
         # A position may be confirmed before the close, but never after generation.
         eligible = self.timely_ids if close_ids is None else close_ids
         if not problems and not eligible.issuperset(row.get("source_ids", self.verified_ids)):

@@ -61,12 +61,15 @@ export function explicitSessions(input:string) {
 export type TaskSymbol = {market:string;code:string}
 export type TaskScope = {symbols:TaskSymbol[];start_date:string;end_date:string}
 export type SavedTask = TaskScope & {id:number;archived:boolean;created_at:string}
+export const exemptions={suspended:'已核实停牌',before_listing:'上市前',after_delisting:'退市后'}
+type Exemption=keyof typeof exemptions
 export const taskReasons = {
+  ...exemptions,
   calendar_missing:'日历未知', close_missing:'缺收盘价', ohlc_missing:'缺开高低',
   price_conflict:'价格冲突', volume_conflict:'成交量冲突',
 }
 type TaskReason = keyof typeof taskReasons
-type SymbolIssue = Exclude<TaskReason,'calendar_missing'>
+type SymbolIssue = Exclude<TaskReason,'calendar_missing'|Exemption>
 export type SymbolStatus = TaskSymbol & Record<SymbolIssue,string[]> & {sessions:number;complete:number;conflict_fields?:Record<string,string[]>}
 export type TaskProgress = Omit<SavedTask,'symbols'> & {
   symbols:SymbolStatus[]; total:number; complete:number; quotes_needed:number
@@ -98,7 +101,7 @@ export function taskStep(p:TaskProgress) {
   return p.next_step==='complete'&&p.total===p.complete ? '补全完成' : '待复核'
 }
 
-export type TaskIssue = {day:string;symbol:string;reasons:TaskReason[];fields?:string[]}
+export type TaskIssue = {day:string;symbol:string;reasons:TaskReason[];fields?:string[];evidence?:string}
 export function issueLabel(item:TaskIssue) {
   return item.reasons.map(r=>r==='price_conflict' && item.fields ? priceConflict(item.fields) : taskReasons[r]).join('、')
 }
@@ -203,11 +206,30 @@ export function monthCoverage(range:{start_date:string;end_date:string;missing:s
   }
   return [...byMonth.values()]
 }
+// Apply only explicit, sourced exclusions to missing prices in this view.
+export function classifyGaps(items:TaskIssue[],raw:string){
+  const records=new Map<string,{reason:Exemption;evidence:string}>()
+  const labels=Object.entries(exemptions)
+  const eligible=new Set(items.filter(i=>i.reasons.length===1&&i.reasons[0]==='close_missing').map(i=>i.symbol+'/'+i.day))
+  for(const line of raw.split(/\r?\n/).filter(s=>s.trim())){
+    const [symbol,day,kind,evidence,...extra]=line.split(/[,，]/).map(s=>s.trim())
+    const key=symbol+'/'+day
+    const reason=labels.find(([name,label])=>name===kind||label===kind||name==='suspended'&&kind==='停牌')?.[0] as Exemption|undefined
+    if(!reason||!eligible.has(key)||!evidence||evidence.length>150||records.has(key)||extra.length)
+      throw Error('每行须提供唯一的缺收盘价证券、日期、原因及依据。冲突和已有报价不能豁免。')
+    records.set(key,{reason,evidence})
+  }
+  return items.map(i=>{
+    const r=records.get(i.symbol+'/'+i.day)
+    return r?{...i,reasons:[r.reason],evidence:r.evidence}:i
+  })
+}
+
 export function gapBatches(items:TaskIssue[]){
   const calendar=new Set<string>(),review:TaskIssue[]=[],quotes=new Map<string,Set<string>>()
   for(const item of items){
     if(!item.symbol){calendar.add(item.day);continue}
-    if(item.reasons.some(r=>r.endsWith('_conflict'))){review.push(item);continue}
+    if(item.reasons.some(r=>r.endsWith('_conflict')||r in exemptions)){review.push(item);continue}
     if(!quotes.has(item.symbol))quotes.set(item.symbol,new Set())
     quotes.get(item.symbol)!.add(item.day)
   }
