@@ -13,6 +13,65 @@ const frame = ref<HTMLElement>(), toggle = ref<HTMLButtonElement>(), raw = ref<H
 const index = ref<HTMLElement>()
 const collapsed = ref(false), active = ref('')
 const preview = computed(() => original.value || view.value.raw)
+const percent=ref(0),resumeAt=ref(0)
+const marker=computed(()=>props.archive?'fd.reading.'+props.archive+'.'+props.source.length:'')
+const toolsEl=ref<HTMLElement>()
+function remember(fraction:number){
+  if(!marker.value)return
+  try{sessionStorage.setItem(marker.value,String(fraction))}catch{/* Reading still works without storage. */}
+}
+watch(marker,key=>{
+  percent.value=resumeAt.value=0
+  try{
+    const value=Number(key&&sessionStorage.getItem(key))
+    if(value>0&&value<=1)resumeAt.value=value
+  }catch{/* Storage can be blocked. */}
+},{immediate:true})
+function topOffset(){
+  return full.value?0:document.querySelector('.toolbar')?.getBoundingClientRect().height??0
+}
+function geometry(){
+  const article=frame.value?.querySelector('article')
+  if(!article||!toolsEl.value)return
+  const r=article.getBoundingClientRect(),top=topOffset()+toolsEl.value.offsetHeight
+  const height=full.value?frame.value!.clientHeight:window.innerHeight
+  return {r,top,height,span:Math.max(1,r.height-height+top)}
+}
+function restorePosition(fraction:number){
+  const geo=geometry()
+  if(!geo)return
+  const host=full.value?frame.value:window
+  host?.scrollBy({top:geo.r.top-geo.top+geo.span*fraction})
+}
+watch([frame,preview,view],([el,raw],_,cleanup)=>{
+  if(!el||raw)return
+  const host=full.value?el:window
+  let schedule=0
+  function update(){
+    schedule=0
+    const geo=geometry()
+    if(!geo||!el)return
+    const {r,top,height,span}=geo
+    const offset=topOffset()
+    el.style.setProperty('--reader-top',offset+'px')
+    el.style.setProperty('--reader-gap',(top+10)+'px')
+    const fraction=Math.max(0,Math.min(1,(top-r.top)/span))
+    percent.value=Math.round(100*fraction)
+    if(r.top<top-10&&r.bottom>top&&r.height>height-top){
+      remember(fraction)
+      if(fraction>0&&r.bottom<=height)resumeAt.value=0
+    }
+  }
+  const track=()=>{if(!schedule)schedule=requestAnimationFrame(update)}
+  const observer=new ResizeObserver(track)
+  if(toolsEl.value)observer.observe(toolsEl.value)
+  const bar=document.querySelector('.toolbar')
+  if(bar)observer.observe(bar)
+  host.addEventListener('scroll',track,{passive:true})
+  window.addEventListener('resize',track)
+  track()
+  cleanup(()=>{observer.disconnect();cancelAnimationFrame(schedule);host.removeEventListener('scroll',track);window.removeEventListener('resize',track)})
+},{flush:'post'})
 let overflow = ''
 let generation = 0
 let selected: { element: HTMLElement; top: number } | undefined
@@ -40,7 +99,8 @@ function reveal(){
   const rect=hit.getBoundingClientRect()
   const host=full.value?frame.value:window
   if(!host)return
-  const middle=host instanceof HTMLElement?host.getBoundingClientRect().top+host.clientHeight/2:window.innerHeight/2
+  const bottom=host instanceof HTMLElement?host.clientHeight:window.innerHeight
+  const middle=(bottom+(geometry()?.top??0))/2
   host.scrollBy({top:rect.top+rect.height/2-middle})
 }
 function search(step=1){
@@ -180,7 +240,11 @@ function download() {
 <template>
   <component :is="full ? 'dialog' : 'div'" ref="frame" class="research-reader"
     :aria-label="view.title" @close="close()" @keydown.esc="close()">
-    <div class="reader-tools">
+    <div ref="toolsEl" class="reader-tools">
+      <template v-if="!preview">
+        <span class="small">进度 {{percent}}%</span>
+        <button type="button" v-if="resumeAt" @click="restorePosition(resumeAt);resumeAt=0">续读 {{Math.round(100*resumeAt)}}%</button>
+      </template>
       <span class="reader-meta">{{ archive || title }}</span>
       <button v-if="!preview && view.chapters.length" type="button" class="reader-fold"
         :aria-controls="prefix + '-index'" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
@@ -228,14 +292,15 @@ function download() {
 dialog.research-reader{position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;border:0;margin:0;padding:0 clamp(12px,4vw,64px) 50px;overflow:auto;overscroll-behavior:contain}
 .reader-tools,.reader-layout{max-width:1140px;margin:auto}
 .reader-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 0;background:var(--panel);border-block:1px solid var(--border)}
-dialog .reader-tools{position:sticky;top:0;z-index:2}
+.reader-tools{position:sticky;top:var(--reader-top,58px);z-index:5;max-height:40dvh;overflow:auto}
+dialog .reader-tools{top:0;z-index:2}
 .reader-meta{color:var(--muted);margin-right:auto;font-size:13px}
 .research-reader :is(button,select,textarea){border:1px solid var(--border);border-radius:6px;padding:6px 10px;background:var(--panel);color:var(--text)}
 .research-reader button:hover,.research-reader .reader-expand{color:var(--accent);border-color:var(--accent)}
 .reader-note{flex-basis:100%;color:var(--accent)}
 .reader-layout{margin-block:24px;display:grid;gap:32px;justify-content:center;grid-template-columns:minmax(0,860px)}
 .reader-layout.with-index{grid-template-columns:minmax(150px,21%) minmax(0,860px)}
-.reader-index{position:sticky;top:108px;align-self:start;max-height:calc(100vh - 145px);overflow:auto;padding-right:14px;border-right:1px solid var(--border)}
+.reader-index{position:sticky;top:var(--reader-gap,108px);align-self:start;max-height:calc(100vh - var(--reader-gap,108px) - 22px);overflow:auto;padding-right:14px;border-right:1px solid var(--border)}
 .reader-index strong{display:block;padding:4px 9px 10px;color:var(--muted);font-size:13px}
 .reader-index button{display:block;border:0;width:100%;text-align:left;line-height:1.55;margin-bottom:4px}
 .reader-index button:hover{background:var(--bg)}
@@ -243,7 +308,7 @@ dialog .reader-tools{position:sticky;top:0;z-index:2}
 .reader-index button.sub{padding-left:24px;font-size:13px}
 .reader-jump{display:none}
 .reader-layout article{min-width:0;font-size:16px;line-height:1.9;letter-spacing:.01em}
-.reader-layout :is(h1,h2,h3,h4,h5,h6){margin:0 0 .65em;line-height:1.5;text-wrap:pretty;scroll-margin-top:120px}
+.reader-layout :is(h1,h2,h3,h4,h5,h6){margin:0 0 .65em;line-height:1.5;text-wrap:pretty;scroll-margin-top:var(--reader-gap,120px)}
 .reader-layout h1{font-size:clamp(21px,2vw,28px);letter-spacing:.015em}
 .reader-layout h2{font-size:20px}
 .reader-layout h3{font-size:18px}
@@ -279,6 +344,6 @@ dialog .reader-tools{position:sticky;top:0;z-index:2}
   .reader-tools button{min-height:40px;flex:auto;padding:6px;font-size:13px}
   .reader-layout article{font-size:15px}
   .reader-chapter:is(.positions,.risk){padding:12px}
-  .reader-layout :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:190px}
+  .reader-layout :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:var(--reader-gap,190px)}
 }
 </style>

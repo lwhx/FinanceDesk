@@ -36,7 +36,7 @@ class ToolUsage:
         self._recent = OrderedDict()
         self._lock = Lock()
 
-    def observe(self, engine, identity, name, success, *, publication=None, preview=False):
+    def observe(self, engine, identity, name, success, *, publication=None, preview=False, listing=None):
         actor = identity.get("actor", "")
         if not ACTOR.fullmatch(actor) or (name != "tools/list" and name not in REQUIRES):
             return
@@ -44,6 +44,12 @@ class ToolUsage:
         key = "discovery" if name == "tools/list" else "call"
         item = dict(time=int(time.time()), tool=name, ok=bool(success), scopes=scopes,
                     count=sum(permitted(n, scopes) for n in REQUIRES), preview=preview)
+        if listing is not None:
+            # Count only recognized tools actually returned to this connection.
+            visible = {t["name"] for t in listing if isinstance(t, dict) and isinstance(t.get("name"), str)
+                       and t["name"] in REQUIRES and permitted(t["name"], scopes)}
+            item["expected"] = item["count"]
+            item["count"] = len(visible)
         if publication is not None:
             item.update(publication)
         with self._lock:
@@ -72,7 +78,7 @@ class ToolUsage:
             result = reply.get("result") or {}
             if req["method"] == "tools/list":
                 if isinstance(result.get("tools"), list):
-                    self.observe(engine, identity, "tools/list", True)
+                    self.observe(engine, identity, "tools/list", True, listing=result["tools"])
                 return
             params = req["params"]
             name, args = params["name"], params.get("arguments") or {}

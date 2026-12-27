@@ -8,7 +8,7 @@ from .db import calendar, market_daily
 from .period_reports import (
     TURNOVER_FIELDS, aggregate_problems, amount, daily_flow, invalid_amount_unit, sentiment_counts, turnover_value,
 )
-from .report_values import (PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, dragon_issues,
+from .report_values import (aware_timestamp, PERCENT_FIELDS, UNIT_FIELDS, RowEvidence, dragon_issues,
                             identifier, market_scope, percent, series_readings)
 from .portfolio import closes, archive_quantities, share_count
 from .schemas import SECTION_NAMES
@@ -202,6 +202,42 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
         if index is not None:
             explain(section, index, reason)
 
+    if strict:
+        # Explicit evidence on a row must not contradict a verified module.
+        # Preserve the existing inheritance rules for legacy aggregate sources.
+        late_sections = []
+        sources = {s["id"]: s for s in payload["data_sources"]}
+        generated = aware_timestamp(payload.get("generated_at"))
+        unusable = {key for key, src in sources.items() if not all(
+            substantive(src.get(k)) for k in ("provider", "tool", "id"))}
+        late = {key for key, src in sources.items() if not generated
+                or not (at := aware_timestamp(src.get("acquired_at"))) or at > generated}
+        for section, metadata in quality.items():
+            allowed = set(metadata.get("source_ids", ()))
+            if allowed & unusable:
+                flag(section, None, "placeholder_source")
+            if metadata["status"] == "verified" and allowed & late:
+                # Keep detailed time exclusions on affected quote rows. A single
+                # source may also be cited by several aggregate sections.
+                late_sections.append(section)
+            rows = payload[section] if isinstance(payload[section], list) else [payload[section]]
+            for i, row in enumerate(rows):
+                if row.get("verification_status") == "verified" or metadata["status"] == "verified":
+                    refs = row.get("source_ids", metadata.get("source_ids") if metadata["status"] == "verified" else None)
+                    if (not isinstance(refs, list) or not refs or len(refs) > len(allowed)
+                            or any(not isinstance(k, str) or k not in allowed or k in unusable
+                                   or sources[k]["status"] != "verified" for k in refs)
+                            or len(set(refs)) != len(refs)):
+                        flag(section, i, "unverified_source")
+                    elif metadata["status"] != "verified" and late.intersection(refs):
+                        flag(section, i, "invalid_source_time")
+                    if "verification_status" in row and row["verification_status"] != "verified":
+                        flag(section, i, "unverified")
+                if section in ("stock_daily", "portfolio_snapshot") and any(
+                        row.get(k) is not None for k in ("open", "high", "low", "close")):
+                    if row.get("price_basis") != "unadjusted":
+                        flag(section, i, "invalid_basis")
+
     for index, reason in dragon_issues(payload, day, saved_at=saved_at):
         flag("dragon_tiger_list", index, reason)
     snapshot = payload["portfolio_snapshot"]
@@ -312,6 +348,9 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
                 if rows:
                     for index in range(len(rows) if isinstance(rows, list) else 1):
                         explain(section, index, reason)
+    if strict and not any(key.endswith(".invalid_source_time") for key in problems):
+        for section in late_sections:
+            flag(section, None, "invalid_source_time")
     goals = coverage_targets(payload, modules, targets or Targets(), stats=stats, session=session, strict=strict)
     if strict and goals["verified_empty"] and not goals["verified"]["usable"]:
         problems.append("data_quality.only_empty_verified")
@@ -319,7 +358,7 @@ def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, st
             "preflight": preflight(stats, goals), "targets": goals,
             "modules": modules, "counts": dict(Counter(modules.values())),
             "statistics": stats, "rows": details, "warnings": problems,
-            "exclusions": [exclusion(payload, section, reason, field, indices)
+            "exclusions": [exclusion(payload, section, reason, field, list(dict.fromkeys(indices)))
                            for (section, reason, field), indices in excluded.items()]}
 
 

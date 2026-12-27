@@ -9,7 +9,7 @@ import { publicationFailures, gapBreakdown, publicationChecks, publicationLabels
 
 export type Probes = {
   center?:PublicationData
-  catalog?:{version:string; tools:McpTool[]; publication_schema?:PublicationSchema}
+  catalog?:{last_preview?:{success:boolean;strict:boolean;at:number;session:string;test:boolean};version:string; tools:McpTool[]; publication_schema?:PublicationSchema}
   review?:{items:Review[];more:boolean}
 }
 export type Destination = 'publications'|'monitor'|'governance'|'test'|'mcp'|'backup'|'calendar'

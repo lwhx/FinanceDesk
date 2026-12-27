@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import {pushAdvice} from '../readiness'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { NCard, NInput, NButton, NAlert, NTag } from 'naive-ui'
 import { api, apiPut, ApiError } from '../api'
 import { type MonitorStatus, channelLabels, stateLabels, errorLabel, stamp, noticeType, testBlock, pendingLabel, reportRoute, reportReadiness } from '../monitor'
@@ -68,6 +69,25 @@ const tgChatId = ref('')
 const clearTelegram = ref(false)
 
 const monitorData = ref<NotificationStatus | null>(null)
+const previewSession=ref<typeof sessions[number]['id']>('post_market')
+const example=ref<{sample:boolean;title?:string;body?:string;version?:number}>()
+const simulating=ref(false),simulationFailed=ref(false)
+let simulation=0
+watch([previewSession,()=>form.value.report_excerpt],()=>{
+  simulation++;example.value=undefined;simulating.value=false;simulationFailed.value=false
+},{flush:'sync'})
+const advice=computed(()=>pushAdvice(previewSession.value,form.value,
+  !clearServerchan.value&&(form.value.serverchan_configured||!!sendkey.value.trim()),
+  example.value?.version??1,monitorData.value?.channels.serverchan?.attempts_today,monitorData.value?.worker_running))
+async function simulate(){
+  const seq=++simulation
+  simulating.value=true;simulationFailed.value=false;example.value=undefined
+  try{
+    const result=await api<NonNullable<typeof example.value>>('/settings/notifications/report-preview?session='+previewSession.value+'&excerpt='+form.value.report_excerpt)
+    if(seq===simulation)example.value=result
+  }catch{if(seq===simulation)simulationFailed.value=true}
+  finally{if(seq===simulation)simulating.value=false}
+}
 const reports = computed(()=>sessions.map(session=>({
   ...session, delivery:monitorData.value?.report_diagnostics?.[session.id],
 })))
@@ -332,6 +352,21 @@ onBeforeUnmount(() => {disposed=true;sequence++;clearTimeout(pollTimer)})
       </div>
 
       <section class="subscriptions">
+        <details>
+          <summary>Server酱 日报模拟预览 · 不发送、不扣额度</summary>
+          <label>选择时段 <select v-model="previewSession">
+            <option v-for="s in sessions" :key="s.id" :value="s.id">{{s.title}}</option>
+          </select></label>
+          <n-button size="small" :loading="simulating" @click="simulate">模拟最近正式稿</n-button>
+          <p>按当前表单估算 · {{advice}}。未保存的设置不会生效，模拟不验证密钥，不会补发旧版。</p>
+          <p v-if="simulationFailed" role="alert">无法读取正式稿，请重试。</p>
+          <p v-else-if="example&&!example.sample">该时段暂无正式稿，尚无可预览内容。</p>
+          <template v-else-if="example?.sample">
+            <p>标题 · {{example.title}}</p>
+            <pre>{{example.body}}</pre>
+            <p class="muted small">正文只展示符合推送条件的字段，是否包含市场结论取决于下方选择和原始核实状态。</p>
+          </template>
+        </details>
         <strong>报告发布通知 · 仅 Server酱</strong>
         <ol class="small">
           <li>启用外发并保存 SendKey · {{monitorData?.channels.serverchan?.state==='configured'?'已配置':'请检查通道状态'}}</li>

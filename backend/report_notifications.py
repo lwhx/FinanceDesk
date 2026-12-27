@@ -135,12 +135,33 @@ def render_report(engine, message, settings):
         opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == day))
     if not record:
         raise NotificationError("report_unavailable")
+    return _format_report(record, opened, ref, json.loads(message), settings.report_excerpt)
+
+
+def preview_latest(engine, session, origin, excerpt):
+    """Read-only simulation on a pinned, formal version. Never queue or dispatch."""
+    with engine.connect() as conn:
+        conn.exec_driver_sql("BEGIN")
+        r, v = formal_reports.c, formal_versions.c
+        record = conn.execute(select(v.trade_date, v.version, v.payload, v.saved_at).select_from(
+            formal_reports.join(formal_versions, and_(r.trade_date == v.trade_date, r.report_type == v.report_type,
+                                                     r.latest_version == v.version))).where(
+            r.report_type == storage_key(session)).order_by(v.trade_date.desc()).limit(1)).first()
+        if not record:
+            return {"sample": False}
+        opened = conn.scalar(select(calendar.c.is_open).where(calendar.c.trade_date == record.trade_date))
+    ref = dict(trade_date=record.trade_date, report_type=session, version=record.version)
+    title, body = _format_report(record, opened, ref, {"origin": origin, "excerpt": excerpt}, excerpt)
+    return dict(sample=True, title=title, body=body, **ref)
+
+
+def _format_report(record, opened, ref, data, allow_excerpt):
+    session, day, version = ref["report_type"], ref["trade_date"], ref["version"]
     payload = json.loads(record.payload)
     title = f"{day} {SESSION_NAMES[session]} V{version} 已" + ("更新" if version > 1 else "发布")
     lines = [title]
-    data = json.loads(message)
     summary = payload["market_summary"].get("conclusion")
-    if (settings.report_excerpt and data.get("excerpt") is True and isinstance(summary, str)
+    if (allow_excerpt and data.get("excerpt") is True and isinstance(summary, str)
             and payload["data_quality"]["market_summary"]["status"] == "verified"):
         # Never turn report-supplied markup or URLs into actions in a push client.
         excerpt = " ".join(summary.split())

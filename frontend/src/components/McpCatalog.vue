@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { NCard, NAlert, NButton } from 'naive-ui'
 import { diagnoseSchema } from '../clientSchema'
 import { stamp } from '../time'
@@ -8,7 +8,7 @@ import { api } from '../api'
 import { catalogIssues, publicationIssues, compareParameters, comparePublication, type PublicationSchema, validTools, scopeLabel, type McpTool } from '../mcpScopes'
 type Preview={at:number;actor:string;strict:boolean;session:string;test:boolean;success:boolean;code?:string}
 import ToolActivity from './ToolActivity.vue'
-import type {Usage} from '../accessCheck'
+import {protocolHint,type Usage} from '../accessCheck'
 type Catalog={reminders?:{monitor:boolean;subscribed:boolean};usage?:Record<string,Usage>;last_preview?:Preview;tools:McpTool[];version:string;publication_schema?:PublicationSchema}
 const emit=defineEmits<{catalog:[tools:McpTool[]]}>()
 const props=defineProps<{tokens:{id:number;name:string;status:string;expired?:boolean;scopes:string[]}[]}>()
@@ -42,6 +42,8 @@ async function load(){
   catch{failed.value=true;catalog.value=undefined}
   finally{busy.value=false;emit('catalog',catalog.value?.tools??[])}
 }
+watch(selection,clearInput)
+watch(active,items=>{if(selection.value&&!items.some(t=>t.id===selection.value))selection.value=0})
 onMounted(load)
 </script>
 <template>
@@ -71,6 +73,12 @@ onMounted(load)
       <p v-if="!publish">当前选择不含日报投递权限，请核对所选令牌。</p>
       <p v-else-if="!issues.length">已核对 {{schema?.fields.length}} 个报告子字段、嵌套类型和必填标记。投递接口支持 dry_run 与 require_clean。先用 dry_run=true 预检，查看质量提示。严格模式遇到警告或排除项将阻止归档。min_completeness、min_verified 分别设置最低完整度与核实率，min_indices、min_sectors、min_closes 分别设置指数、板块、收盘价最低逐行可用率（整数百分比，0 关闭），预检和提交时须带上相同参数。</p>
       <p class="muted">此处只检查本站已注册工具与权限，无法读取客户端缓存。若客户端缺少参数，请刷新工具列表。若缺少工具，请对照实际授权范围，调整 OAuth 权限后需重新授权。</p>
+      <n-alert v-if="publish" :type="clientIssues.length||issues.length?'warning':'info'" :show-icon="false">
+        <strong>投递协议综合诊断</strong>
+        <p>站点目录{{issues.length?'待核对':'正常'}} · {{selection?'选中令牌可投递':'请单独核对授权'}} · 客户端定义{{!clientSchema.trim()?'待提供':clientIssues.length?'存在差异':'与本站一致'}}</p>
+        <p v-if="selection">{{protocolHint(catalog?.usage?.['bearer:'+selection])}}</p>
+        <span>先核对权限，再刷新客户端目录、粘贴最新定义并执行严格预检。此处不会触发实际投递。</span>
+      </n-alert>
       <details v-if="publish">
         <summary>对比客户端 publish_daily_report 投递参数</summary>
         <p>可粘贴客户端工具定义核对完整结构，也可在下方逐项核对名称。所有对比只在当前页面运行。请勿粘贴密钥、令牌或报告内容。</p>

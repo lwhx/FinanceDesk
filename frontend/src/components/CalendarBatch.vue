@@ -3,7 +3,7 @@ import { ref, watch, onMounted, computed } from 'vue'
 import { NAlert, NButton } from 'naive-ui'
 import { api } from '../api'
 import { beijingToday } from '../portfolio'
-import { explicitSessions } from '../marketRepair'
+import { calendarDraft, explicitSessions } from '../marketRepair'
 type Range = {start_date:string; end_date:string; missing:string[]}
 type Summary = {calendar_added:number;calendar_conflicts:string[];confirmation:string}
 type Batch = {provider:string;tool:string;status:'verified';acquired_at:string;sessions:ReturnType<typeof explicitSessions>}
@@ -11,8 +11,23 @@ const emit = defineEmits<{changed:[]}>()
 const rangeError=ref(false)
 const listing=ref<Range>(), error=ref(''), notice=ref(''),busy=ref(false)
 const source=ref(''), acquired=ref(''), text=ref(''), verified=ref(false)
+const mcp=ref(''),imported=ref<ReturnType<typeof calendarDraft>>()
+const tool=ref('web-calendar')
+const prompt=computed(()=>listing.value?'请查询 '+listing.value.start_date+' 至 '+listing.value.end_date+
+  ' 的 A 股开休市日历。只依据可追溯的交易所公告或已核实的行情 MCP 结果，返回 sync_trading_calendar 预检参数 JSON。提供 provider、tool、带时区的 acquired_at、status="verified"、dry_run=true、sessions 数组。每行明确提供 trade_date 与布尔 is_open，未知日期跳过，不能将未返回的日期推断为休市。若来源只给交易日，仅列出明确开市的日期。不要执行写入。':'')
+function importDraft(){
+  if(!listing.value||busy.value)return
+  error.value='';notice.value='';preview.value=undefined;verified.value=false
+  try{
+    const draft=calendarDraft(mcp.value,listing.value.start_date,listing.value.end_date)
+    text.value=draft.text;source.value=draft.provider;acquired.value=draft.local;tool.value=draft.tool
+    imported.value=draft;mcp.value=''
+    notice.value='已填入来源与日期，请在下方逐日核对，确认来源后再预览。尚未写入日历。'
+  }catch(e){error.value=e instanceof Error?e.message:'日历参数无效'}
+}
 const preview=ref<{batch:Batch;result:Summary}>()
-watch([source,acquired,text,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
+watch(mcp,()=>{preview.value=undefined;verified.value=false},{flush:'sync'})
+watch([source,acquired,text,tool,verified],()=>{preview.value=undefined;notice.value='';error.value=''}, {flush:'sync'})
 const currentYear=Number(beijingToday().slice(0,4))
 const year=ref(0)
 const outstanding=computed(()=>{
@@ -20,7 +35,7 @@ const outstanding=computed(()=>{
   const provided=new Set(preview.value.batch.sessions.map(s=>s.trade_date))
   return listing.value.missing.filter(day=>!provided.has(day))
 })
-watch([source,acquired,text],()=>{verified.value=false},{flush:'sync'})
+watch([source,acquired,text,tool],()=>{verified.value=false;imported.value=undefined},{flush:'sync'})
 const months=computed(()=>Array.from(new Set(listing.value?.missing.map(d=>d.slice(0,7)))))
 function template(month=''){
   if(!listing.value)return
@@ -41,6 +56,7 @@ async function readFile(event:Event){
   text.value=''
   try{
     if(file.size>48000)throw Error('文件过大，请分批处理。')
+    tool.value="web-calendar"
     const raw=(await file.text()).trim()
     explicitSessions(raw)
     text.value=raw
@@ -77,8 +93,11 @@ async function submit(save:boolean) {
       await refresh()
     }else{
       if(!source.value.trim()||!acquired.value)throw new Error('请填写来源和采集时间。')
-      const batch:Batch={provider:source.value.trim(),tool:'web-calendar',status:'verified',
-        acquired_at:acquired.value+':00+08:00',sessions:explicitSessions(text.value)}
+      if(!tool.value.trim())throw new Error('请填写来源工具。')
+      const batch:Batch={provider:source.value.trim(),tool:tool.value.trim(),status:'verified',
+        acquired_at:imported.value?.acquired_at??(acquired.value+(acquired.value.length===16?':00':'')+'+08:00'),sessions:explicitSessions(text.value)}
+      if(imported.value&&(!listing.value||batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
+        throw Error('已切换查询范围，请重新导入日历。')
       if(year.value===-1 && (!listing.value || batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
         throw Error('跨年批次只接受今年和明年，请核对日期范围。')
       if(year.value>0&&batch.sessions.some(s=>!s.trade_date.startsWith(year.value+'-')))
@@ -120,15 +139,24 @@ onMounted(refresh)
       <summary>批量补入开休市日期</summary>
       <p>每行填写日期及开市或休市，支持粘贴表格的两列。未列出的日期保持原状，每次最多 732 天。</p>
       <fieldset :disabled="busy">
+        <details>
+          <summary>MCP 日历补全向导 · 获取、核对、确认</summary>
+          <p>先选范围，例如上方「核对 2027 全年」。复制请求给可读取日历的 MCP 客户端，再粘贴返回的预检参数。请勿粘贴令牌。</p>
+          <textarea :value="prompt" readonly aria-label="MCP 日历查询请求" rows="4"/>
+          <textarea v-model="mcp" maxlength="131072" aria-label="日历预检参数 JSON" rows="4"/>
+          <p v-if="mcp.trim()">请先解析或清空 JSON，再预览下方清单。</p>
+          <n-button size="small" :disabled="!listing||!mcp.trim()||busy" @click="importDraft">解析到下方清单</n-button>
+        </details>
         <div class="table-tools">
+          <label>来源工具 <input v-model="tool" maxlength="120"></label>
           <label>日历来源 <input v-model="source" maxlength="120" placeholder="例如交易所公告编号"></label>
-          <label>采集时间（北京） <input v-model="acquired" type="datetime-local"></label>
+          <label>采集时间（北京） <input v-model="acquired" type="datetime-local" step="1"></label>
         </div>
         <label>导入两列 CSV（无表头，第二列填开市或休市）<input type="file" accept=".csv,.txt" @change="readFile"></label>
         <textarea v-model="text" aria-label="开休市日期清单" rows="5" maxlength="24000" placeholder="2026-01-05 开市&#10;2026-01-10 休市"></textarea>
         <label><input type="checkbox" v-model="verified"> 我已核实上述日期和开休市状态</label>
       </fieldset>
-      <n-button size="small" :disabled="!verified||busy" @click="submit(false)">预览日历变更</n-button>
+      <n-button size="small" :disabled="!!mcp.trim()||!verified||busy" @click="submit(false)">预览日历变更</n-button>
       <div v-if="preview">
         <p>提交清单 · 开市 {{preview.batch.sessions.filter(s=>s.is_open).length}} 天 · 休市 {{preview.batch.sessions.filter(s=>!s.is_open).length}} 天 · 已有相同记录 {{preview.batch.sessions.length-preview.result.calendar_added-preview.result.calendar_conflicts.length}} 天</p>
         <p v-if="listing">当前范围仍有 {{outstanding.length}} 天未覆盖，空缺继续保持未知。</p>

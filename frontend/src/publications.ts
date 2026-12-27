@@ -505,5 +505,13 @@ export function deliveryPath(data:PublicationData,id:MarketSession){
     !receipt?'仅归档，如需微信日报请订阅':
     data.serverchan_state!=='configured'?'检查 Server酱 通道':
     data.attempts_today>=data.daily_limit?'已达今日推送上限':'核对最新报告回执'
-  return {source,next,active,receipt,check}
+  const configured=data.plans_revision!=='initial'
+  const task=evidence?.running?'站内任务执行中':evidence?.appointment_at?'已有站内预约':
+    evidence?.mcp?'有 MCP 入库记录':!evidence?'任务状态待查':'未见站内预约或 MCP 入库'
+  const mode=!active?(check||receipt?'计划外仍检查或订阅':plan.enabled?'尚未开始':
+    configured?'仅聊天或不归档':'未明确配置'):!configured&&!evidence?.mcp&&!evidence?.running&&!evidence?.appointment_at?
+    '待确认交付方式':receipt?'归档并订阅微信':'仅归档'
+  const archived=data.rows.filter(r=>r.report_type===id&&r.version).sort((a,b)=>b.trade_date.localeCompare(a.trade_date))[0]
+  const last=archived?archived.trade_date+' V'+archived.version+' · '+(deliveryLabels[archived.delivery?.status??'unknown']??'待核对'):'所选期间暂无正式归档'
+  return {source,next,active,receipt,check,mode,task,last}
 }
