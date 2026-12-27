@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { stamp } from '../time'
-import { scopeLabel, type McpTool } from '../mcpScopes'
+import TokenEditor from './TokenEditor.vue'
+import { expiryHint, scopeLabel, type McpTool } from '../mcpScopes'
 import { fieldValue } from '../sections'
 import McpCatalog from './McpCatalog.vue'
 import McpScopePicker from './McpScopePicker.vue'
@@ -16,6 +17,7 @@ interface McpConfig {
   public_url: string
 }
 interface TokenMeta {
+  revision:string
   scopes: string[]
   id: number
   legacy_id?: string | null
@@ -43,6 +45,22 @@ interface PublishLog {
 
 const config = ref<McpConfig>({ enabled: true, public_url: '' })
 const tokens = ref<TokenMeta[]>([])
+const selected=ref<TokenMeta>()
+const more=ref(false),loadingMore=ref(false)
+let generation=0
+async function older(){
+  if(loadingMore.value)return
+  const id=generation
+  loadingMore.value=true
+  try{
+    const page=await api<TokenMeta[]>('/settings/mcp/tokens?offset='+tokens.value.length)
+    if(id!==generation)return
+    const ids=new Set(tokens.value.map(t=>t.id))
+    tokens.value.push(...page.filter(t=>!ids.has(t.id)))
+    more.value=page.length===100
+  }catch{error.value='无法读取更早的令牌，请刷新。'}
+  finally{loadingMore.value=false}
+}
 const tools = ref<McpTool[]>([])
 const logs = ref<PublishLog[]>([])
 const scopes = ref(['reports.write'])
@@ -58,10 +76,12 @@ const revokingId = ref<number | null>(null)
 const error = ref('')
 const notice = ref('')
 const errorLabels: Record<string, string> = {
+  stale_token:'令牌已被修改，请关闭编辑并刷新后重试。',
+  token_not_editable:'该令牌无法编辑，已吊销的令牌不能恢复。',
   invalid_public_url: '访问地址必须为合法的 http:// 或 https:// URL',
   invalid_scope: '请选择有效权限，同步持仓需同时允许读取持仓',
   invalid_token_name: '令牌名称不能为空且不超过 100 个字符',
-  invalid_token_expiry: '有效期须为 1–3650 之间的整数天数，或留空表示永不过期',
+  invalid_token_expiry: '请选择未来 3650 天以内的到期时间，或选择永不过期。恢复已过期令牌需更新有效期。',
   invalid_current_password: '管理员当前密码不正确',
   too_many_attempts: '验证失败次数过多，请稍后再试',
   token_not_found: '目标令牌不存在',
@@ -74,6 +94,8 @@ function fmtErr(e: unknown, fallback: string) {
 }
 
 async function load() {
+  const id=++generation
+  selected.value=undefined
   error.value = ''
   try {
     const [cfg, toks, allLogs] = await Promise.all([
@@ -81,6 +103,8 @@ async function load() {
       api<TokenMeta[]>('/settings/mcp/tokens'),
       api<PublishLog[]>('/publish-logs?limit=50'),
     ])
+    if(id!==generation)return
+    more.value=toks.length===100
     config.value = cfg
     tokens.value = toks
     logs.value = allLogs.filter(x => x.source === 'mcp')
@@ -238,7 +262,7 @@ onMounted(() => void load())
   <OAuthSettings :enabled="config.enabled" :tools="tools" />
 
   <n-card title="MCP 访问令牌（Bearer Token）" class="panel">
-    <p class="muted">令牌时间按 {{ timezone }} 显示。只为新令牌选择需要的权限。已有令牌保持原权限，调整时请新建令牌并在客户端切换后吊销旧令牌。</p>
+    <p class="muted">令牌时间按 {{ timezone }} 显示。在下方选择「管理」可直接调整权限、有效期或暂停令牌，原密钥保持不变。已过期可重新设置有效期，吊销不可恢复。监控规则可开启到期提醒。</p>
     <McpScopePicker v-model="scopes" />
     <form class="create-grid" @submit.prevent="createNewToken">
       <n-input v-model:value="newTokenName" size="small" placeholder="令牌名称，如：Dot 每日自动投递" />
@@ -246,6 +270,8 @@ onMounted(() => void load())
       <n-input type="password" v-model:value="currentPassword" size="small" show-password-on="click" :input-props="{autocomplete:'current-password'}" placeholder="管理员当前密码（二次确认）" />
       <n-button type="primary" size="small" attr-type="submit" :loading="creating" :disabled="!scopes.length">创建新令牌</n-button>
     </form>
+    <TokenEditor v-if="selected" :key="selected.id" :token="selected" :timezone="timezone" :errors="errorLabels"
+      @close="selected=undefined" @saved="notice='已保存，原令牌从下次请求起使用新设置。';load()"/>
     <div v-if="tokens.length" class="table-scroll">
       <table>
         <thead>
@@ -257,14 +283,15 @@ onMounted(() => void load())
             <td><code>{{ t.token_prefix }}...</code></td>
             <td>
               <n-tag size="small" :type="t.status === 'active' && !t.expired ? 'success' : t.expired ? 'warning' : 'default'">
-                {{ t.status !== 'active' ? '已吊销' : t.expired ? '已过期' : '有效' }}
+                {{ t.status === 'paused' ? '已暂停' : t.status === 'revoked' ? '已吊销' : t.expired ? '已过期' : '有效' }}
               </n-tag>
             </td>
             <td>{{ fmtTime(t.created_at) }}</td>
-            <td>{{ t.expires_at ? fmtTime(t.expires_at) : '永不过期' }}</td>
+            <td>{{ t.expires_at ? fmtTime(t.expires_at) : '永不过期' }}<div v-if="t.expires_at&&t.status!=='revoked'">{{expiryHint(t.expires_at)}}</div></td>
             <td>{{ fmtTime(t.last_used_at) }}</td>
             <td>
-              <n-button v-if="t.status === 'active'" size="tiny" type="error" :loading="revokingId === t.id" @click="revoke(t.id, t.name)">吊销</n-button>
+              <n-button size="tiny" @click="selected=t">{{t.status==='revoked'?'记录':'管理'}}</n-button>
+              <n-button v-if="t.status !== 'revoked'" size="tiny" type="error" :loading="revokingId === t.id" @click="revoke(t.id, t.name)">吊销</n-button>
               <span v-else class="muted small">{{ fmtTime(t.revoked_at) }}</span>
             </td>
           </tr>
@@ -272,6 +299,7 @@ onMounted(() => void load())
       </table>
     </div>
     <div v-else class="empty">尚未创建 MCP 令牌</div>
+    <n-button v-if="more" :loading="loadingMore" size="small" @click="older">加载更早的令牌</n-button>
   </n-card>
 
   <n-card title="最近 MCP 投递日志" class="panel">

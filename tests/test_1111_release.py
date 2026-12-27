@@ -118,3 +118,6 @@ def test_restore_drill_no_retained_plaintext(web, db, config, monkeypatch, tmp_p
     dav.files[filename] = b"broken"
     assert web.post(url, json=payload, headers=HEAD).status_code == 502
     assert not list(tmp_path.glob(".fd-check-*"))
+    history = web.get("/api/v1/backups/verification-history").json()
+    assert not history["due"] and history["last_verified"]
+    assert [r["verified"] for r in history["entries"]] == [False, True]

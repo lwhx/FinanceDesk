@@ -61,6 +61,8 @@ class RowEvidence:
         quality = payload.get("data_quality", {}).get(section, {})
         self.status = quality.get("status")
         allowed = set(quality.get("source_ids", []))
+        if len(allowed) != len(quality.get("source_ids", [])):
+            allowed = set()
         self.allowed = allowed
         # A source with a mismatched data date is also ineligible for a
         # same-day quote. A wrong date must not hide a future timestamp.

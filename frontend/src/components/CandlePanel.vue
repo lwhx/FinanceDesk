@@ -14,6 +14,7 @@ echarts.use([CandlestickChart,LineChart,GridComponent,TooltipComponent,DataZoomC
 interface Bar {field_sources?:Record<string,FieldSource>;open:string|null;high:string|null;low:string|null;close:string;source:string;version?:number;volume:number|null}
 interface Row {trade_date:string;bar:Bar|null;conflict_fields?:string[];volume_sources?:FieldSource[]}
 const props=defineProps<{stock:Stock;dark:boolean;entries?:StockEntry[]}>()
+const emit=defineEmits<{range:[range?:{start:string;end:string;symbol:string}]}>()
 const instrument=computed(()=>quoteContext(props.stock, props.entries))
 const rows=ref<Row[]>([]),end=ref(beijingToday()),size=ref(60),busy=ref(false),error=ref(''),conflicts=ref<string[]>([])
 const volumeConflicts=ref<string[]>([])
@@ -45,11 +46,13 @@ function paint(){
 }
 async function load(){
   const id=++seq
+  emit("range")
   rows.value=[];active.value=null;error.value='';conflicts.value=[];volumeConflicts.value=[];latestExcluded.value=null;busy.value=true
   try{
     const query=new URLSearchParams({market:props.stock.market,code:props.stock.code,limit:String(size.value),end_date:end.value})
     const data=await api<{items:Row[];conflicts:string[];volume_conflicts?:string[];latest_excluded?:QuoteExclusion|null}>('/market/chart?'+query)
     if(id!==seq)return
+    if(data.items.length)emit("range",{start:data.items[0].trade_date,end:end.value,symbol:props.stock.market+props.stock.code})
     rows.value=data.items;conflicts.value=data.conflicts;volumeConflicts.value=data.volume_conflicts??[]
     latestExcluded.value=data.latest_excluded??null
   }catch{if(id===seq)error.value='日线加载失败，请检查日期。'}

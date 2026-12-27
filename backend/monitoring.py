@@ -14,6 +14,9 @@ from .report_spaces import SESSION_NAMES, SESSIONS, formal_reports as reports, s
 from .db import (calendar,logs,backup_runs,monitor_incidents as incidents,
                  notification_batches as batches,notification_attempts as attempts)
 from .schemas import SH
+from . import admin_history
+from .db import mcp_tokens
+from .oauth_activity import activity
 from .notifications import CHANNELS,alert_text,destinations,destinations_from_values,send_notification,NotificationError
 from .portfolio import LedgerError
 from .backup_scheduler import backup_overdue
@@ -143,6 +146,19 @@ def filter_pending_alerts(conn, now, cfg, site):
                                      message=alert_text(now, cfg.timezone, site, remaining)))
 
 
+def credential_deadlines(conn, now):
+    for ident, end in conn.execute(select(mcp_tokens.c.id, mcp_tokens.c.expires_at)
+                                  .where(mcp_tokens.c.status == "active", mcp_tokens.c.expires_at.is_not(None))):
+        try:
+            delta = (datetime.fromisoformat(end) - now).total_seconds()
+        except (ValueError, TypeError):
+            continue
+        yield f"Bearer #{ident}", delta
+    for grant in activity(conn, int(now.timestamp()))["grants"]:
+        if grant["refresh_expires"]:
+            yield "OAuth " + grant["ref"][:8], grant["refresh_expires"] - now.timestamp()
+
+
 def make_checks(conn,now,config,backup,disk,active):
     """Returns explicit states: active, resolved, expired, or None (unknown)."""
     checks={}
@@ -215,6 +231,15 @@ def make_checks(conn,now,config,backup,disk,active):
               SESSION_NAMES.get(session, "未知时段") + "最近一次 MCP 投递失败，请检查投递记录")
     for kind, status, message in oauth_checks(conn, now, config.mcp_enabled):
         check(kind, kind, "chatgpt", status, message)
+    if config.mcp_enabled and config.rules.get("credential_deadline"):
+        for subject, seconds in credential_deadlines(conn, now):
+            level = next((d for d in (1, 7, 30) if 0 < seconds <= d * 86400), None)
+            if level:
+                check(f"deadline:{subject}:{level}", "credential_deadline", subject, "active",
+                      f"{subject} 将在 {level} 天内到期，请核对授权或续期")
+    for incident in active:
+        if incident["kind"] == "credential_deadline" and incident["incident_key"] not in checks:
+            check(incident["incident_key"], "credential_deadline", incident["subject"], "resolved", "")
     if disk is not None:
         low=(disk["used_pct"] is not None and disk["used_pct"]>=config.disk_used_pct) or disk["free_bytes"]<config.min_free_mib*MIB
         # Hysteresis prevents repeated notifications near the threshold.
@@ -229,6 +254,9 @@ def make_checks(conn,now,config,backup,disk,active):
         backup_enabled, backup_cfg, backup_tz = backup.snapshot_runtime()
     else:
         backup_enabled, backup_cfg, backup_tz = backup.enabled, backup.config, (now.tzinfo or SH)
+    drill_due = backup_enabled and backup_cfg and config.rules.get("backup_drill") and admin_history.drills(conn, now)["due"]
+    check("backup_drill", "backup_drill", "webdav", "active" if drill_due else "resolved",
+          "当前备份配置近 30 天无成功恢复校验，请核对最新备份")
     if not backup_enabled:
         for kind in ("backup_config","backup_failed","backup_overdue","backup_retention"):
             check(kind,kind,"webdav","expired","备份未启用")

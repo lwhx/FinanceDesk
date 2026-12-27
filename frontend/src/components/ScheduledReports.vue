@@ -3,6 +3,7 @@ import { stamp as siteStamp } from '../time'
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { NAlert, NButton, NCard } from 'naive-ui'
 import DotPublication from './DotPublication.vue'
+import {sessionGoals} from '../dotPublication'
 import QualityTargets from './QualityTargets.vue'
 import { api, sendReport, defaultTargets, ApiError, validTargets, type Receipt, type PublicationTargets } from '../api'
 import { sessionTitle, type MarketSession } from '../marketSessions'
@@ -23,6 +24,7 @@ const page = ref(0)
 const busy = ref(false)
 const strict = ref(true)
 const goals = ref(defaultTargets())
+const automatic=ref(true)
 const loading = ref(false)
 const file = shallowRef<File>()
 const runAt = ref('')
@@ -109,6 +111,10 @@ async function preview() {
   busy.value=true
   try {
     const raw=await file.value.text()
+    if(automatic.value){
+      const session=JSON.parse(raw)?.report_type
+      goals.value=sessionGoals(session==='pre_market'||session==='intraday'?session:'post_market')
+    }
     const draft:Draft={...goals.value,require_clean:strict.value,timezone:result.value.timezone,run_at:runAt.value}
     const receipt=await sendReport<Preview>(path+'/preview',raw,draft)
     if (!receipt.success) error.value=errors[receipt.error_code||''] || '预约预检未通过'
@@ -152,8 +158,9 @@ async function cancel(job:Job) {
     <n-alert v-if="listError" type="error">{{ listError }}</n-alert>
     <template v-if="result">
       <label><input type="checkbox" v-model="strict" :disabled="busy" @change="invalidate"> 严格预检（推荐）</label>
-      <p class="small muted">预览、确认和到期执行均检查同一份稿件及质量门槛。严格模式遇到警告或排除项时停止发布。关闭后仍会核对已设门槛。</p>
-      <QualityTargets v-model="goals" :busy="busy" @changed="invalidate"/>
+      <p class="small muted">预览、确认和到期执行均检查同一份稿件及质量门槛。严格模式需要来源及非空市场结论或 AI 正文，遇到警告或排除项时停止发布。关闭后仍会核对已设门槛。</p>
+      <label><input type="checkbox" :disabled="busy" v-model="automatic" @change="invalidate"> 按稿件时段自动选用最低目标（预检时应用，手动调整后取消自动）</label>
+      <QualityTargets v-model="goals" :busy="busy" @changed="automatic=false;invalidate()"/>
       <p v-if="!validTargets(goals)" role="alert">请将各项目标填写为 0 至 100 的整数。</p>
       <div class="line">
         <label>发布时间（{{ result.timezone }}，未来 7 天内）

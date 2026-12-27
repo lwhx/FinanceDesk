@@ -120,3 +120,18 @@ export function comparePublication(schema:PublicationSchema|undefined, fields:st
     !sessions.missing.includes('daily_market') && sessions.missing.length===schema.report_types.length-1
   return {nested,sessions,legacyOnly,missingFlag:!!nested && !nested.invalid && nested.missing.includes('is_test')}
 }
+
+
+export function scopeDiff(current:string[], target:string[]) {
+  const difference=(a:string[],b:string[])=>a.filter(s=>s!=='offline_access'&&!b.includes(s))
+  return {added:difference(target,current),removed:difference(current,target)}
+}
+
+export function expiryHint(end:string|null|undefined, now=Date.now()) {
+  if(!end)return '永不过期'
+  const delta=Date.parse(end)-now
+  if(!Number.isFinite(delta))return '有效期异常'
+  if(delta<=0)return '已过期'
+  if(delta<86400000)return '不足 1 天'
+  return '剩余 '+Math.ceil(delta/86400000)+' 天'
+}

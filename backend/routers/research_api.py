@@ -75,6 +75,8 @@ def _persist_report(ctx: AppContext, body: DailyReport, source: str, token_id=No
             token_id=token_id,
             token_name=token_name, repair=repair,
         )
+        if dry_run and source == "mcp":
+            ctx.note_preview(result, require_clean)
         ctx.monitor.after_publish(result)
         return result
     except OperationalError:

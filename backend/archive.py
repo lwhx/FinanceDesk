@@ -142,7 +142,7 @@ def publish(engine, report: DailyReport, origin: str, source: str="unknown",
         if current is not None and digest != legacy:
             replay = _future_retry(conn, version_key, report.generated_at, payload, legacy)
         quality = assess(payload, conn, targets=targets, saved_at=replay.saved_at if replay else saved_at,
-                         archived=current is not None)
+                         archived=current is not None, strict=require_clean)
         below_target = not quality["targets"]["met"]
         if below_target or (require_clean and (quality["warnings"] or quality["exclusions"])):
             return {"success": False, "status": "rejected", "dry_run": True,

@@ -8,9 +8,22 @@ import { reasonLabels, rowRanges } from '../qualityHints'
 import { fieldLabel, qualityFieldLabel, qualityLabels } from '../sections'
 
 const props = defineProps<{ quality: ReportQuality; identity?:string }>()
-const fixes=computed(()=>repairRows(props.quality))
+const all=computed(()=>repairRows(props.quality))
+const sectionFilter=ref(''), fieldFilter=ref(''), copied=ref('')
+const sectionsWithIssues=computed(()=>Array.from(new Set(all.value.map(r=>r.section))))
+const fields=computed(()=>Array.from(new Set(all.value.flatMap(r=>r.issues.map(i=>i.field)))))
+const fixes=computed(()=>all.value.filter(r=>!sectionFilter.value||r.section===sectionFilter.value)
+  .map(r=>({...r,issues:r.issues.filter(i=>!fieldFilter.value||i.field===fieldFilter.value)})).filter(r=>r.issues.length))
+const prompt=computed(()=>['请只核对 '+(props.identity||props.quality.session)+' 的下列问题，行号从 1 开始。',
+  '依据原始来源逐项提出更正和待确认项。不要猜测、覆盖旧版、自动发布或改写持仓。保留其他字段，修订前核对最新版本并严格预检。',
+  ...fixes.value.map(r=>r.section+' 第 '+r.row+' 行 · '+r.issues.map(i=>i.field+' '+(reasonLabels[i.reason]||i.reason)).join('，'))].join('\n'))
+async function copyPrompt(){
+  try{await navigator.clipboard.writeText(prompt.value);copied.value='已复制'}
+  catch{copied.value='请手动复制下方文本'}
+}
 const page=ref(0)
-watch(()=>props.quality,()=>page.value=0)
+watch(fixes,()=>{page.value=0;copied.value=''})
+watch(()=>props.quality,()=>{sectionFilter.value='';fieldFilter.value=''})
 function exportRows(){
   const data={report:props.identity,session:props.quality.session,index_base:1,rows:fixes.value}
   const a=document.createElement('a')
@@ -94,10 +107,19 @@ function explain(code:string) {
     <p v-if="aliases" class="muted small">已兼容 {{ aliases }} 条使用其他涨跌幅字段的记录，归档原文保持不变。</p>
     <p v-if="sections.some(k=>quality.modules[k]==='partial')" class="muted small">部分核实的指数和板块只统计明确标注为已核实、日期与来源符合要求的记录。</p>
     <ul v-if="quality.warnings.length"><li v-for="code in quality.warnings" :key="code" :title="code">{{ explain(code) }}</li></ul>
-    <details v-if="fixes.length">
-      <summary>逐行修复清单 · {{fixes.length}} 条记录</summary>
+    <details v-if="all.length">
+      <summary>逐行修复清单 · {{fixes.length}} / {{all.length}} 条记录</summary>
+      <div class="table-tools">
+        <label>模块 <select v-model="sectionFilter"><option value="">全部</option><option v-for="s in sectionsWithIssues" :key="s" :value="s">{{fieldLabel(s)}}</option></select></label>
+        <label>字段 <select v-model="fieldFilter"><option value="">全部</option><option v-for="f in fields" :key="f" :value="f">{{qualityFieldLabel(f)}} · {{f}}</option></select></label>
+      </div>
+      <details v-if="fixes.length"><summary>生成 AI 修复提示词 · 仅含筛选后的字段诊断</summary>
+        <textarea style="width:100%" rows="5" aria-label="AI 修复提示词" readonly :value="prompt"></textarea>
+        <button type="button" @click="copyPrompt">复制提示词</button> {{copied}}
+      </details>
+      <p v-else>没有同时符合两个条件的记录，请调整筛选。</p>
       <p class="small muted">同一模块的同一行合并展示。行号从 1 开始，单个对象为第 1 行。请按真实来源更正后重新预检，不自动填值或修改核实状态。</p>
-      <button type="button" @click="exportRows">导出逐行清单</button>
+      <button type="button" @click="exportRows" :disabled="!fixes.length">导出逐行清单</button>
       <section v-for="item in fixes.slice(page*10,page*10+10)" :key="item.section+item.row">
         <strong>{{fieldLabel(item.section)}} · 第 {{item.row}} 行</strong>
         <div v-for="(issue,i) in item.issues" :key="i" class="small">

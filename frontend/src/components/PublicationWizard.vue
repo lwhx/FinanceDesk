@@ -107,6 +107,8 @@ async function next() {
           <label><input type="checkbox" v-model="draft.plans[s.id].enabled" /> 纳入计划</label>
           <label>起始日 <input class="archive-date" type="date" min="0001-01-01" max="9999-12-31"
             :aria-label="s.title+'起始日'" :disabled="!draft.plans[s.id].enabled" v-model="draft.plans[s.id].start_date" /></label>
+          <n-button v-if="data.diagnostics?.[s.id]?.mcp?.first_day" size="tiny" :disabled="!draft.plans[s.id].enabled||blocked"
+            @click="draft.plans[s.id].start_date=data.diagnostics?.[s.id]?.mcp?.first_day||null">使用首次正式 MCP 投递日 {{data.diagnostics?.[s.id]?.mcp?.first_day}}</n-button>
           <label v-for="item in choices" :key="item.key">
             <input type="checkbox" :value="s.id" :aria-label="s.title+item.label" v-model="draft[item.key]"
               :disabled="(item.key==='monitor_sessions' && !data.monitor_enabled)

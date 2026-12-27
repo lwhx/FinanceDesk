@@ -142,10 +142,23 @@ def series_field(row, section, reason):
     return FIELDS[reason]
 
 
-def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True):
+def assess(payload, conn=None, *, targets=None, saved_at=None, archived=True, strict=False):
     day = payload["trade_date"]
     quality = payload["data_quality"]
     problems = []
+    if strict:
+        if not payload.get("data_sources"):
+            problems.append("data_sources.no_sources")
+        if not any(isinstance(text, str) and text.strip()
+                   for module in ("market_summary", "ai_analysis")
+                   for key in ("conclusion", "summary", "report_markdown", "text")
+                   for text in [payload.get(module, {}).get(key)]):
+            problems.append("market_summary.empty_body")
+    for section, metadata in payload["data_quality"].items():
+        refs = metadata.get("source_ids") or []
+        if len(refs) != len(set(refs)):
+            problems.append(section + ".duplicate_source")
+
     modules = {name: quality[name]["status"] for name in SECTION_NAMES}
     stats = {}
     details = {}

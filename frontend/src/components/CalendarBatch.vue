@@ -53,7 +53,9 @@ async function refresh(){
   listing.value=undefined
   rangeError.value=false
   try {
-    const result=await api<Range>('/market/calendar/gaps'+(year.value?'?year='+year.value:''))
+    const years=year.value===-1?[currentYear,currentYear+1]:[year.value]
+    const ranges=await Promise.all(years.map(y=>api<Range>('/market/calendar/gaps'+(y?'?year='+y:''))))
+    const result={start_date:ranges[0].start_date,end_date:ranges[ranges.length-1].end_date,missing:ranges.flatMap(r=>r.missing)}
     if(request===generation)listing.value=result
   }catch {if(request===generation)rangeError.value=true}
 }
@@ -75,6 +77,8 @@ async function submit(save:boolean) {
       if(!source.value.trim()||!acquired.value)throw new Error('请填写来源和采集时间。')
       const batch:Batch={provider:source.value.trim(),tool:'web-calendar',status:'verified',
         acquired_at:acquired.value+':00+08:00',sessions:explicitSessions(text.value)}
+      if(year.value===-1 && (!listing.value || batch.sessions.some(s=>s.trade_date<listing.value!.start_date||s.trade_date>listing.value!.end_date)))
+        throw Error('跨年批次只接受今年和明年，请核对日期范围。')
       preview.value={batch,result:await api<Summary>(url,{...batch,dry_run:true})}
     }
   }catch(e){
@@ -90,10 +94,10 @@ onMounted(refresh)
   <section>
     <div class="table-tools">
       <label>范围 <select v-model.number="year" :disabled="busy" @change="refresh">
-        <option :value="0">未来 90 天</option><option v-for="y in [currentYear-1,currentYear,currentYear+1]" :key="y" :value="y">{{y}} 年全年</option>
+        <option :value="0">未来 90 天</option><option :value="-1">今年及明年</option><option v-for="y in [currentYear-1,currentYear,currentYear+1]" :key="y" :value="y">{{y}} 年全年</option>
       </select></label>
       <n-button size="small" :disabled="busy||!listing?.missing.length" @click="template">下载待核对日期 CSV</n-button>
-      <strong v-if="listing">{{year?year+' 年':'未来 90 天'}}日历缺口 {{listing.missing.length}} 天</strong>
+      <strong v-if="listing">{{year===-1?'跨年':year?year+' 年':'未来 90 天'}}日历缺口 {{listing.missing.length}} 天</strong>
       <span v-if="rangeError">无法读取日历缺口。</span>
       <span v-if="listing">{{listing.start_date}} 至 {{listing.end_date}}</span>
       <n-button size="small" :disabled="busy" @click="refresh">刷新日历缺口</n-button>

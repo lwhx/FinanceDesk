@@ -2,6 +2,7 @@ import type { ReportQuality } from './api'
 import type { DailySection } from './marketSeries'
 
 export const reasonLabels: Record<string, string> = {
+  duplicate_source:'模块来源编号重复，请核实后去重', empty_body:'缺少市场结论或 AI 复盘正文', no_sources:'缺少数据来源',
   alias_conflict: '涨跌幅字段数值冲突',
   invalid_unit: '涨跌幅单位应为 % 或 percent',
   wrong_day: '日期缺失或与交易日不符',

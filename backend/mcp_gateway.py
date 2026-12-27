@@ -135,6 +135,8 @@ def build_mcp_gateway(ctx):
                 "error_code": "database_unavailable",
                 "retryable": True,
             }
+        if dry_run:
+            ctx.note_preview(result, require_clean, meta.get("actor", "mcp"))
         ctx.monitor.after_publish(result)
         # 严格输出白名单字段，绝不回传持仓或其他私密正文
         return publish_receipt(result)

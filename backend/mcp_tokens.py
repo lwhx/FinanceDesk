@@ -1,4 +1,5 @@
 """动态 MCP Token 管理（支持有效期、吊销、上限控制与容器间桥接密钥）。"""
+import json
 import os
 import re
 import secrets
@@ -7,7 +8,8 @@ from pathlib import Path
 
 from sqlalchemy import insert, select, update
 
-from .db import mcp_tokens
+from . import admin_history
+from .db import app_settings, mcp_tokens
 from .mcp_permissions import DEFAULT_SCOPE, normalize
 from .security import token_hash
 from .settings import SettingsError
@@ -27,7 +29,7 @@ def _is_expired(expires_at: str | None, now: datetime) -> bool:
         return False
     try:
         return datetime.fromisoformat(expires_at) <= now
-    except ValueError:
+    except (ValueError, TypeError):
         return True
 
 
@@ -72,11 +74,83 @@ def read_mcp_bridge_token(bridge_file: str | None = None) -> str:
     return ""
 
 
+def _history_key(token_id):
+    return f"bearer.{token_id}"
+
+
+def _state(row):
+    return {k: row[k] for k in ("name", "scopes", "status", "expires_at")}
+
+
+def _audit(conn, token_id, before, after):
+    revision = secrets.token_hex(16)
+    admin_history.append(conn, _history_key(token_id), dict(
+        revision=revision, before=before, after=after))
+    return revision
+
+
+def _revision(conn, token_id):
+    history = admin_history.recent(conn, _history_key(token_id))
+    return history[0]["revision"] if history else "initial"
+
+
+def _validate(name, scopes):
+    try:
+        permissions = normalize(scopes)
+    except ValueError:
+        raise SettingsError("invalid_scope") from None
+    clean = (name or "").strip()
+    if not clean or len(clean) > 100 or any(ord(c) < 32 for c in clean):
+        raise SettingsError("invalid_token_name")
+    return clean, permissions
+
+
+def _check_limit(conn, now):
+    deadlines = conn.scalars(select(mcp_tokens.c.expires_at).where(mcp_tokens.c.status == "active"))
+    if sum(not _is_expired(at, now) for at in deadlines) >= MAX_ACTIVE_TOKENS:
+        raise SettingsError("mcp_token_limit_reached", status=409)
+
+
+def edit_token(engine, token_id, *, revision, name, scopes, status, expires_at):
+    clean, permissions = _validate(name, scopes)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        row = conn.execute(select(mcp_tokens).where(mcp_tokens.c.id == token_id)).mappings().first()
+        if not row:
+            raise SettingsError("token_not_found", status=404)
+        if row["status"] not in ("active", "paused") or row["revoked_at"] or row["kind"] not in ("bearer", "legacy_bearer"):
+            raise SettingsError("token_not_editable", status=409)
+        if revision != _revision(conn, token_id):
+            raise SettingsError("stale_token", status=409)
+        if status not in ("active", "paused"):
+            raise SettingsError("invalid_token_status")
+        now = _utc_now()
+        if expires_at is not None and expires_at != row["expires_at"]:
+            try:
+                deadline = datetime.fromisoformat(expires_at)
+                if not now < deadline <= now + timedelta(days=3650):
+                    raise ValueError
+                expires_at = deadline.astimezone(timezone.utc).isoformat()
+            except (ValueError, TypeError, OverflowError):
+                raise SettingsError("invalid_token_expiry") from None
+        if status == "active" and (row["status"] != "active" or _is_expired(row["expires_at"], now)):
+            if _is_expired(expires_at, now):
+                raise SettingsError("invalid_token_expiry")
+            _check_limit(conn, now)
+        values = dict(name=clean, scopes=" ".join(permissions), status=status, expires_at=expires_at)
+        if _state(row) != values:
+            conn.execute(update(mcp_tokens).where(mcp_tokens.c.id == token_id).values(**values))
+            revision = _audit(conn, token_id, _state(row), values)
+    return {"id": token_id, "revision": revision}
+
+
 def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     now = _utc_now()
     with engine.connect() as conn:
+        # Read metadata and the optimistic lock value from the same SQLite snapshot.
+        conn.exec_driver_sql("BEGIN")
         rows = conn.execute(
             select(
                 mcp_tokens.c.id,
@@ -95,23 +169,22 @@ def list_tokens(engine, limit: int = 100, offset: int = 0) -> list[dict]:
             .limit(limit)
             .offset(offset)
         ).mappings()
+        rows = list(rows)
+        keys = [_history_key(r["id"]) for r in rows]
+        revisions = {k: json.loads(v)[0]["revision"] for k, v in conn.execute(
+            select(app_settings.c.key, app_settings.c.value).where(
+                app_settings.c.key.in_(["history." + key for key in keys])))}
         result = []
         for r in rows:
-            item = dict(r)
+            item = dict(r, revision=revisions.get("history." + _history_key(r["id"]), "initial"))
             item["scopes"] = item["scopes"].split()
-            item["expired"] = item["status"] == "active" and _is_expired(item["expires_at"], now)
+            item["expired"] = item["status"] != "revoked" and _is_expired(item["expires_at"], now)
             result.append(item)
         return result
 
 
 def create_token(engine, name: str, expires_in_days: int | None = 90, *, scopes=None) -> dict:
-    try:
-        scopes = normalize([DEFAULT_SCOPE] if scopes is None else scopes)
-    except ValueError:
-        raise SettingsError("invalid_scope") from None
-    clean = (name or "").strip()
-    if not clean or len(clean) > 100 or any(ord(c) < 32 for c in clean):
-        raise SettingsError("invalid_token_name")
+    clean, scopes = _validate(name, [DEFAULT_SCOPE] if scopes is None else scopes)
     if expires_in_days is not None:
         if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, int) or not 1 <= expires_in_days <= 3650:
             raise SettingsError("invalid_token_expiry")
@@ -123,12 +196,7 @@ def create_token(engine, name: str, expires_in_days: int | None = 90, *, scopes=
     expires_iso = (now + timedelta(days=expires_in_days)).isoformat() if expires_in_days is not None else None
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        active_rows = conn.execute(
-            select(mcp_tokens.c.id, mcp_tokens.c.expires_at).where(mcp_tokens.c.status == "active")
-        ).mappings().all()
-        live_count = sum(1 for r in active_rows if not _is_expired(r["expires_at"], now))
-        if live_count >= MAX_ACTIVE_TOKENS:
-            raise SettingsError("mcp_token_limit_reached", status=409)
+        _check_limit(conn, now)
         token_id = conn.execute(
             insert(mcp_tokens).values(
                 name=clean, scopes=" ".join(scopes),
@@ -140,11 +208,13 @@ def create_token(engine, name: str, expires_in_days: int | None = 90, *, scopes=
                 expires_at=expires_iso,
             )
         ).inserted_primary_key[0]
+        revision = _audit(conn, token_id, None, dict(name=clean, scopes=" ".join(scopes),
+                                                     status="active", expires_at=expires_iso))
     return {
         "token": raw,
         "meta": {
             "id": token_id,
-            "legacy_id": None,
+            "legacy_id": None, "revision": revision,
             "name": clean, "scopes": scopes,
             "kind": "bearer",
             "token_prefix": prefix,
@@ -161,6 +231,7 @@ def create_token(engine, name: str, expires_in_days: int | None = 90, *, scopes=
 def revoke_token(engine, token_id: int) -> dict:
     now = _utc_now().isoformat()
     with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
         row = conn.execute(select(mcp_tokens).where(mcp_tokens.c.id == token_id)).mappings().one_or_none()
         if row is None:
             raise SettingsError("token_not_found", status=404)
@@ -170,6 +241,7 @@ def revoke_token(engine, token_id: int) -> dict:
                 .where(mcp_tokens.c.id == token_id)
                 .values(status="revoked", revoked_at=now)
             )
+            _audit(conn, token_id, _state(row), dict(_state(row), status="revoked"))
             revoked_at = now
         else:
             revoked_at = row["revoked_at"]
